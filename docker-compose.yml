@@ -40,6 +40,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     container_name: seatflow-app
+    restart: unless-stopped
     environment:
       DB_HOST: mysql
       DB_PORT: "3306"
@@ -56,10 +57,28 @@ services:
       ADMIN_NICKNAME: Administrator
     ports:
       - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
     depends_on:
       mysql:
         condition: service_healthy
       redis:
+        condition: service_healthy
+
+  admin:
+    build:
+      context: ./web-admin
+      dockerfile: Dockerfile
+    container_name: seatflow-admin
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    depends_on:
+      app:
         condition: service_healthy
 
 volumes:

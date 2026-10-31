@@ -6,7 +6,7 @@
 
 ## 当前进度
 
-- 需求分析：V1.6 完成
+- 需求分析：V1.8 完成
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
@@ -22,8 +22,9 @@
 - P2 管理员操作日志：完成（记录核销、解封、容量调整、规则修改等操作及成功/失败结果）
 - Vue 3 管理端：完成（验证码登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
+- Docker Compose 生产部署：完成（MySQL + Redis + 应用 + Nginx 管理端，`8081` 页面与 `/api` 反代验收通过）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
-- 下一阶段：部署运维文档、Nginx/Compose 前端服务与后续性能架构优化
+- 下一阶段：后续性能架构优化与可选增强
 
 ## 文档
 
@@ -39,7 +40,7 @@
 | 接口文档 | springdoc-openapi（Swagger UI） |
 | 管理端前端 | Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router、Axios |
 | 测试 | JUnit 5、Spring Boot Test、Maven Failsafe、JMeter（压测阶段） |
-| 部署 | Docker Compose（MySQL/Redis 已验证）；管理端生产构建可由 Nginx 托管 |
+| 部署 | Docker Compose + Nginx | MySQL、Redis、应用、管理端一键启动并在本机完成健康验收 |
 
 ## 已落地内容
 
@@ -128,8 +129,9 @@
 - Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
 - 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
 - 自定义指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`、`seatflow.perf.redis_fast_reserve`、`seatflow.perf.db_persist`。
-- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis 与应用；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`。
-- Docker 使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
+- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`、管理端 `8081`。
+- 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`，保持同源；`seatflow-app` 与 `seatflow-admin` 均配置健康检查。
+- 后端使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
 - 接口限流（P1）：登录 5 次/分钟/IP、注册 3 次/小时/IP、预约与签到 10 次/分钟/用户、管理端写操作 30 次/分钟；Redis 不可用时放行并记录日志，测试 profile 关闭。
 
 ### 候补队列（P1）
@@ -180,7 +182,7 @@
 - `CacheReconciliationService` 每 5 分钟扫描未来时段，比较 Redis `seatflow:slot:remain:{slotId}` 与 MySQL `remaining`。
 - 发现偏差时以 MySQL 为准修正 Redis 并输出告警日志；Redis 不可用时跳过本轮，不影响业务主链路。
 
-> `docker compose up -d mysql redis` 已在开发机验证，应用默认连接该 MySQL/Redis；应用镜像构建与 `app` 容器的完整运行验收尚未纳入本轮报告。
+> `docker compose up -d --build` 已在开发机完成四容器健康验收：`seatflow-mysql`、`seatflow-redis`、`seatflow-app`、`seatflow-admin` 均为 healthy；管理端 `http://127.0.0.1:8081` 可访问，验证码登录与 `/api` 反代通过。
 
 ## 快速开始
 
@@ -323,6 +325,18 @@ npm run build
 - 动态规则配置
 - 管理员操作日志筛选与失败原因查看
 
+### 5. Docker Compose 一键启动（含管理端）
+
+```bash
+docker compose up -d --build
+```
+
+- 管理端：<http://127.0.0.1:8081>（Nginx 托管，`/api` 反代到 `app:8080`）
+- 后端 API：<http://127.0.0.1:8080>
+- MySQL：`13308`，Redis：`16380`
+- 管理端登录：`admin / Admin@123456` + 图形验证码
+- 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
+
 ## 测试
 
 ### 单元测试
@@ -425,7 +439,9 @@ SeatFlow/
 │   │   ├── stores/            # Pinia 登录状态
 │   │   ├── views/             # 看板、自习室、时段、预约、用户、规则、日志
 │   │   └── utils/             # 请求、会话、展示辅助
-│   ├── vite.config.ts         # /api 代理
+│   ├── Dockerfile             # Node 构建 + Nginx 运行
+│   ├── nginx.conf             # SPA fallback 与 /api 反代
+│   ├── vite.config.ts         # 开发期 /api 代理
 │   └── package.json
 ├── src/
 │   ├── main/
@@ -458,9 +474,8 @@ SeatFlow/
 
 ## 下一步
 
-1. 部署运维：补充 Nginx 配置、Docker Compose 前端服务与应用镜像完整验收。
-2. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
-3. 可选增强：服务端登出黑名单、二维码签到、邮件提醒。
+1. 如追求 NFR-01，在独立负载生成器/干净主机上复测，并实施批量落账或容量分桶。
+2. 可选增强：服务端登出黑名单、二维码签到、邮件提醒、学生端轻量页面。
 
 ## 仓库
 
