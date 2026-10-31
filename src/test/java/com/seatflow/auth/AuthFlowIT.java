@@ -49,6 +49,11 @@ class AuthFlowIT {
 
     @AfterEach
     void cleanUpTestUsers() {
+        jdbcTemplate.update("""
+                DELETE n FROM notification n
+                JOIN `user` u ON n.user_id = u.id
+                WHERE u.student_no LIKE 'IT-%'
+                """);
         jdbcTemplate.update("DELETE FROM `user` WHERE student_no LIKE 'IT-%'");
     }
 

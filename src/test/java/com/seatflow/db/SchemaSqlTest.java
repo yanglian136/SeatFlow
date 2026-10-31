@@ -22,9 +22,11 @@ class SchemaSqlTest {
         assertThat(sql).contains("CREATE TABLE IF NOT EXISTS `check_in`");
         assertThat(sql).contains("CREATE TABLE IF NOT EXISTS `violation`");
         assertThat(sql).contains("CREATE TABLE IF NOT EXISTS `waitlist`");
+        assertThat(sql).contains("CREATE TABLE IF NOT EXISTS `notification`");
         assertThat(sql).contains("CREATE TABLE IF NOT EXISTS `sys_config`");
 
         assertThat(sql).contains("UNIQUE KEY `uk_reservation_user_slot_active` (`user_id`, `slot_id`, `active_flag`)");
+        assertThat(sql).contains("UNIQUE KEY `uk_notification_reservation_type` (`reservation_id`, `type`)");
         assertThat(sql).contains("GENERATED ALWAYS AS");
         assertThat(sql).contains("CONSTRAINT `chk_slot_capacity` CHECK");
         assertThat(sql).contains("CONSTRAINT `chk_reservation_status` CHECK");

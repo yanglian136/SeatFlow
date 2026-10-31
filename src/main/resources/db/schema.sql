@@ -192,6 +192,34 @@ CREATE TABLE IF NOT EXISTS `waitlist` (
   COMMENT = '候补表（P1）';
 
 -- ------------------------------------------------------------
+-- 站内通知（P2）
+-- 预约开始提醒通过唯一键防止重复生成
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `notification` (
+  `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '通知ID',
+  `user_id`         BIGINT       NOT NULL COMMENT '接收人',
+  `reservation_id`  BIGINT       DEFAULT NULL COMMENT '关联预约，预约提醒使用',
+  `type`            TINYINT      NOT NULL COMMENT '1预约开始提醒',
+  `title`           VARCHAR(100) NOT NULL COMMENT '标题',
+  `content`         VARCHAR(500) NOT NULL COMMENT '内容',
+  `is_read`         TINYINT      NOT NULL DEFAULT 0 COMMENT '0未读 1已读',
+  `read_at`         DATETIME     DEFAULT NULL COMMENT '读取时间',
+  `created_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_notification_reservation_type` (`reservation_id`, `type`),
+  KEY `idx_notification_user_read_created` (`user_id`, `is_read`, `created_at`),
+  CONSTRAINT `fk_notification_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`)
+    ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_notification_reservation` FOREIGN KEY (`reservation_id`) REFERENCES `reservation` (`id`)
+    ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_notification_type` CHECK (`type` IN (1)),
+  CONSTRAINT `chk_notification_read` CHECK (`is_read` IN (0, 1))
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci
+  COMMENT = '站内通知表（P2）';
+
+-- ------------------------------------------------------------
 -- 动态规则配置（P1）
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `sys_config` (

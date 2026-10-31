@@ -96,6 +96,11 @@ seatflow:
     ban-days: ${VIOLATION_BAN_DAYS:7}
     expire-poll-interval-ms: ${EXPIRE_POLL_INTERVAL_MS:30000}
     expire-scan-interval-ms: ${EXPIRE_SCAN_INTERVAL_MS:60000}
+  reminder:
+    enabled: ${REMINDER_ENABLED:true}
+    before-minutes: ${REMINDER_BEFORE_MINUTES:30}
+    scan-interval-ms: ${REMINDER_SCAN_INTERVAL_MS:60000}
+    batch-size: ${REMINDER_BATCH_SIZE:200}
   rate-limit:
     enabled: ${RATE_LIMIT_ENABLED:true}
     login-per-minute: ${RATE_LIMIT_LOGIN_PER_MINUTE:5}

@@ -65,6 +65,11 @@ class RoomSlotFlowIT {
     void cleanUp() {
         jdbcTemplate.update("DELETE FROM time_slot WHERE room_id IN (SELECT id FROM room WHERE name LIKE 'IT-ROOM-%')");
         jdbcTemplate.update("DELETE FROM room WHERE name LIKE 'IT-ROOM-%'");
+        jdbcTemplate.update("""
+                DELETE n FROM notification n
+                JOIN `user` u ON n.user_id = u.id
+                WHERE u.student_no LIKE 'IT-%'
+                """);
         jdbcTemplate.update("DELETE FROM `user` WHERE student_no LIKE 'IT-%'");
         Set<String> keys = redisTemplate.keys("seatflow:*");
         if (keys != null && !keys.isEmpty()) {

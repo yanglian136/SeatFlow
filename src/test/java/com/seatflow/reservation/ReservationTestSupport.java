@@ -65,6 +65,11 @@ public abstract class ReservationTestSupport {
     @AfterEach
     void cleanUpReservationData() {
         jdbcTemplate.update("""
+                DELETE n FROM notification n
+                JOIN `user` u ON n.user_id = u.id
+                WHERE u.student_no LIKE 'IT-RSV-%' OR u.student_no LIKE 'IT-CONC-%'
+                """);
+        jdbcTemplate.update("""
                 DELETE w FROM waitlist w
                 JOIN time_slot s ON w.slot_id = s.id
                 JOIN room rm ON s.room_id = rm.id

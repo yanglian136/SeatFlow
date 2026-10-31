@@ -18,8 +18,9 @@
 - P1 候补队列：完成（满员排队、释放事件通知队首、5 分钟确认）
 - P1 余量对账：完成（定时比对 Redis/MySQL 并修正缓存）
 - P1 动态规则配置：完成（`sys_config` 持久化，管理员修改后立即生效）
+- P2 预约提醒：完成（开始前 30 分钟生成站内信，幂等去重，提供已读接口）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 性能目标未达，报告如实记录）
-- 下一阶段：P2 提醒/操作日志与前端演示页面（可选）
+- 下一阶段：P2 管理员操作日志与前端演示页面（可选）
 
 ## 文档
 
@@ -40,7 +41,7 @@
 
 ### 基础骨架
 
-- `src/main/resources/db/schema.sql`：7 张核心业务表，以及 P1 的 `sys_config` 动态规则配置表。
+- `src/main/resources/db/schema.sql`：7 张核心业务表、P2 的 `notification` 站内通知表，以及 P1 的 `sys_config` 动态规则配置表。
 - 预约表使用 `active_flag` 生成列 + `(user_id, slot_id, active_flag)` 唯一索引，保证同一用户同一时段最多一个有效预约。
 - 统一响应体 `Result<T>`、分页结构 `PageResult<T>`、错误码、业务异常与全局异常处理。
 - MyBatis-Plus 分页插件、全表更新/删除拦截、实体与 `BaseMapper`。
@@ -135,12 +136,24 @@
 - 确认时复用正常预约创建流程；座位被他人抢走或额度/封禁拦截时，候补失效并顺延下一位。
 - 这是 P1 的弱保证：不预占座位，通知后仍需实时抢余量；严格保序预占列入后续版本。
 
+### 站内提醒（P2）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/notifications/my` | GET | 我的站内信，支持 `unreadOnly`、`page`、`size` |
+| `/api/notifications/{id}/read` | POST | 标记单条通知已读 |
+| `/api/notifications/read-all` | POST | 标记全部未读通知已读 |
+
+- `ReminderScheduler` 默认每 60 秒扫描一次，将未来 30 分钟内开始且仍为待签到的预约生成站内信；提醒时长、扫描间隔、批量大小可通过 `seatflow.reminder.*` 配置。
+- 通知按 `(reservation_id, type)` 唯一键去重，即使多实例或重复扫描也只生成一条；已取消、已签到和已过开始时间的预约不会收到提醒。
+- 站内信不依赖邮件、短信或消息中间件，符合文档「不引入消息推送中间件」的约束。
+
 ### 余量对账（P1）
 
 - `CacheReconciliationService` 每 5 分钟扫描未来时段，比较 Redis `seatflow:slot:remain:{slotId}` 与 MySQL `remaining`。
 - 发现偏差时以 MySQL 为准修正 Redis 并输出告警日志；Redis 不可用时跳过本轮，不影响业务主链路。
 
-> 当前开发机 Docker daemon 未启动，已完成 `docker compose config` 语法校验；实际镜像构建与容器启动需在 Docker 环境执行。
+> `docker compose up -d mysql redis` 已在开发机验证，应用默认连接该 MySQL/Redis；应用镜像构建与 `app` 容器的完整运行验收尚未纳入本轮报告。
 
 ## 快速开始
 
@@ -178,6 +191,10 @@ mysql -u root -p < src/main/resources/db/schema.sql
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
 | `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
+| `REMINDER_ENABLED` | `true` | 是否启用预约提醒扫描 |
+| `REMINDER_BEFORE_MINUTES` | `30` | 开始前多少分钟提醒 |
+| `REMINDER_SCAN_INTERVAL_MS` | `60000` | 提醒扫描间隔 |
+| `REMINDER_BATCH_SIZE` | `200` | 单次扫描最多处理数量 |
 | `JWT_SECRET` | 开发默认值 | JWT 密钥，至少 32 字节；生产必须替换 |
 | `JWT_ISSUER` | `seatflow` | JWT 签发者 |
 | `JWT_EXPIRE_HOURS` | `2` | JWT 有效期（小时） |
@@ -276,7 +293,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 18 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+当前 20 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
@@ -342,8 +359,9 @@ SeatFlow/
 │   │   │   │   ├── exception/    # 错误码、业务异常、全局异常
 │   │   │   │   └── security/     # CurrentUser、UserContext
 │   │   │   ├── config/           # MyBatis-Plus、Jackson、JWT/Admin 配置
-│   │   │   ├── entity/           # 核心表与 sys_config 实体
+│   │   │   ├── entity/           # 核心表、notification 与 sys_config 实体
 │   │   │   ├── mapper/           # BaseMapper 接口
+│   │   │   ├── notification/     # 站内提醒、通知列表与已读
 │   │   │   ├── reservation/      # 预约、取消、签到、违约
 │   │   │   ├── room/             # 自习室、时段、余量缓存
 │   │   │   ├── user/             # 个人信息、违约记录
@@ -362,7 +380,7 @@ SeatFlow/
 
 ## 下一步
 
-1. P2：预约提醒、管理员操作日志。
+1. P2：管理员操作日志。
 2. 前端演示页面与部署运维文档完善。
 3. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
 
