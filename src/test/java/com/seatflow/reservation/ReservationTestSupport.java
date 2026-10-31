@@ -186,6 +186,18 @@ abstract class ReservationTestSupport {
         return objectMapper.writeValueAsString(Map.of("checkinCode", code));
     }
 
+    protected JsonNode createReservationSuccess(String token, long slotId) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/reservations")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(reservationJson(slotId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.status").value(0))
+                .andReturn();
+        return json(result).path("data");
+    }
+
     protected String uniqueRoomName(String prefix) {
         return prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
     }

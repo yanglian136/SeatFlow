@@ -27,6 +27,9 @@ seatflow:
     student-no: ${TEST_ADMIN_STUDENT_NO:admin}
     password: ${TEST_ADMIN_PASSWORD:Admin@123456}
     nickname: 集成测试管理员
+  reservation:
+    expire-poll-interval-ms: 500
+    expire-scan-interval-ms: 1000
 
 logging:
   level:
