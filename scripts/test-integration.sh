@@ -36,13 +36,18 @@ port_in_use() {
     netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
 }
 
-if port_in_use "$MYSQL_PORT"; then
-    echo "Port $MYSQL_PORT is already in use; set TEST_MYSQL_PORT to another port"
-    exit 1
-fi
-if port_in_use "$REDIS_PORT"; then
-    echo "Port $REDIS_PORT is already in use; set TEST_REDIS_PORT to another port"
-    exit 1
+if port_in_use "$MYSQL_PORT" || port_in_use "$REDIS_PORT"; then
+    echo "Waiting for temporary test ports to be released..."
+    for i in $(seq 1 15); do
+        if ! port_in_use "$MYSQL_PORT" && ! port_in_use "$REDIS_PORT"; then
+            break
+        fi
+        if [ "$i" = "15" ]; then
+            echo "Ports are still in use; set TEST_MYSQL_PORT / TEST_REDIS_PORT to other ports"
+            exit 1
+        fi
+        sleep 1
+    done
 fi
 
 MYSQL_DATA="$WORK_ROOT/mysql-data"

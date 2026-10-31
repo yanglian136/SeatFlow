@@ -93,3 +93,5 @@ seatflow:
     admin-write-per-minute: ${RATE_LIMIT_ADMIN_WRITE_PER_MINUTE:30}
   waitlist:
     expire-scan-ms: ${WAITLIST_EXPIRE_SCAN_MS:60000}
+  cache:
+    reconcile-interval-ms: ${CACHE_RECONCILE_INTERVAL_MS:300000}
