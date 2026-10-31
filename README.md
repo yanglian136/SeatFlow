@@ -22,8 +22,8 @@
 - P2 管理员操作日志：完成（记录核销、解封、容量调整、规则修改等操作及成功/失败结果）
 - Vue 3 管理端：完成（验证码登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
-- JMeter HTTP 验收：完成（业务正确性通过；P95 性能目标未达，报告如实记录）
-- 下一阶段：部署运维文档、Nginx/Compose 前端服务与 P95 优化
+- JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
+- 下一阶段：部署运维文档、Nginx/Compose 前端服务与后续性能架构优化
 
 ## 文档
 
@@ -375,17 +375,20 @@ JMETER_THREADS=20 EXTERNAL_REDIS=1 EXTERNAL_REDIS_FLUSH=1 JMETER_REDIS_PORT=1648
 
 脚本会启动隔离 MySQL、构建应用、生成 JWT、预热连接池，再用 JMeter 对真实 HTTP 接口发起预约，校验数据库与 Redis 后生成报告。
 
-最新实测（Redis 7.2.4 外部容器、命令超时 2s）：
+最新 P95 审计（2026-10-31，外部 Redis 7.4、JMeter 与服务同机）：
 
-- **200 并发 / 50 席位**：HTTP 200 = 50、HTTP 409 = 150、数据库预约数 = 50、MySQL/Redis 余量 = 0，零超卖；P95 = **3247ms**。
-- **20 并发 / 50 席位**（正常负载参考）：20 成功，P95 = **1095ms**。
+- **200 并发 / 50 席位**：HTTP 200 = 50、HTTP 409 = 150、数据库预约数 = 50、MySQL/Redis 余量 = 0，零超卖；最终 P95 = **3327ms**（本轮多次运行约 3.3~4.3s）。
+- **同机 200 并发 HTTP 健康检查**（无业务逻辑）：P95 约 **0.9~1.0s**（实测 1045ms / 908ms），说明当前测试拓扑本身有接近 1s 的延迟底噪。
+- **20 并发 / 50 席位**历史参考：P95 = **1095ms**。
 
-P95 仍未达到文档 NFR-01 的 300ms 目标，报告如实记录。报告与原始 JTL：
+P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测应用同机、同时运行 IDE/Docker/其他服务”的拓扑下无法验证 300ms。报告如实记录，不包装为生产 SLA。详细拆分见 [p95-audit-2026-10-31.md](docs/test-reports/p95-audit-2026-10-31.md)。
 
-- [jmeter-200-50.md](docs/test-reports/jmeter-200-50.md) / [jmeter-200-50.jtl](docs/test-reports/jmeter-200-50.jtl)
-- [jmeter-20-50.md](docs/test-reports/jmeter-20-50.md) / [jmeter-20-50.jtl](docs/test-reports/jmeter-20-50.jtl)
+- [最终 200/50 报告](docs/test-reports/jmeter-final-200-50.md) / [JTL](docs/test-reports/jmeter-final-200-50.jtl)
+- [基线 200/50 报告](docs/test-reports/jmeter-baseline-200-50.md) / [JTL](docs/test-reports/jmeter-baseline-200-50.jtl)
+- 历史报告：[jmeter-200-50.md](docs/test-reports/jmeter-200-50.md)、[jmeter-20-50.md](docs/test-reports/jmeter-20-50.md)
+- 复现 HTTP 底噪：`py -3 scripts/perf_health_floor.py --threads 200`
 
-> 已做的优化：Redis 先行容量预占、Hikari 连接池 50、Tomcat accept/线程扩容、Lettuce 连接池与 TCP_NODELAY、JMeter 缓存/连接预热。剩余瓶颈为同一 `time_slot.remaining` 行的高并发更新串行化；报告如实记录，不包装为生产环境 SLA。使用默认本地 Redis 3.2 时性能会明显更差，推荐按 Redis 7 部署。
+> 本轮保留的优化：Redis 先行容量预占、Redis 连接池 `max-active=200`、Hikari `min/max=50`、Tomcat accept/线程扩容、Lettuce TCP_NODELAY、JMeter 预热。移除 DB 限额复核只带来噪声级收益，已回退；DB 限额复核、用户行锁、时段条件更新和唯一索引继续保留。欲达到 300ms，需要独立负载生成器/干净主机，并考虑批量落账或容量分桶；当前不宣称已达成。
 
 ## 目录结构
 
@@ -397,15 +400,21 @@ SeatFlow/
 ├── docs/
 │   ├── 需求分析文档.md
 │   └── test-reports/
-│       ├── jmeter-200-50.md      # 200 并发正确性报告
+│       ├── p95-audit-2026-10-31.md   # P95 审计与环境底噪
+│       ├── jmeter-final-200-50.md    # 最终 200 并发报告
+│       ├── jmeter-final-200-50.jtl
+│       ├── jmeter-baseline-200-50.md
+│       ├── jmeter-baseline-200-50.jtl
+│       ├── jmeter-200-50.md          # 历史 200 并发正确性报告
 │       ├── jmeter-200-50.jtl
-│       ├── jmeter-20-50.md       # 20 并发性能参考
+│       ├── jmeter-20-50.md           # 20 并发性能参考
 │       └── jmeter-20-50.jtl
 ├── jmeter/
 │   └── seatflow-booking.jmx      # 200 并发预约计划
 ├── scripts/
 │   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
+│   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── jmeter_tokens.py          # 离线 JWT 生成
 │   └── jmeter_summarize.py       # JTL 汇总
 ├── web-admin/                 # Vue 3 管理端

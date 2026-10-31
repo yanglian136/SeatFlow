@@ -18,8 +18,8 @@ spring:
     password: ${DB_PASSWORD:seatflow}
     hikari:
       pool-name: SeatFlowHikariPool
-      minimum-idle: 20
-      maximum-pool-size: 50
+      minimum-idle: ${DB_POOL_MIN_IDLE:50}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:50}
       connection-timeout: 3000
       idle-timeout: 600000
       max-lifetime: 1800000
@@ -33,10 +33,10 @@ spring:
       connect-timeout: 1000ms
       lettuce:
         pool:
-          max-active: 64
-          max-idle: 32
-          min-idle: 20
-          max-wait: 500ms
+          max-active: ${REDIS_POOL_MAX_ACTIVE:200}
+          max-idle: ${REDIS_POOL_MAX_IDLE:64}
+          min-idle: ${REDIS_POOL_MIN_IDLE:20}
+          max-wait: ${REDIS_POOL_MAX_WAIT:2000ms}
   sql:
     init:
       mode: never
