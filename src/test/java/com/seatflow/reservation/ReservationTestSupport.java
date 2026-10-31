@@ -34,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("integration")
-abstract class ReservationTestSupport {
+public abstract class ReservationTestSupport {
 
     protected static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     protected static final String ROOM_PREFIX = "IT-RSV-ROOM-";

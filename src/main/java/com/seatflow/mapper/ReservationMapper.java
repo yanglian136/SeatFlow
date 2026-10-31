@@ -43,6 +43,9 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
             """)
     int checkIn(@Param("id") Long id, @Param("userId") Long userId);
 
+    @Update("UPDATE reservation SET status = 1, updated_at = NOW() WHERE id = #{id} AND status = 0")
+    int adminCheckIn(@Param("id") Long id);
+
     @Update("""
             UPDATE reservation
             SET status = 3, updated_at = NOW()
