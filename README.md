@@ -190,6 +190,29 @@ mvn spring-boot:run
 
 > 开发默认管理员密码用于本地演示，部署前必须通过环境变量替换。
 
+### IDE / JDK 兼容性
+
+项目编译目标为 Java 17，推荐 IDE Project SDK 使用 JDK 21。`pom.xml` 已固定：
+
+- Lombok `1.18.48`（IDE 注解处理器需指向同一版本）
+- Byte Buddy `1.18.16`（支持 JDK 25 的测试运行）
+
+如果 IntelliJ IDEA 仍出现：
+
+```text
+java.lang.ExceptionInInitializerError
+com.sun.tools.javac.code.TypeTag :: UNKNOWN
+```
+
+依次执行：
+
+1. `File → Reload All Maven Projects`（让 IDEA 重新导入 Lombok 版本）；
+2. `Build → Rebuild Project`；必要时 `File → Invalidate Caches / Restart`；
+3. 检查 `Settings → Build, Execution, Deployment → Compiler → Annotation Processors`，确认使用 `lombok-1.18.48.jar`；
+4. 仍失败时，将 Project SDK 切换为 JDK 21（`D:/Yang`）并重新构建。
+
+该错误是 Lombok 旧版本与 IDE 所用 JDK 25 的兼容问题，不是业务代码或测试逻辑错误。
+
 ### 3. 启动
 
 ```bash
