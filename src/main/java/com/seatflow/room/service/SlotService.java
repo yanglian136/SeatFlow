@@ -15,6 +15,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -136,6 +138,45 @@ public class SlotService {
             throw new BusinessException(ErrorCode.SLOT_CONFIG_INVALID, "时段已存在，请重试");
         }
         return new SlotBatchCreateResponse(created, skipped);
+    }
+
+    @Transactional
+    public SlotResponse updateCapacity(Long slotId, int newCapacity) {
+        TimeSlot slot = timeSlotMapper.selectForUpdate(slotId);
+        if (slot == null) {
+            throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
+        }
+        int used = slot.getCapacity() - slot.getRemaining();
+        if (newCapacity < used) {
+            throw new BusinessException(ErrorCode.CAPACITY_BELOW_USED);
+        }
+        int newRemaining = newCapacity - used;
+        if (!Integer.valueOf(newCapacity).equals(slot.getCapacity())) {
+            slot.setCapacity(newCapacity);
+            slot.setRemaining(newRemaining);
+            if (timeSlotMapper.updateById(slot) != 1) {
+                throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+            }
+            evictSlotAfterCommit(slotId);
+        }
+        Room room = roomMapper.selectById(slot.getRoomId());
+        if (room == null) {
+            throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+        }
+        return toResponse(room, slot, newRemaining, LocalDateTime.now(ZONE));
+    }
+
+    private void evictSlotAfterCommit(Long slotId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    slotRemainCache.evictSlot(slotId);
+                }
+            });
+        } else {
+            slotRemainCache.evictSlot(slotId);
+        }
     }
 
     private SlotResponse toResponse(Room room, TimeSlot slot, Integer remainingValue, LocalDateTime now) {

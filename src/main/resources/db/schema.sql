@@ -220,6 +220,32 @@ CREATE TABLE IF NOT EXISTS `notification` (
   COMMENT = '站内通知表（P2）';
 
 -- ------------------------------------------------------------
+-- 管理员操作日志（P2）
+-- 审计日志不设置外键，保留操作人账号与目标快照，避免用户删除后丢失记录
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `operation_log` (
+  `id`                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '日志ID',
+  `operator_id`          BIGINT       NOT NULL COMMENT '操作人用户ID',
+  `operator_student_no`  VARCHAR(32)  NOT NULL COMMENT '操作人学号快照',
+  `action`               VARCHAR(64)  NOT NULL COMMENT '操作类型',
+  `target_type`          VARCHAR(32)  NOT NULL COMMENT '目标类型',
+  `target_id`            VARCHAR(64)  DEFAULT NULL COMMENT '目标ID或配置键',
+  `result`               TINYINT      NOT NULL COMMENT '0失败 1成功',
+  `detail`               VARCHAR(500) DEFAULT NULL COMMENT '操作说明',
+  `error_message`        VARCHAR(255) DEFAULT NULL COMMENT '失败原因',
+  `created_at`           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_operation_log_created` (`created_at`),
+  KEY `idx_operation_log_operator` (`operator_id`, `created_at`),
+  KEY `idx_operation_log_action` (`action`, `created_at`),
+  KEY `idx_operation_log_target` (`target_type`, `target_id`),
+  CONSTRAINT `chk_operation_log_result` CHECK (`result` IN (0, 1))
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci
+  COMMENT = '管理员操作日志表（P2）';
+
+-- ------------------------------------------------------------
 -- 动态规则配置（P1）
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `sys_config` (

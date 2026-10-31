@@ -2,6 +2,7 @@ package com.seatflow.admin.controller;
 
 import com.seatflow.admin.dto.AdminReservationResponse;
 import com.seatflow.admin.service.AdminReservationService;
+import com.seatflow.admin.service.OperationLogService;
 import com.seatflow.common.api.PageResult;
 import com.seatflow.common.api.Result;
 import com.seatflow.common.security.UserContext;
@@ -20,6 +21,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 
+import static com.seatflow.admin.service.OperationLogCatalog.ACTION_RESERVATION_CHECKIN;
+import static com.seatflow.admin.service.OperationLogCatalog.TARGET_RESERVATION;
+
 @Validated
 @RestController
 @RequestMapping("/api/admin/reservations")
@@ -27,6 +31,7 @@ import java.time.LocalDate;
 public class AdminReservationController {
 
     private final AdminReservationService adminReservationService;
+    private final OperationLogService operationLogService;
 
     @GetMapping
     public Result<PageResult<AdminReservationResponse>> list(
@@ -43,6 +48,11 @@ public class AdminReservationController {
 
     @PostMapping("/{id}/checkin")
     public Result<CheckInResponse> checkIn(@PathVariable Long id) {
-        return Result.success(adminReservationService.manualCheckIn(UserContext.requireUserId(), id));
+        return Result.success(operationLogService.execute(
+                ACTION_RESERVATION_CHECKIN,
+                TARGET_RESERVATION,
+                String.valueOf(id),
+                "管理员手动核销预约",
+                () -> adminReservationService.manualCheckIn(UserContext.requireUserId(), id)));
     }
 }

@@ -3,6 +3,7 @@ package com.seatflow.admin.controller;
 import com.seatflow.admin.dto.AdminUserResponse;
 import com.seatflow.admin.dto.ResetPasswordRequest;
 import com.seatflow.admin.service.AdminUserService;
+import com.seatflow.admin.service.OperationLogService;
 import com.seatflow.common.api.PageResult;
 import com.seatflow.common.api.Result;
 import jakarta.validation.Valid;
@@ -18,6 +19,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import static com.seatflow.admin.service.OperationLogCatalog.ACTION_USER_RESET_PASSWORD;
+import static com.seatflow.admin.service.OperationLogCatalog.ACTION_USER_UNBAN;
+import static com.seatflow.admin.service.OperationLogCatalog.TARGET_USER;
+
 @Validated
 @RestController
 @RequestMapping("/api/admin/users")
@@ -25,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminUserController {
 
     private final AdminUserService adminUserService;
+    private final OperationLogService operationLogService;
 
     @GetMapping
     public Result<PageResult<AdminUserResponse>> list(
@@ -37,12 +43,25 @@ public class AdminUserController {
 
     @PutMapping("/{id}/unban")
     public Result<AdminUserResponse> unban(@PathVariable Long id) {
-        return Result.success(adminUserService.unban(id));
+        return Result.success(operationLogService.execute(
+                ACTION_USER_UNBAN,
+                TARGET_USER,
+                String.valueOf(id),
+                "解除违约限制",
+                () -> adminUserService.unban(id)));
     }
 
     @PutMapping("/{id}/password")
     public Result<Void> resetPassword(@PathVariable Long id, @Valid @RequestBody ResetPasswordRequest request) {
-        adminUserService.resetPassword(id, request.newPassword());
+        operationLogService.execute(
+                ACTION_USER_RESET_PASSWORD,
+                TARGET_USER,
+                String.valueOf(id),
+                "重置用户密码",
+                () -> {
+                    adminUserService.resetPassword(id, request.newPassword());
+                    return null;
+                });
         return Result.success();
     }
 }

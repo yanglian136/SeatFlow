@@ -19,8 +19,9 @@
 - P1 余量对账：完成（定时比对 Redis/MySQL 并修正缓存）
 - P1 动态规则配置：完成（`sys_config` 持久化，管理员修改后立即生效）
 - P2 预约提醒：完成（开始前 30 分钟生成站内信，幂等去重，提供已读接口）
+- P2 管理员操作日志：完成（记录核销、解封、容量调整、规则修改等操作及成功/失败结果）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 性能目标未达，报告如实记录）
-- 下一阶段：P2 管理员操作日志与前端演示页面（可选）
+- 下一阶段：前端演示页面与部署运维文档完善（可选）
 
 ## 文档
 
@@ -33,7 +34,7 @@
 | 后端 | Java 17、Spring Boot 3.2.5、MyBatis-Plus 3.5.5 |
 | 数据 | MySQL 8.0、Redis 7 |
 | 认证 | JWT（HS256，2 小时）、BCrypt |
-| 接口文档 | springdoc-openapi + Knife4j（下一阶段接入） |
+| 接口文档 | springdoc-openapi（Swagger UI） |
 | 测试 | JUnit 5、Spring Boot Test、Maven Failsafe、JMeter（压测阶段） |
 | 部署 | Docker Compose（后续接入） |
 
@@ -41,7 +42,7 @@
 
 ### 基础骨架
 
-- `src/main/resources/db/schema.sql`：7 张核心业务表、P2 的 `notification` 站内通知表，以及 P1 的 `sys_config` 动态规则配置表。
+- `src/main/resources/db/schema.sql`：7 张核心业务表、P2 的 `notification`/`operation_log` 表，以及 P1 的 `sys_config` 动态规则配置表。
 - 预约表使用 `active_flag` 生成列 + `(user_id, slot_id, active_flag)` 唯一索引，保证同一用户同一时段最多一个有效预约。
 - 统一响应体 `Result<T>`、分页结构 `PageResult<T>`、错误码、业务异常与全局异常处理。
 - MyBatis-Plus 分页插件、全表更新/删除拦截、实体与 `BaseMapper`。
@@ -107,11 +108,14 @@
 | `/api/admin/users/{id}/password` | PUT | 重置用户密码 |
 | `/api/admin/stats` | GET | 按日期/自习室查看预约量、签到率、取消率、超时与违约数 |
 | `/api/admin/config` | GET/PUT | 查看/修改动态限约、签到、违约规则 |
+| `/api/admin/slots/{id}` | PUT | 调整时段容量，不得低于已占用量 |
+| `/api/admin/logs` | GET | 操作日志，支持 action/targetType/targetId/operatorId/result 筛选 |
 
 - 管理员接口统一由鉴权拦截器校验 `ADMIN` 角色。
 - 手动核销跳过学生端 `+15min` 截止，但不得晚于时段结束；签到记录写入 `operator_type=1` 与管理员 ID。
 - 统计口径：签到率 = 已签到 / (已签到 + 超时取消)，取消率 = 主动取消 / 总预约量。
 - 动态规则存储在 `sys_config`，启动时加载；修改后新的预约/签到/取消立即按新规则执行，已有预约的 `expire_at` 快照不回溯。
+- 时段容量调整使用行锁 + `已占用 = capacity - remaining` 校验；调整成功后按 `afterCommit` 删除 Redis 余量缓存，避免旧值回填。
 
 ### 系统支撑（P0）
 
@@ -147,6 +151,23 @@
 - `ReminderScheduler` 默认每 60 秒扫描一次，将未来 30 分钟内开始且仍为待签到的预约生成站内信；提醒时长、扫描间隔、批量大小可通过 `seatflow.reminder.*` 配置。
 - 通知按 `(reservation_id, type)` 唯一键去重，即使多实例或重复扫描也只生成一条；已取消、已签到和已过开始时间的预约不会收到提醒。
 - 站内信不依赖邮件、短信或消息中间件，符合文档「不引入消息推送中间件」的约束。
+
+### 管理员操作日志（P2）
+
+| 操作 | action | targetType |
+| --- | --- | --- |
+| 手动核销 | `RESERVATION_CHECKIN` | `RESERVATION` |
+| 解除违约限制 | `USER_UNBAN` | `USER` |
+| 重置用户密码 | `USER_RESET_PASSWORD` | `USER` |
+| 新增/修改/停用自习室 | `ROOM_CREATE` / `ROOM_UPDATE` / `ROOM_DISABLE` | `ROOM` |
+| 批量生成时段 | `SLOT_BATCH_CREATE` | `ROOM` |
+| 调整时段容量 | `SLOT_CAPACITY_UPDATE` | `SLOT` |
+| 修改动态规则 | `CONFIG_UPDATE` | `CONFIG` |
+
+- 每条日志记录操作人 ID/学号快照、操作时间、目标类型与 ID、成功（`result=1`）或失败（`result=0`）、操作说明与失败原因。
+- 操作成功与业务失败都会落日志；日志写入失败只记录错误日志，不影响管理员业务操作。
+- 审计日志不设置外键，保留用户/目标快照，避免用户删除后丢失追溯记录。
+- 查询示例：`GET /api/admin/logs?action=SLOT_CAPACITY_UPDATE&result=0&page=1&size=20`。
 
 ### 余量对账（P1）
 
@@ -293,7 +314,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 20 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+当前 22 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
@@ -352,14 +373,14 @@ SeatFlow/
 ├── src/
 │   ├── main/
 │   │   ├── java/com/seatflow/
-│   │   │   ├── admin/            # 管理端预约、用户与核销
+│   │   │   ├── admin/            # 管理端预约、用户、核销与操作日志
 │   │   │   ├── auth/             # 注册登录、JWT、鉴权拦截
 │   │   │   ├── common/
 │   │   │   │   ├── api/          # Result、PageResult
 │   │   │   │   ├── exception/    # 错误码、业务异常、全局异常
 │   │   │   │   └── security/     # CurrentUser、UserContext
 │   │   │   ├── config/           # MyBatis-Plus、Jackson、JWT/Admin 配置
-│   │   │   ├── entity/           # 核心表、notification 与 sys_config 实体
+│   │   │   ├── entity/           # 核心表、notification、operation_log 与 sys_config 实体
 │   │   │   ├── mapper/           # BaseMapper 接口
 │   │   │   ├── notification/     # 站内提醒、通知列表与已读
 │   │   │   ├── reservation/      # 预约、取消、签到、违约
@@ -380,9 +401,8 @@ SeatFlow/
 
 ## 下一步
 
-1. P2：管理员操作日志。
-2. 前端演示页面与部署运维文档完善。
-3. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
+1. 前端演示页面与部署运维文档完善。
+2. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
 
 ## 仓库
 
