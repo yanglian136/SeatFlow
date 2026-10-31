@@ -23,6 +23,7 @@ import com.seatflow.reservation.dto.CheckInResponse;
 import com.seatflow.reservation.dto.CheckinWindowResponse;
 import com.seatflow.reservation.dto.CreateReservationRequest;
 import com.seatflow.reservation.dto.ReservationResponse;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -42,6 +43,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
@@ -67,38 +69,79 @@ public class ReservationService {
     private final ReservationProperties properties;
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher eventPublisher;
+    private final MeterRegistry meterRegistry;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public ReservationResponse create(Long userId, CreateReservationRequest request) {
         LocalDateTime now = LocalDateTime.now(ZONE);
-        TimeSlot slot = timeSlotMapper.selectById(request.slotId());
+
+        long fastResult;
+        try {
+            fastResult = redisService.fastReserve(userId, request.slotId());
+        } catch (DataAccessException exception) {
+            log.error("Redis unavailable while fast-reserving slot {}", request.slotId(), exception);
+            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        if (fastResult == -1) {
+            throw new BusinessException(ErrorCode.DUPLICATE_RESERVATION);
+        }
+        if (fastResult == -2) {
+            throw new BusinessException(ErrorCode.NO_REMAINING);
+        }
+        if (fastResult < 0 && fastResult != -3) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+        }
+        boolean capacityReserved = fastResult == 0;
+
+        TimeSlot slot;
+        try {
+            slot = timeSlotMapper.selectById(request.slotId());
+        } catch (DataAccessException exception) {
+            if (capacityReserved) {
+                redisService.compensateFastCapacity(userId, request.slotId());
+            }
+            log.error("Database unavailable while loading slot {}", request.slotId(), exception);
+            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
         if (slot == null) {
+            if (capacityReserved) {
+                redisService.compensateFastCapacity(userId, request.slotId());
+            }
             throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
         }
         if (!isBookableDate(slot.getSlotDate(), now.toLocalDate())) {
+            if (capacityReserved) {
+                redisService.compensateCapacity(userId, slot);
+            }
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "仅可预约今天起 7 天内的时段");
         }
         LocalDateTime slotStart = LocalDateTime.of(slot.getSlotDate(), slot.getStartTime());
         if (!now.isBefore(slotStart)) {
+            if (capacityReserved) {
+                redisService.compensateCapacity(userId, slot);
+            }
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "时段已开始");
         }
         LocalDateTime expireAt = slotStart.plusMinutes(properties.getCheckinAfterMinutes());
 
-        long capacityResult;
-        try {
-            capacityResult = redisService.reserveCapacity(userId, slot);
-        } catch (DataAccessException exception) {
-            log.error("Redis unavailable while reserving capacity for slot {}", slot.getId(), exception);
-            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
-        }
-        if (capacityResult == -1) {
-            throw new BusinessException(ErrorCode.DUPLICATE_RESERVATION);
-        }
-        if (capacityResult == -2) {
-            throw new BusinessException(ErrorCode.NO_REMAINING);
-        }
-        if (capacityResult < 0) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+        if (!capacityReserved) {
+            long capacityResult;
+            try {
+                capacityResult = redisService.reserveCapacity(userId, slot);
+            } catch (DataAccessException exception) {
+                log.error("Redis unavailable while reserving capacity for slot {}", slot.getId(), exception);
+                throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            if (capacityResult == -1) {
+                throw new BusinessException(ErrorCode.DUPLICATE_RESERVATION);
+            }
+            if (capacityResult == -2) {
+                throw new BusinessException(ErrorCode.NO_REMAINING);
+            }
+            if (capacityResult < 0) {
+                throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+            }
+            capacityReserved = true;
         }
 
         Room room;
@@ -330,6 +373,7 @@ public class ReservationService {
                                          LocalDateTime expireAt, String checkinCode) {
         DeadlockLoserDataAccessException lastDeadlock = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
+            long start = System.nanoTime();
             try {
                 return transactionTemplate.execute(status ->
                         persistReservation(userId, slot, slotStart, expireAt, checkinCode));
@@ -337,6 +381,9 @@ public class ReservationService {
                 lastDeadlock = exception;
                 log.warn("Deadlock while creating reservation for user {} slot {}, retrying attempt {}",
                         userId, slot.getId(), attempt);
+            } finally {
+                meterRegistry.timer("seatflow.perf.db_persist")
+                        .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
             }
         }
         if (lastDeadlock != null) {
@@ -356,9 +403,6 @@ public class ReservationService {
         }
         if (!LocalDateTime.now(ZONE).isBefore(slotStart)) {
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "时段已开始");
-        }
-        if (reservationMapper.countActiveForSlot(userId, slot.getId()) > 0) {
-            throw new BusinessException(ErrorCode.DUPLICATE_RESERVATION);
         }
         if (reservationMapper.countDailyBySlotDate(userId, slot.getSlotDate()) >= properties.getDailyLimit()) {
             throw new BusinessException(ErrorCode.DAILY_LIMIT_EXCEEDED);

@@ -4,6 +4,7 @@ import com.seatflow.config.ReservationProperties;
 import com.seatflow.entity.TimeSlot;
 import com.seatflow.mapper.ReservationMapper;
 import com.seatflow.room.service.SlotRemainCache;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -18,6 +19,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 @Slf4j
@@ -30,6 +32,16 @@ public class ReservationRedisService {
     private static final String DAILY_PREFIX = "seatflow:user:daily:";
     private static final String PENDING_PREFIX = "seatflow:user:pending:";
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private static final DefaultRedisScript<Long> FAST_RESERVE_SCRIPT = new DefaultRedisScript<>("""
+            if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+            local remain = redis.call('GET', KEYS[1])
+            if not remain then return -3 end
+            if tonumber(remain) <= 0 then return -2 end
+            redis.call('DECR', KEYS[1])
+            redis.call('SET', KEYS[2], '1', 'PX', ARGV[1])
+            return 0
+            """, Long.class);
 
     private static final DefaultRedisScript<Long> RESERVE_CAPACITY_SCRIPT = new DefaultRedisScript<>("""
             if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
@@ -69,6 +81,13 @@ public class ReservationRedisService {
             return 1
             """, Long.class);
 
+    private static final DefaultRedisScript<Long> FAST_RELEASE_SCRIPT = new DefaultRedisScript<>("""
+            local remain = redis.call('GET', KEYS[1])
+            if remain then redis.call('INCR', KEYS[1]) end
+            redis.call('DEL', KEYS[2])
+            return 1
+            """, Long.class);
+
     private static final DefaultRedisScript<Long> COMPENSATE_SCRIPT = new DefaultRedisScript<>("""
             local remain = redis.call('GET', KEYS[1])
             if remain and tonumber(remain) < tonumber(ARGV[1]) then redis.call('INCR', KEYS[1]) end
@@ -98,6 +117,24 @@ public class ReservationRedisService {
     private final StringRedisTemplate redisTemplate;
     private final ReservationMapper reservationMapper;
     private final ReservationProperties properties;
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * Fast path used when the slot remain key is already warmed.
+     * Returns: -1 duplicate, -2 no remaining, -3 cache not initialized, 0 success.
+     */
+    public long fastReserve(Long userId, Long slotId) {
+        long start = System.nanoTime();
+        try {
+            Long result = redisTemplate.execute(FAST_RESERVE_SCRIPT,
+                    List.of(remainKey(slotId), duplicateKey(userId, slotId)),
+                    String.valueOf(ttlMillis(pendingTtl())));
+            return result == null ? -99 : result;
+        } finally {
+            meterRegistry.timer("seatflow.perf.redis_fast_reserve")
+                    .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
+        }
+    }
 
     /**
      * Atomically reserves one capacity unit and the duplicate marker.
@@ -140,6 +177,16 @@ public class ReservationRedisService {
         } catch (DataAccessException exception) {
             log.warn("Failed to release reserved Redis capacity for user {} slot {}: {}",
                     userId, slot.getId(), exception.getMessage());
+        }
+    }
+
+    public void compensateFastCapacity(Long userId, Long slotId) {
+        try {
+            redisTemplate.execute(FAST_RELEASE_SCRIPT,
+                    List.of(remainKey(slotId), duplicateKey(userId, slotId)));
+        } catch (DataAccessException exception) {
+            log.warn("Failed to release fast-reserved Redis capacity for user {} slot {}: {}",
+                    userId, slotId, exception.getMessage());
         }
     }
 

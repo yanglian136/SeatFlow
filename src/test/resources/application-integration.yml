@@ -9,7 +9,7 @@ spring:
   data:
     redis:
       host: ${TEST_REDIS_HOST:127.0.0.1}
-      port: ${TEST_REDIS_PORT:16379}
+      port: ${TEST_REDIS_PORT:16390}
       password: ${TEST_REDIS_PASSWORD:}
       repositories:
         enabled: false

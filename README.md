@@ -116,7 +116,7 @@
 
 - Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
 - 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
-- 自定义缓存指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`。
+- 自定义指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`、`seatflow.perf.redis_fast_reserve`、`seatflow.perf.db_persist`。
 - Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis 与应用；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`。
 - Docker 使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
 - 接口限流（P1）：登录 5 次/分钟/IP、注册 3 次/小时/IP、预约与签到 10 次/分钟/用户、管理端写操作 30 次/分钟；Redis 不可用时放行并记录日志，测试 profile 关闭。
@@ -169,6 +169,7 @@ mysql -u root -p < src/main/resources/db/schema.sql
 | `REDIS_PORT` | `6379` | Redis 端口 |
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
+| `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
 | `JWT_SECRET` | 开发默认值 | JWT 密钥，至少 32 字节；生产必须替换 |
 | `JWT_ISSUER` | `seatflow` | JWT 签发者 |
 | `JWT_EXPIRE_HOURS` | `2` | JWT 有效期（小时） |
@@ -221,7 +222,7 @@ bash scripts/test-integration.sh
 
 脚本会：
 
-1. 在 `D:/_tools/seatflow-test` 启动隔离的 MySQL 8 与 Redis 实例，使用 `13309` / `16379` 端口；
+1. 在 `D:/_tools/seatflow-test` 启动隔离的 MySQL 8 与 Redis 实例，使用 `13309` / `16390` 端口；
 2. 执行 `schema.sql`；
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
@@ -238,11 +239,28 @@ bash scripts/test-integration.sh
 bash scripts/run-jmeter.sh
 ```
 
-脚本会启动隔离 MySQL/Redis、构建应用、生成 200 个独立 JWT、预热连接池，再用 JMeter 对真实 HTTP 接口发起 200 并发预约，校验数据库与 Redis 后生成报告。
+默认使用本机 Redis；使用 Redis 7 容器做性能验证时：
 
-最新实测：HTTP 200 = 50、HTTP 409 = 150、数据库预约数 = 50、MySQL/Redis 余量 = 0，零超卖。请求 P95 为 3361ms，**未达到文档 NFR-01 的 300ms 目标**；报告与原始 JTL 见 [jmeter-200-50.md](docs/test-reports/jmeter-200-50.md) 与 [jmeter-200-50.jtl](docs/test-reports/jmeter-200-50.jtl)。
+```bash
+docker run -d --rm --name seatflow-perf-redis -p 16480:6379 redis:7.2.4 redis-server --appendonly no
+EXTERNAL_REDIS=1 EXTERNAL_REDIS_FLUSH=1 JMETER_REDIS_PORT=16480 bash scripts/run-jmeter.sh
+# 正常负载参考（20 并发）
+JMETER_THREADS=20 EXTERNAL_REDIS=1 EXTERNAL_REDIS_FLUSH=1 JMETER_REDIS_PORT=16480 bash scripts/run-jmeter.sh
+```
 
-> P95 瓶颈为同一 `time_slot.remaining` 行的高并发更新串行化与本地 MySQL 提交延迟；报告如实记录，不包装为生产环境 SLA。
+脚本会启动隔离 MySQL、构建应用、生成 JWT、预热连接池，再用 JMeter 对真实 HTTP 接口发起预约，校验数据库与 Redis 后生成报告。
+
+最新实测（Redis 7.2.4 外部容器、命令超时 2s）：
+
+- **200 并发 / 50 席位**：HTTP 200 = 50、HTTP 409 = 150、数据库预约数 = 50、MySQL/Redis 余量 = 0，零超卖；P95 = **3247ms**。
+- **20 并发 / 50 席位**（正常负载参考）：20 成功，P95 = **1095ms**。
+
+P95 仍未达到文档 NFR-01 的 300ms 目标，报告如实记录。报告与原始 JTL：
+
+- [jmeter-200-50.md](docs/test-reports/jmeter-200-50.md) / [jmeter-200-50.jtl](docs/test-reports/jmeter-200-50.jtl)
+- [jmeter-20-50.md](docs/test-reports/jmeter-20-50.md) / [jmeter-20-50.jtl](docs/test-reports/jmeter-20-50.jtl)
+
+> 已做的优化：Redis 先行容量预占、Hikari 连接池 50、Tomcat accept/线程扩容、Lettuce 连接池与 TCP_NODELAY、JMeter 缓存/连接预热。剩余瓶颈为同一 `time_slot.remaining` 行的高并发更新串行化；报告如实记录，不包装为生产环境 SLA。使用默认本地 Redis 3.2 时性能会明显更差，推荐按 Redis 7 部署。
 
 ## 目录结构
 
@@ -254,8 +272,10 @@ SeatFlow/
 ├── docs/
 │   ├── 需求分析文档.md
 │   └── test-reports/
-│       ├── jmeter-200-50.md      # JMeter 验收报告
-│       └── jmeter-200-50.jtl     # 原始结果
+│       ├── jmeter-200-50.md      # 200 并发正确性报告
+│       ├── jmeter-200-50.jtl
+│       ├── jmeter-20-50.md       # 20 并发性能参考
+│       └── jmeter-20-50.jtl
 ├── jmeter/
 │   └── seatflow-booking.jmx      # 200 并发预约计划
 ├── scripts/

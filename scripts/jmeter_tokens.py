@@ -21,7 +21,7 @@ def main():
     with open(sys.argv[2], "r", encoding="utf-8") as source, \
             open(sys.argv[3], "w", encoding="utf-8", newline="") as target:
         reader = csv.reader(source, delimiter="\t")
-        writer = csv.writer(target)
+        writer = csv.writer(target, lineterminator="\n")
         writer.writerow(["token"])
         count = 0
         for row in reader:

@@ -11,7 +11,7 @@ MYSQLADMIN="${MYSQLADMIN:-$MYSQL_BASE/bin/mysqladmin.exe}"
 REDIS_SERVER="${REDIS_SERVER:-D:/Redis/redis-server.exe}"
 REDIS_CLI="${REDIS_CLI:-D:/Redis/redis-cli.exe}"
 MYSQL_PORT="${TEST_MYSQL_PORT:-13309}"
-REDIS_PORT="${TEST_REDIS_PORT:-16379}"
+REDIS_PORT="${TEST_REDIS_PORT:-16390}"
 WORK_ROOT="${TEST_WORK_ROOT:-D:/_tools/seatflow-test}"
 SCHEMA="$REPO_ROOT/src/main/resources/db/schema.sql"
 
