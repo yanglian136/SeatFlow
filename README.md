@@ -9,7 +9,8 @@
 - 需求分析：V1.2 完成
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
-- 下一阶段：P0 自习室/时段管理与余量查询
+- P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
+- 下一阶段：P0 预约创建主链路（Redis Lua + MySQL 条件更新）
 
 ## 文档
 
@@ -50,6 +51,23 @@
 - 鉴权拦截器保护 `/api/**`，公开接口仅注册与登录；`/api/admin/**` 额外校验管理员角色。
 - 用户密码不会出现在任何响应中，实体字段带 `@JsonIgnore`。
 - 管理员种子账号由 `AdminInitializer` 在启动时按环境变量创建，已存在则跳过。
+
+### 自习室与时段模块（P0）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/rooms` | GET | 学生查看启用中的自习室，可按位置筛选 |
+| `/api/rooms/{id}` | GET | 自习室详情 |
+| `/api/rooms/{id}/slots?date=` | GET | 查询某日时段容量与余量（仅今天起 7 天） |
+| `/api/admin/rooms` | GET/POST | 管理端自习室列表/新增 |
+| `/api/admin/rooms/{id}` | PUT/DELETE | 修改/停用自习室 |
+| `/api/admin/slots/batch` | POST | 按日期范围、星期、时长批量生成时段 |
+| `/api/admin/slots?roomId=&date=` | GET | 管理端查看时段余量 |
+
+- 批量生成支持幂等：相同 `(自习室, 日期, 开始时间, 结束时间)` 的时段跳过；重叠或超出开放时间返回 `30014`。
+- 余量优先从 Redis `seatflow:slot:remain:{slotId}` 读取；未命中时从 MySQL 初始化并写入 TTL；Redis 故障时降级直查 MySQL。
+- 学生查询限制为今天起 7 天；时段返回 `BOOKABLE / FULL / ONGOING / ENDED / DISABLED` 与 `bookable` 标志。
+- `SlotRemainCache` 记录命中/未命中计数，日志可查看缓存命中率（后续接入 Micrometer）。
 
 ## 快速开始
 
@@ -104,7 +122,7 @@ mvn spring-boot:run
 mvn spring-boot:run
 ```
 
-默认端口 `8080`。启动后可直接调用注册/登录/我的预约信息接口；自习室与预约业务接口仍在开发中。
+默认端口 `8080`。启动后可直接调用注册/登录/自习室/时段接口；预约创建、签到与超时取消仍在开发中。
 
 ## 测试
 
@@ -114,10 +132,11 @@ mvn spring-boot:run
 mvn clean test
 ```
 
-当前 15 个单元测试全部通过：
+当前 17 个单元测试全部通过：
 
 - JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验
 - 鉴权拦截器：Bearer 认证、缺失/非法令牌、管理员路径拦截、CORS 预检
+- Redis 余量缓存命中/初始化、Redis 故障降级
 - 统一响应/错误码、schema 静态检查
 
 ### 集成测试（真实 MySQL + Redis）
@@ -133,7 +152,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 4 个鉴权集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，并断言数据库中的密码为 BCrypt 哈希。
+当前 5 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，以及自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，并断言数据库中的密码为 BCrypt 哈希。
 
 脚本默认使用本机 `D:/MySQL/MySQL Server 8.0` 与 `D:/Redis`，可通过 `MYSQL_BASE`、`REDIS_SERVER`、`TEST_MYSQL_PORT`、`TEST_REDIS_PORT` 覆盖；不会连接或改动本机 3306 上的现有 MySQL 服务。
 
@@ -156,6 +175,7 @@ SeatFlow/
 │   │   │   ├── config/           # MyBatis-Plus、Jackson、JWT/Admin 配置
 │   │   │   ├── entity/           # 七张表实体
 │   │   │   ├── mapper/           # BaseMapper 接口
+│   │   │   ├── room/             # 自习室、时段、余量缓存
 │   │   │   └── user/             # 个人信息、违约记录
 │   │   └── resources/
 │   │       ├── application.yml
@@ -171,11 +191,11 @@ SeatFlow/
 
 ## 下一步
 
-1. 自习室 CRUD、时段批量生成、按日期查询余量（Redis 缓存）。
-2. 预约创建主链路：Redis Lua 预扣减 + MySQL 条件更新。
-3. 取消、签到、超时取消、违约与封禁闭环。
-4. 管理端预约查询、手动核销、解除限制、统计。
-5. Swagger/Knife4j、Docker Compose、JMeter 压测与验收报告。
+1. 预约创建主链路：Redis Lua 预扣减 + MySQL 条件更新。
+2. 取消、签到、超时取消、违约与封禁闭环。
+3. 管理端预约查询、手动核销、解除限制、统计。
+4. 候补、限流、Swagger/Knife4j、Docker Compose。
+5. JMeter 200 并发压测与验收报告。
 
 ## 仓库
 

@@ -1,0 +1,124 @@
+package com.seatflow.room.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.seatflow.entity.TimeSlot;
+import com.seatflow.mapper.TimeSlotMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class SlotRemainCache {
+
+    public static final String KEY_PREFIX = "seatflow:slot:remain:";
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final StringRedisTemplate redisTemplate;
+    private final TimeSlotMapper timeSlotMapper;
+
+    private final AtomicLong hits = new AtomicLong();
+    private final AtomicLong misses = new AtomicLong();
+
+    public Map<Long, Integer> getRemaining(List<TimeSlot> slots) {
+        Map<Long, Integer> result = new LinkedHashMap<>();
+        if (slots == null || slots.isEmpty()) {
+            return result;
+        }
+
+        List<String> keys = slots.stream()
+                .map(slot -> KEY_PREFIX + slot.getId())
+                .toList();
+        try {
+            List<String> values = redisTemplate.opsForValue().multiGet(keys);
+            for (int i = 0; i < slots.size(); i++) {
+                TimeSlot slot = slots.get(i);
+                String cached = values == null || i >= values.size() ? null : values.get(i);
+                if (cached != null) {
+                    try {
+                        result.put(slot.getId(), Integer.parseInt(cached));
+                        hits.incrementAndGet();
+                        continue;
+                    } catch (NumberFormatException exception) {
+                        redisTemplate.delete(KEY_PREFIX + slot.getId());
+                    }
+                }
+                misses.incrementAndGet();
+                int remaining = slot.getRemaining() == null ? 0 : slot.getRemaining();
+                result.put(slot.getId(), remaining);
+                cacheRemaining(slot, remaining);
+            }
+        } catch (DataAccessException exception) {
+            log.warn("Redis unavailable while reading slot remain, fallback to DB: {}", exception.getMessage());
+            result.clear();
+            for (TimeSlot slot : slots) {
+                result.put(slot.getId(), slot.getRemaining() == null ? 0 : slot.getRemaining());
+            }
+            return result;
+        }
+
+        log.debug("Slot remain cache hits={}, misses={}, hitRate={}", getHits(), getMisses(), getHitRate());
+        return result;
+    }
+
+    public void evictSlot(Long slotId) {
+        if (slotId == null) {
+            return;
+        }
+        try {
+            redisTemplate.delete(KEY_PREFIX + slotId);
+        } catch (DataAccessException exception) {
+            log.warn("Failed to evict slot remain cache for slot {}: {}", slotId, exception.getMessage());
+        }
+    }
+
+    public void evictRoom(Long roomId) {
+        List<TimeSlot> slots = timeSlotMapper.selectList(new LambdaQueryWrapper<TimeSlot>()
+                .select(TimeSlot::getId)
+                .eq(TimeSlot::getRoomId, roomId));
+        if (slots.isEmpty()) {
+            return;
+        }
+        List<String> keys = slots.stream().map(slot -> KEY_PREFIX + slot.getId()).toList();
+        try {
+            redisTemplate.delete(keys);
+        } catch (DataAccessException exception) {
+            log.warn("Failed to evict room remain cache for room {}: {}", roomId, exception.getMessage());
+        }
+    }
+
+    public long getHits() {
+        return hits.get();
+    }
+
+    public long getMisses() {
+        return misses.get();
+    }
+
+    public double getHitRate() {
+        long total = hits.get() + misses.get();
+        return total == 0 ? 0.0 : (double) hits.get() / total;
+    }
+
+    private void cacheRemaining(TimeSlot slot, int remaining) {
+        Duration ttl = ttlFor(slot);
+        redisTemplate.opsForValue().setIfAbsent(KEY_PREFIX + slot.getId(), String.valueOf(remaining), ttl);
+    }
+
+    private Duration ttlFor(TimeSlot slot) {
+        LocalDateTime slotEnd = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime()).plusHours(1);
+        Duration ttl = Duration.between(LocalDateTime.now(ZONE), slotEnd);
+        return ttl.isNegative() || ttl.isZero() ? Duration.ofMinutes(5) : ttl;
+    }
+}
