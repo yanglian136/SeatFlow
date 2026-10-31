@@ -65,6 +65,12 @@ public abstract class ReservationTestSupport {
     @AfterEach
     void cleanUpReservationData() {
         jdbcTemplate.update("""
+                DELETE w FROM waitlist w
+                JOIN time_slot s ON w.slot_id = s.id
+                JOIN room rm ON s.room_id = rm.id
+                WHERE rm.name LIKE 'IT-RSV-ROOM-%' OR rm.name LIKE 'IT-CONC-ROOM-%'
+                """);
+        jdbcTemplate.update("""
                 DELETE ci FROM check_in ci
                 JOIN reservation r ON ci.reservation_id = r.id
                 JOIN time_slot s ON r.slot_id = s.id

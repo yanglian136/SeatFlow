@@ -17,6 +17,7 @@ import com.seatflow.mapper.RoomMapper;
 import com.seatflow.mapper.TimeSlotMapper;
 import com.seatflow.mapper.UserMapper;
 import com.seatflow.reservation.dto.CancelReservationResponse;
+import com.seatflow.reservation.event.SlotReleasedEvent;
 import com.seatflow.reservation.dto.CheckInRequest;
 import com.seatflow.reservation.dto.CheckInResponse;
 import com.seatflow.reservation.dto.CheckinWindowResponse;
@@ -27,6 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -64,6 +66,7 @@ public class ReservationService {
     private final ReservationRedisService redisService;
     private final ReservationProperties properties;
     private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher eventPublisher;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public ReservationResponse create(Long userId, CreateReservationRequest request) {
@@ -238,6 +241,7 @@ public class ReservationService {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
         }
         redisService.releaseAfterCancel(userId, slot, reservationId);
+        eventPublisher.publishEvent(new SlotReleasedEvent(slot.getId()));
         ViolationOutcome violation = outcome.violation();
         return new CancelReservationResponse(
                 reservationId,

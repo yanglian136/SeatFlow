@@ -91,3 +91,5 @@ seatflow:
     reservation-per-minute: ${RATE_LIMIT_RESERVATION_PER_MINUTE:10}
     checkin-per-minute: ${RATE_LIMIT_CHECKIN_PER_MINUTE:10}
     admin-write-per-minute: ${RATE_LIMIT_ADMIN_WRITE_PER_MINUTE:30}
+  waitlist:
+    expire-scan-ms: ${WAITLIST_EXPIRE_SCAN_MS:60000}

@@ -6,8 +6,10 @@ import com.seatflow.entity.User;
 import com.seatflow.mapper.ReservationMapper;
 import com.seatflow.mapper.TimeSlotMapper;
 import com.seatflow.mapper.UserMapper;
+import com.seatflow.reservation.event.SlotReleasedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -30,6 +32,7 @@ public class ReservationExpireService {
     private final ViolationService violationService;
     private final ReservationRedisService redisService;
     private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Scheduled(fixedDelayString = "${seatflow.reservation.expire-poll-interval-ms:30000}")
     public void pollDelayQueue() {
@@ -100,6 +103,7 @@ public class ReservationExpireService {
             return false;
         }
         redisService.releaseAfterCancel(reservation.getUserId(), outcome.slot(), reservationId);
+        eventPublisher.publishEvent(new SlotReleasedEvent(outcome.slot().getId()));
         log.info("Reservation {} expired, slot {} released", reservationId, outcome.slot().getId());
         return true;
     }
