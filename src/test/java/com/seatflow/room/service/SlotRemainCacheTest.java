@@ -2,6 +2,7 @@ package com.seatflow.room.service;
 
 import com.seatflow.entity.TimeSlot;
 import com.seatflow.mapper.TimeSlotMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -40,7 +41,7 @@ class SlotRemainCacheTest {
     void returnsCachedValuesAndInitializesMissingKeysFromDatabase() {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.multiGet(anyList())).thenReturn(Arrays.asList("7", null));
-        SlotRemainCache cache = new SlotRemainCache(redisTemplate, timeSlotMapper);
+        SlotRemainCache cache = new SlotRemainCache(redisTemplate, timeSlotMapper, new SimpleMeterRegistry());
         TimeSlot cached = slot(1L, 5);
         TimeSlot missing = slot(2L, 9);
 
@@ -57,7 +58,7 @@ class SlotRemainCacheTest {
     void fallsBackToDatabaseWhenRedisIsUnavailable() {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.multiGet(anyList())).thenThrow(new RedisConnectionFailureException("down"));
-        SlotRemainCache cache = new SlotRemainCache(redisTemplate, timeSlotMapper);
+        SlotRemainCache cache = new SlotRemainCache(redisTemplate, timeSlotMapper, new SimpleMeterRegistry());
 
         Map<Long, Integer> remaining = cache.getRemaining(List.of(slot(3L, 4)));
 

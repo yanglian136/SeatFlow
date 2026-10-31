@@ -3,7 +3,9 @@ package com.seatflow.room.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.seatflow.entity.TimeSlot;
 import com.seatflow.mapper.TimeSlotMapper;
-import lombok.RequiredArgsConstructor;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -19,7 +21,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class SlotRemainCache {
 
     public static final String KEY_PREFIX = "seatflow:slot:remain:";
@@ -27,9 +28,21 @@ public class SlotRemainCache {
 
     private final StringRedisTemplate redisTemplate;
     private final TimeSlotMapper timeSlotMapper;
+    private final Counter hitMetric;
+    private final Counter missMetric;
 
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
+
+    public SlotRemainCache(StringRedisTemplate redisTemplate, TimeSlotMapper timeSlotMapper, MeterRegistry meterRegistry) {
+        this.redisTemplate = redisTemplate;
+        this.timeSlotMapper = timeSlotMapper;
+        this.hitMetric = meterRegistry.counter("seatflow.slot_remain.cache.hits");
+        this.missMetric = meterRegistry.counter("seatflow.slot_remain.cache.misses");
+        Gauge.builder("seatflow.slot_remain.cache.hit_rate", this, SlotRemainCache::getHitRate)
+                .description("Slot remain cache hit ratio")
+                .register(meterRegistry);
+    }
 
     public Map<Long, Integer> getRemaining(List<TimeSlot> slots) {
         Map<Long, Integer> result = new LinkedHashMap<>();
@@ -49,12 +62,14 @@ public class SlotRemainCache {
                     try {
                         result.put(slot.getId(), Integer.parseInt(cached));
                         hits.incrementAndGet();
+                        hitMetric.increment();
                         continue;
                     } catch (NumberFormatException exception) {
                         redisTemplate.delete(KEY_PREFIX + slot.getId());
                     }
                 }
                 misses.incrementAndGet();
+                missMetric.increment();
                 int remaining = slot.getRemaining() == null ? 0 : slot.getRemaining();
                 result.put(slot.getId(), remaining);
                 cacheRemaining(slot, remaining);

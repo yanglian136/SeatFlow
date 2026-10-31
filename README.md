@@ -13,7 +13,8 @@
 - P0 预约创建/取消/签到：完成（Redis Lua 预扣减、MySQL 条件更新、限约、迟到取消违约）
 - P0 超时自动取消：完成（Redis ZSet 延迟队列 + MySQL 扫描兜底）
 - P0 管理端：完成（预约筛选、手动核销、用户查询、解除限制、重置密码）
-- 下一阶段：Swagger/Knife4j、Actuator 指标、Docker Compose、JMeter 验收
+- P0 系统支撑：完成（Swagger/OpenAPI、Actuator、缓存指标、Docker Compose 配置）
+- 下一阶段：P1 统计看板、接口限流、候补、对账；JMeter 验收报告
 
 ## 文档
 
@@ -102,6 +103,16 @@
 - 管理员接口统一由鉴权拦截器校验 `ADMIN` 角色。
 - 手动核销跳过学生端 `+15min` 截止，但不得晚于时段结束；签到记录写入 `operator_type=1` 与管理员 ID。
 
+### 系统支撑（P0）
+
+- Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
+- 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
+- 自定义缓存指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`。
+- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis 与应用；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`。
+- Docker 使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
+
+> 当前开发机 Docker daemon 未启动，已完成 `docker compose config` 语法校验；实际镜像构建与容器启动需在 Docker 环境执行。
+
 ## 快速开始
 
 ### 1. 初始化数据库
@@ -185,7 +196,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 14 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，以及管理端筛选、手动核销、解封与重置密码。
+当前 15 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封与重置密码，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
@@ -195,6 +206,9 @@ bash scripts/test-integration.sh
 
 ```text
 SeatFlow/
+├── docker/
+│   └── Dockerfile
+├── docker-compose.yml
 ├── docs/
 │   └── 需求分析文档.md
 ├── scripts/
@@ -228,10 +242,9 @@ SeatFlow/
 
 ## 下一步
 
-1. Swagger/Knife4j、Actuator 健康检查与缓存命中率指标。
-2. Docker Compose 一键启动。
-3. P1：候补、统计看板、接口限流、余量对账。
-4. JMeter HTTP 压测与验收报告。
+1. P1：统计看板、接口限流、候补队列、余量对账。
+2. JMeter HTTP 压测与验收报告。
+3. 前端/演示页面可选；完善部署与运维文档。
 
 ## 仓库
 
