@@ -146,27 +146,35 @@
 
 ### 1. 初始化数据库
 
-使用 MySQL 8.0+，执行：
+推荐使用项目自带的 Docker 开发依赖（MySQL 映射 `13308`、Redis 映射 `16380`）：
+
+```bash
+docker compose up -d mysql redis
+```
+
+容器首次启动会自动执行 `src/main/resources/db/schema.sql`，创建 `seatflow` 库、表、索引和约束。应用默认即连接该 MySQL（`seatflow/seatflow`）和 Redis `16380`。
+
+如果使用本机已有 MySQL，请自行执行：
 
 ```bash
 mysql -u root -p < src/main/resources/db/schema.sql
 ```
 
-脚本会创建 `seatflow` 数据库、7 张核心表、`sys_config` 配置表、索引、外键和约束；使用 `CREATE TABLE IF NOT EXISTS`，可重复执行，不会删除已有数据。
+并通过环境变量覆盖 `DB_PORT`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_PORT`。脚本使用 `CREATE TABLE IF NOT EXISTS`，可重复执行，不会删除已有数据。
 
 ### 2. 配置环境变量
 
-默认连接 `localhost:3306/seatflow` 与 `localhost:6379`，可按需覆盖：
+默认连接项目 Docker 开发依赖：`localhost:13308/seatflow`（`seatflow/seatflow`）与 `localhost:16380`；可按需覆盖：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `DB_HOST` | `localhost` | MySQL 主机 |
-| `DB_PORT` | `3306` | MySQL 端口 |
+| `DB_PORT` | `13308` | MySQL 端口（Docker 开发库） |
 | `DB_NAME` | `seatflow` | 数据库名 |
-| `DB_USERNAME` | `root` | 数据库用户 |
-| `DB_PASSWORD` | 空 | 数据库密码 |
+| `DB_USERNAME` | `seatflow` | 数据库用户 |
+| `DB_PASSWORD` | `seatflow` | 数据库密码 |
 | `REDIS_HOST` | `localhost` | Redis 主机 |
-| `REDIS_PORT` | `6379` | Redis 端口 |
+| `REDIS_PORT` | `16380` | Redis 端口（Docker 开发库） |
 | `REDIS_PASSWORD` | 空 | Redis 密码 |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
 | `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
