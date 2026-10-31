@@ -2,11 +2,11 @@
 
 校园自习室预约与排队系统（项目代号：StudyRoom-Booking）。
 
-基于 **Spring Boot 3.2.5 + MyBatis-Plus 3.5.5 + MySQL 8.0 + Redis 7 + JWT** 的预约、签到、超时释放与违约管理闭环，重点展示 Redis 原子扣减、数据库条件更新兜底、延迟队列与并发一致性处理。
+基于 **Spring Boot 3.2.5 + MyBatis-Plus 3.5.5 + MySQL 8.0 + Redis 7 + JWT** 的预约、签到、超时释放与违约管理闭环，重点展示 Redis 原子扣减、数据库条件更新兜底、延迟队列与并发一致性处理；配套 **Vue 3 + Vite + Element Plus** 管理端。
 
 ## 当前进度
 
-- 需求分析：V1.4 完成
+- 需求分析：V1.5 完成
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
@@ -20,8 +20,9 @@
 - P1 动态规则配置：完成（`sys_config` 持久化，管理员修改后立即生效）
 - P2 预约提醒：完成（开始前 30 分钟生成站内信，幂等去重，提供已读接口）
 - P2 管理员操作日志：完成（记录核销、解封、容量调整、规则修改等操作及成功/失败结果）
+- Vue 3 管理端：完成（登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 性能目标未达，报告如实记录）
-- 下一阶段：Vue 3 管理端（`web-admin/`）与部署运维文档完善
+- 下一阶段：部署运维文档、Nginx/Compose 前端服务与 P95 优化
 
 ## 文档
 
@@ -35,8 +36,9 @@
 | 数据 | MySQL 8.0、Redis 7 |
 | 认证 | JWT（HS256，2 小时）、BCrypt |
 | 接口文档 | springdoc-openapi（Swagger UI） |
+| 管理端前端 | Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router、Axios |
 | 测试 | JUnit 5、Spring Boot Test、Maven Failsafe、JMeter（压测阶段） |
-| 部署 | Docker Compose（后续接入） |
+| 部署 | Docker Compose（MySQL/Redis 已验证）；管理端生产构建可由 Nginx 托管 |
 
 ## 已落地内容
 
@@ -285,6 +287,37 @@ mvn spring-boot:run
 
 默认端口 `8080`。注册登录、自习室/时段、预约、签到、取消、超时、候补与管理端接口均已可用。
 
+### 4. 管理端前端（Vue 3）
+
+```bash
+cd web-admin
+npm install
+npm run dev
+```
+
+开发地址为 `http://127.0.0.1:5173`，Vite 默认将 `/api` 代理到 `http://127.0.0.1:8080`。后端使用其他端口时：
+
+```bash
+VITE_PROXY_TARGET=http://127.0.0.1:18091 npm run dev
+```
+
+生产构建：
+
+```bash
+cd web-admin
+npm run build
+```
+
+产物位于 `web-admin/dist/`，可交给 Nginx 同源托管并将 `/api` 反向代理到后端，避免额外 CORS 配置。管理端页面：
+
+- 登录、统计看板（按日期/自习室筛选）
+- 自习室新增/编辑/停用
+- 时段批量生成、余量查看、容量调整
+- 预约筛选与手动核销
+- 用户搜索、解除违约限制、重置密码
+- 动态规则配置
+- 管理员操作日志筛选与失败原因查看
+
 ## 测试
 
 ### 单元测试
@@ -370,6 +403,16 @@ SeatFlow/
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── jmeter_tokens.py          # 离线 JWT 生成
 │   └── jmeter_summarize.py       # JTL 汇总
+├── web-admin/                 # Vue 3 管理端
+│   ├── src/
+│   │   ├── api/               # 管理端接口封装
+│   │   ├── layouts/           # 管理端布局
+│   │   ├── router/            # 路由与管理员守卫
+│   │   ├── stores/            # Pinia 登录状态
+│   │   ├── views/             # 看板、自习室、时段、预约、用户、规则、日志
+│   │   └── utils/             # 请求、会话、展示辅助
+│   ├── vite.config.ts         # /api 代理
+│   └── package.json
 ├── src/
 │   ├── main/
 │   │   ├── java/com/seatflow/
@@ -401,9 +444,9 @@ SeatFlow/
 
 ## 下一步
 
-1. Vue 3 管理端（`web-admin/`）：登录、看板、自习室/时段、预约核销、用户、规则配置、操作日志。
-2. 部署运维文档完善；前端可用 Vite 代理 `/api`，生产建议 Nginx 同源托管。
-3. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
+1. 部署运维：补充 Nginx 配置、Docker Compose 前端服务与应用镜像完整验收。
+2. 如追求 NFR-01，优先优化同席位写入串行化与 P95。
+3. 可选增强：服务端登出黑名单、二维码签到、邮件提醒。
 
 ## 仓库
 

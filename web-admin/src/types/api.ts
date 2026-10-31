@@ -1,0 +1,154 @@
+export interface ApiResult<T> {
+  code: number
+  message: string
+  data: T
+}
+
+export interface PageResult<T> {
+  records: T[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface UserProfile {
+  id: number
+  studentNo: string
+  nickname: string
+  phone: string | null
+  role: number
+  violationCount: number
+  banUntil: string | null
+  banned: boolean
+}
+
+export interface LoginResponse {
+  token: string
+  tokenType: string
+  expiresIn: number
+  user: UserProfile
+}
+
+export interface Room {
+  id: number
+  name: string
+  location: string
+  openTime: string
+  closeTime: string
+  status: number
+}
+
+export interface RoomForm {
+  name: string
+  location: string
+  openTime: string
+  closeTime: string
+  status: number
+}
+
+export interface Slot {
+  slotId: number
+  startTime: string
+  endTime: string
+  capacity: number
+  remaining: number
+  status: string
+  bookable: boolean
+}
+
+export interface RoomSlots {
+  roomId: number
+  roomName: string
+  date: string
+  slots: Slot[]
+}
+
+export interface SlotBatchCreateRequest {
+  roomId: number
+  startDate: string
+  endDate: string
+  weekdays: number[]
+  startTime: string
+  endTime: string
+  durationMinutes: number
+  capacity: number
+}
+
+export interface SlotBatchCreateResponse {
+  created: number
+  skipped: number
+}
+
+export interface Reservation {
+  reservationId: number
+  userId: number
+  studentNo: string
+  nickname: string
+  roomId: number
+  roomName: string
+  slotId: number
+  slotDate: string
+  startTime: string
+  endTime: string
+  status: number
+  statusText: string
+  expireAt: string
+  createdAt: string
+}
+
+export interface AdminUser {
+  id: number
+  studentNo: string
+  nickname: string
+  phone: string | null
+  role: number
+  violationCount: number
+  banUntil: string | null
+  banned: boolean
+  createdAt: string
+}
+
+export interface Stats {
+  date: string
+  roomId: number | null
+  reservationCount: number
+  pendingCount: number
+  checkedInCount: number
+  cancelledCount: number
+  timeoutCount: number
+  violationCount: number
+  capacity: number
+  checkinRate: number
+  cancelRate: number
+}
+
+export interface RuleConfig {
+  dailyLimit: number
+  pendingLimit: number
+  aheadDays: number
+  checkinBeforeMinutes: number
+  checkinAfterMinutes: number
+  freeCancelBeforeMinutes: number
+  violationThreshold: number
+  banDays: number
+}
+
+export interface OperationLog {
+  id: number
+  operatorId: number
+  operatorStudentNo: string
+  action: string
+  targetType: string
+  targetId: string | null
+  result: number
+  detail: string | null
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface CheckInResponse {
+  reservationId: number
+  status: number
+  statusText: string
+  checkinTime: string
+}
