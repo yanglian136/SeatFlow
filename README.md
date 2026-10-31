@@ -23,7 +23,8 @@
 - Vue 3 管理端：完成（验证码登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
 - Docker Compose 生产部署：完成（MySQL + Redis + 应用 + Nginx 管理端，`8081` 页面与 `/api` 反代验收通过）
-- 生产安全加固：完成（Docker secrets、仅暴露 8081、Nginx CSP/限流、可选 TLS 覆盖已本地验证）
+- 生产安全加固：完成（Docker secrets、仅暴露 8081、Redis `requirepass`、Nginx CSP/限流、可选 TLS 覆盖、密钥回退门禁已本地验证）
+- 镜像与构建优化：完成（jlink 定制 JRE + Alpine 非 root，后端镜像 519MB → 198MB；改代码重建 88s → 39s）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
 - 下一阶段：后续性能架构优化与可选增强
 
@@ -41,7 +42,7 @@
 | 接口文档 | springdoc-openapi（Swagger UI） |
 | 管理端前端 | Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router、Axios |
 | 测试 | JUnit 5、Spring Boot Test、Maven Failsafe、JMeter（压测阶段） |
-| 部署 | Docker Compose + Nginx + Docker secrets | 四容器一键启动；生产仅暴露 8081，支持可选 TLS 覆盖 |
+| 部署 | Docker Compose + Nginx + Docker secrets + BuildKit | 四容器一键启动；生产仅暴露 8081；后端镜像 jlink 定制 JRE + Alpine 非 root（198MB）；支持可选 TLS 覆盖 |
 
 ## 已落地内容
 
@@ -189,13 +190,28 @@
 
 ## 生产安全加固
 
-- 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，JWT 密钥、数据源密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
-- 端口：生产 Compose 只发布管理端 `8081`，MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，端口绑定 `127.0.0.1`。
+- 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
+- 端口：生产 Compose 只发布管理端 `8081`，MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，端口绑定 `127.0.0.1`。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
+- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；每个大类收尾跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
+- 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
 - TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
-- 已知限制：生产 Redis 暂未设口令（依赖端口收敛）、本机自签证书、80→301 跳转需另开 80；详见验收记录。
+- 已知限制：本机自签证书、TLS overlay 下 80→301 需另开 80 端口、Redis ACL 分级用户与镜像/依赖漏洞扫描未做；详见验收记录。
 
 实测证据与遗留项见 [security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)。
+
+## 镜像与构建
+
+| 配置 | 冷构建 | 改一次源码后重建 | 镜像体积 | 运行用户 |
+| --- | --- | --- | --- | --- |
+| 基线（多阶段 + `eclipse-temurin:17-jre`） | 1104s | 88s | 519MB | root |
+| 当前（缓存挂载 + jlink + Alpine） | 1171s（分层导出变体） | 39s | 198MB | `seatflow`（uid=100） |
+
+- 运行时镜像由 `jlink` 生成 25 个模块的定制 JRE（54.7MB）+ `alpine:3.22`（12.9MB）+ 应用 fat jar（47.2MB）。
+- BuildKit 缓存挂载 `--mount=type=cache,target=/root/.m2` 保留 `~/.m2`；实测显示本机的主要耗时来自 `dependency:go-offline` 的远程元数据复核（缓存已热时改 `pom.xml` 仍 >20 分钟未跑完），去掉该步骤 + 国内镜像是下一步，配置见待办说明。
+- 基础镜像在本机需从 `docker.1ms.run` 拉取后 `docker tag` 回公共名称（Docker Hub 直连不稳定）。
+
+详见 [build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)。
 
 ## 快速开始
 
@@ -231,7 +247,7 @@ mvn spring-boot:run
 | `DB_PASSWORD` | 空 | 数据库密码；开发读 secrets，Compose 由 configtree 注入 |
 | `REDIS_HOST` | `localhost` | Redis 主机 |
 | `REDIS_PORT` | `16380` | Redis 端口（Docker 开发库） |
-| `REDIS_PASSWORD` | 空 | Redis 密码；当前 Compose 未给 Redis 设口令，仅靠不发布端口收口 |
+| `REDIS_PASSWORD` | 空 | Redis 密码；Compose 由 secret 注入 `spring.data.redis.password` |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
 | `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
 | `JWT_SECRET` | 空 | JWT 密钥，至少 32 字节；缺失时应用启动失败；Compose 由 secret 注入 |
@@ -372,6 +388,8 @@ mvn clean test
 bash scripts/test-integration.sh
 ```
 
+集成测试结束后脚本会自动跑一遍密钥门禁 `scripts/check-secrets.sh`（也可单独执行）：检查配置文件是否回退出非空默认口令、Compose 是否内联凭证、生产是否只发布 `admin` 端口、dev 覆盖是否只绑 loopback、`secrets/*.txt` 是否被 git 跟踪或暂存；任一失败则整体失败。
+
 脚本会：
 
 1. 在 `D:/_tools/seatflow-test` 启动隔离的 MySQL 8 与 Redis 实例，使用 `13309` / `16390` 端口；
@@ -413,6 +431,7 @@ P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测
 - [最终 200/50 报告](docs/test-reports/jmeter-final-200-50.md) / [JTL](docs/test-reports/jmeter-final-200-50.jtl)
 - [基线 200/50 报告](docs/test-reports/jmeter-baseline-200-50.md) / [JTL](docs/test-reports/jmeter-baseline-200-50.jtl)
 - 历史报告：[jmeter-200-50.md](docs/test-reports/jmeter-200-50.md)、[jmeter-20-50.md](docs/test-reports/jmeter-20-50.md)
+- 部署与安全：[security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)、[build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)
 - 复现 HTTP 底噪：`py -3 scripts/perf_health_floor.py --threads 200`
 
 > 本轮保留的优化：Redis 先行容量预占、Redis 连接池 `max-active=200`、Hikari `min/max=50`、Tomcat accept/线程扩容、Lettuce TCP_NODELAY、JMeter 预热。移除 DB 限额复核只带来噪声级收益，已回退；DB 限额复核、用户行锁、时段条件更新和唯一索引继续保留。欲达到 300ms，需要独立负载生成器/干净主机，并考虑批量落账或容量分桶；当前不宣称已达成。
@@ -422,7 +441,7 @@ P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测
 ```text
 SeatFlow/
 ├── docker/
-│   └── Dockerfile
+│   └── Dockerfile              # 缓存挂载 + jlink 定制 JRE + Alpine 非 root
 ├── docker-compose.yml          # 生产：secrets + 仅暴露 8081
 ├── docker-compose.dev.yml      # 开发端口覆盖（loopback）
 ├── docker-compose.tls.yml      # 可选 HTTPS 覆盖
@@ -444,6 +463,7 @@ SeatFlow/
 │   └── seatflow-booking.jmx      # 200 并发预约计划
 ├── scripts/
 │   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
+│   ├── check-secrets.sh          # 密钥/端口回退门禁
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets

@@ -158,4 +158,8 @@ MVN_EXIT=$?
 set -e
 
 echo "Integration test exit code: $MVN_EXIT"
+
+# Credential/port-exposure gate: cheap, and catches config regressions the ITs cannot see.
+bash "$REPO_ROOT/scripts/check-secrets.sh" || MVN_EXIT=1
+
 exit "$MVN_EXIT"

@@ -25,6 +25,7 @@ write_secret() {
 
 write_secret "$SECRETS/mysql_root_password.txt" 24
 write_secret "$SECRETS/mysql_password.txt" 24
+write_secret "$SECRETS/redis_password.txt" 24
 write_secret "$SECRETS/jwt_secret.txt" 32
 
 if [ ! -f "$SECRETS/admin_password.txt" ] || [ "${FORCE:-0}" = "1" ]; then

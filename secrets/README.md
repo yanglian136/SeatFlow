@@ -12,6 +12,7 @@ Files:
 
 - `mysql_root_password.txt` — MySQL root password
 - `mysql_password.txt` — application DB user password
+- `redis_password.txt` — Redis `requirepass`, also injected as `spring.data.redis.password`
 - `jwt_secret.txt` — JWT signing secret (at least 32 bytes)
 - `admin_password.txt` — password used when seeding a new admin account
 
