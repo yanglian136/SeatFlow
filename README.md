@@ -10,7 +10,8 @@
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
-- 下一阶段：P0 预约创建主链路（Redis Lua + MySQL 条件更新）
+- P0 预约创建/取消/签到：完成（Redis Lua 预扣减、MySQL 条件更新、限约、迟到取消违约）
+- 下一阶段：P0 超时自动取消、违约封禁任务与管理端
 
 ## 文档
 
@@ -68,6 +69,22 @@
 - 余量优先从 Redis `seatflow:slot:remain:{slotId}` 读取；未命中时从 MySQL 初始化并写入 TTL；Redis 故障时降级直查 MySQL。
 - 学生查询限制为今天起 7 天；时段返回 `BOOKABLE / FULL / ONGOING / ENDED / DISABLED` 与 `bookable` 标志。
 - `SlotRemainCache` 记录命中/未命中计数，日志可查看缓存命中率（后续接入 Micrometer）。
+
+### 预约模块（P0）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/reservations` | POST | 创建预约，返回 16 位签到码与签到窗口 |
+| `/api/reservations/my` | GET | 我的预约，按状态筛选、分页 |
+| `/api/reservations/{id}` | GET | 预约详情（仅本人） |
+| `/api/reservations/{id}/cancel` | POST | 取消预约 |
+| `/api/reservations/{id}/checkin` | POST | 提交签到码完成签到 |
+
+- 创建预约采用 Redis Lua 原子检查重复、每日/待签到限额并预扣余量，再由 MySQL 条件更新兜底；数据库条件更新失败会补偿 Redis。
+- 同一用户同一时段最多一个有效预约；每日最多 3 次（按 `slot_date`），同时最多 2 个待签到。
+- 免费取消窗口为开始前 30 分钟；迟到取消会写入违约记录，累计 3 次封禁 7 天。
+- 签到窗口为开始前 15 分钟至开始后 15 分钟；一单一签到，重复签到被拒绝。
+- 创建事务先扣减时段热点行再插入预约，避免外键共享锁升级导致并发死锁，并对死锁重试一次。
 
 ## 快速开始
 
@@ -152,7 +169,9 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 5 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，以及自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，并断言数据库中的密码为 BCrypt 哈希。
+当前 10 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，以及预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁。
+
+其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
 脚本默认使用本机 `D:/MySQL/MySQL Server 8.0` 与 `D:/Redis`，可通过 `MYSQL_BASE`、`REDIS_SERVER`、`TEST_MYSQL_PORT`、`TEST_REDIS_PORT` 覆盖；不会连接或改动本机 3306 上的现有 MySQL 服务。
 
@@ -175,6 +194,7 @@ SeatFlow/
 │   │   │   ├── config/           # MyBatis-Plus、Jackson、JWT/Admin 配置
 │   │   │   ├── entity/           # 七张表实体
 │   │   │   ├── mapper/           # BaseMapper 接口
+│   │   │   ├── reservation/      # 预约、取消、签到、违约
 │   │   │   ├── room/             # 自习室、时段、余量缓存
 │   │   │   └── user/             # 个人信息、违约记录
 │   │   └── resources/
@@ -191,11 +211,10 @@ SeatFlow/
 
 ## 下一步
 
-1. 预约创建主链路：Redis Lua 预扣减 + MySQL 条件更新。
-2. 取消、签到、超时取消、违约与封禁闭环。
-3. 管理端预约查询、手动核销、解除限制、统计。
-4. 候补、限流、Swagger/Knife4j、Docker Compose。
-5. JMeter 200 并发压测与验收报告。
+1. 超时自动取消：Redis ZSet 延迟队列 + MySQL 扫描兜底。
+2. 管理端预约查询、手动核销、解除限制、统计看板。
+3. 候补、限流、Swagger/Knife4j、Docker Compose。
+4. JMeter 200 并发压测与验收报告。
 
 ## 仓库
 
