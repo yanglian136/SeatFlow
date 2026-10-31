@@ -10,6 +10,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -40,6 +41,9 @@ class AuthFlowIT {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private StringRedisTemplate redisTemplate;
 
     @Value("${seatflow.admin.student-no}")
     private String adminStudentNo;
@@ -129,13 +133,84 @@ class AuthFlowIT {
     }
 
     @Test
-    void seededAdminCanLoginWithAdminRole() throws Exception {
-        String token = login(adminStudentNo, adminPassword);
+    void seededAdminCanLoginWithCaptchaAndAdminRole() throws Exception {
+        String token = adminToken();
 
         mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(token)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.studentNo").value(adminStudentNo))
                 .andExpect(jsonPath("$.data.role").value(1));
+    }
+
+    @Test
+    void adminLoginRequiresCaptchaAndStudentEndpointRejectsAdmin() throws Exception {
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(adminStudentNo, adminPassword)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(20004));
+
+        MvcResult captchaResult = mockMvc.perform(get("/api/auth/captcha"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.image").value(org.hamcrest.Matchers.startsWith("data:image/svg+xml;base64,")))
+                .andReturn();
+        String captchaId = json(captchaResult).path("data").path("captchaId").asText();
+        String captchaCode = redisTemplate.opsForValue().get(com.seatflow.auth.service.CaptchaService.KEY_PREFIX + captchaId);
+        if (captchaCode == null || captchaCode.isBlank()) {
+            throw new IllegalStateException("Captcha code not found in Redis");
+        }
+
+        mockMvc.perform(post("/api/auth/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "studentNo", adminStudentNo,
+                                "password", adminPassword,
+                                "captchaId", captchaId,
+                                "captchaCode", "WRONG"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(20005));
+
+        MvcResult captchaAgain = mockMvc.perform(get("/api/auth/captcha"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String secondId = json(captchaAgain).path("data").path("captchaId").asText();
+        String secondCode = redisTemplate.opsForValue().get(com.seatflow.auth.service.CaptchaService.KEY_PREFIX + secondId);
+        if (secondCode == null || secondCode.isBlank()) {
+            throw new IllegalStateException("Captcha code not found in Redis");
+        }
+        mockMvc.perform(post("/api/auth/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "studentNo", adminStudentNo,
+                                "password", adminPassword,
+                                "captchaId", secondId,
+                                "captchaCode", secondCode))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.user.role").value(1));
+    }
+
+    private String adminToken() throws Exception {
+        MvcResult captchaResult = mockMvc.perform(get("/api/auth/captcha"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String captchaId = json(captchaResult).path("data").path("captchaId").asText();
+        String captchaCode = redisTemplate.opsForValue().get(com.seatflow.auth.service.CaptchaService.KEY_PREFIX + captchaId);
+        if (captchaCode == null || captchaCode.isBlank()) {
+            throw new IllegalStateException("Captcha code not found in Redis");
+        }
+        MvcResult result = mockMvc.perform(post("/api/auth/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "studentNo", adminStudentNo,
+                                "password", adminPassword,
+                                "captchaId", captchaId,
+                                "captchaCode", captchaCode))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        return json(result).path("data").path("token").asText();
     }
 
     private void register(String studentNo, String password, String nickname) throws Exception {
@@ -174,6 +249,10 @@ class AuthFlowIT {
         body.put("studentNo", studentNo);
         body.put("password", password);
         return objectMapper.writeValueAsString(body);
+    }
+
+    private JsonNode json(MvcResult result) throws Exception {
+        return objectMapper.readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8));
     }
 
     private String bearer(String token) {

@@ -29,6 +29,12 @@ export interface LoginResponse {
   user: UserProfile
 }
 
+export interface CaptchaResponse {
+  captchaId: string
+  image: string
+  expiresIn: number
+}
+
 export interface Room {
   id: number
   name: string

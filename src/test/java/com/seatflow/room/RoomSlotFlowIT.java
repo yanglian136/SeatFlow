@@ -79,7 +79,7 @@ class RoomSlotFlowIT {
 
     @Test
     void adminCreatesRoomAndSlotsAndStudentQueriesAvailability() throws Exception {
-        String adminToken = login(adminStudentNo, adminPassword);
+        String adminToken = adminToken();
         String roomName = "IT-ROOM-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         long roomId = createRoom(adminToken, roomName);
         LocalDate date = LocalDate.now(ZONE).plusDays(1);
@@ -210,6 +210,26 @@ class RoomSlotFlowIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(body)))
                 .andExpect(status().isOk());
+    }
+
+    private String adminToken() throws Exception {
+        MvcResult captchaResult = mockMvc.perform(get("/api/auth/captcha"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String captchaId = json(captchaResult).path("data").path("captchaId").asText();
+        String captchaCode = redisTemplate.opsForValue().get(com.seatflow.auth.service.CaptchaService.KEY_PREFIX + captchaId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("studentNo", adminStudentNo);
+        body.put("password", adminPassword);
+        body.put("captchaId", captchaId);
+        body.put("captchaCode", captchaCode);
+        MvcResult result = mockMvc.perform(post("/api/auth/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        return json(result).path("data").path("token").asText();
     }
 
     private String login(String studentNo, String password) throws Exception {

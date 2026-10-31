@@ -11,6 +11,7 @@ public class RateLimitProperties {
 
     private boolean enabled = true;
     private int loginPerMinute = 5;
+    private int captchaPerMinute = 30;
     private int registerPerHour = 3;
     private int reservationPerMinute = 10;
     private int checkinPerMinute = 10;

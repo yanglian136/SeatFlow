@@ -3,6 +3,7 @@ package com.seatflow.reservation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seatflow.auth.security.JwtService;
+import com.seatflow.auth.service.CaptchaService;
 import com.seatflow.room.service.SlotRemainCache;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -120,7 +122,27 @@ public abstract class ReservationTestSupport {
     }
 
     protected String adminToken() throws Exception {
-        return login(adminStudentNo, adminPassword);
+        MvcResult captchaResult = mockMvc.perform(get("/api/auth/captcha"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode captcha = json(captchaResult).path("data");
+        String captchaId = captcha.path("captchaId").asText();
+        String captchaCode = redisTemplate.opsForValue().get(CaptchaService.KEY_PREFIX + captchaId);
+        if (captchaCode == null || captchaCode.isBlank()) {
+            throw new IllegalStateException("Captcha code not found in Redis");
+        }
+        MvcResult result = mockMvc.perform(post("/api/auth/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "studentNo", adminStudentNo,
+                                "password", adminPassword,
+                                "captchaId", captchaId,
+                                "captchaCode", captchaCode))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        return json(result).path("data").path("token").asText();
     }
 
     protected String registerAndLogin(String prefix) throws Exception {

@@ -1,13 +1,17 @@
 package com.seatflow.auth.controller;
 
+import com.seatflow.auth.dto.AdminLoginRequest;
+import com.seatflow.auth.dto.CaptchaResponse;
 import com.seatflow.auth.dto.LoginRequest;
 import com.seatflow.auth.dto.LoginResponse;
 import com.seatflow.auth.dto.RegisterRequest;
 import com.seatflow.auth.service.AuthService;
+import com.seatflow.auth.service.CaptchaService;
 import com.seatflow.common.api.Result;
 import com.seatflow.user.dto.UserProfileResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,6 +23,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final CaptchaService captchaService;
+
+    @GetMapping("/captcha")
+    public Result<CaptchaResponse> captcha() {
+        return Result.success(captchaService.generate());
+    }
+
+    @PostMapping("/admin/login")
+    public Result<LoginResponse> adminLogin(@Valid @RequestBody AdminLoginRequest request) {
+        return Result.success(authService.loginAdmin(request));
+    }
 
     @PostMapping("/register")
     public Result<UserProfileResponse> register(@Valid @RequestBody RegisterRequest request) {

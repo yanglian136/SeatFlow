@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Lock, User } from '@element-plus/icons-vue'
-import { login } from '@/api/auth'
+import { Lock, Refresh, User } from '@element-plus/icons-vue'
+import { adminLogin, getCaptcha } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/utils/http'
 
@@ -12,15 +12,36 @@ const router = useRouter()
 const auth = useAuthStore()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+const captchaLoading = ref(false)
+const captchaId = ref('')
+const captchaImage = ref('')
 
 const form = reactive({
   studentNo: '',
-  password: ''
+  password: '',
+  captchaCode: ''
 })
 
 const rules: FormRules = {
   studentNo: [{ required: true, message: '请输入管理员学号', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  captchaCode: [{ required: true, message: '请输入验证码', trigger: 'blur' }]
+}
+
+async function loadCaptcha(): Promise<void> {
+  captchaLoading.value = true
+  try {
+    const result = await getCaptcha()
+    captchaId.value = result.captchaId
+    captchaImage.value = result.image
+    form.captchaCode = ''
+  } catch (error) {
+    captchaId.value = ''
+    captchaImage.value = ''
+    ElMessage.error(`验证码加载失败：${getErrorMessage(error)}`)
+  } finally {
+    captchaLoading.value = false
+  }
 }
 
 async function submit(): Promise<void> {
@@ -31,11 +52,18 @@ async function submit(): Promise<void> {
   if (!valid) {
     return
   }
+  if (!captchaId.value) {
+    ElMessage.error('验证码已失效，请刷新后重试')
+    await loadCaptcha()
+    return
+  }
   loading.value = true
   try {
-    const result = await login({
+    const result = await adminLogin({
       studentNo: form.studentNo.trim(),
-      password: form.password
+      password: form.password,
+      captchaId: captchaId.value,
+      captchaCode: form.captchaCode.trim()
     })
     if (result.user.role !== 1) {
       ElMessage.error('该账号不是管理员，请使用管理员账号登录')
@@ -49,10 +77,13 @@ async function submit(): Promise<void> {
     await router.replace(redirect)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
+    await loadCaptcha()
   } finally {
     loading.value = false
   }
 }
+
+onMounted(loadCaptcha)
 </script>
 
 <template>
@@ -93,6 +124,25 @@ async function submit(): Promise<void> {
             :prefix-icon="Lock"
             autocomplete="current-password"
           />
+        </el-form-item>
+        <el-form-item label="验证码" prop="captchaCode">
+          <div class="captcha-row">
+            <el-input
+              v-model="form.captchaCode"
+              size="large"
+              maxlength="4"
+              placeholder="请输入验证码"
+              autocomplete="off"
+              @keyup.enter="submit"
+            />
+            <button class="captcha-box" type="button" title="点击刷新验证码" @click="loadCaptcha">
+              <img v-if="captchaImage" :src="captchaImage" alt="验证码" class="captcha-image" />
+              <span v-else class="captcha-loading">
+                {{ captchaLoading ? '加载中' : '点击刷新' }}
+              </span>
+              <el-icon class="captcha-refresh"><Refresh /></el-icon>
+            </button>
+          </div>
         </el-form-item>
         <el-button class="login-button" type="primary" size="large" :loading="loading" @click="submit">
           登录管理端
@@ -237,6 +287,58 @@ async function submit(): Promise<void> {
   margin: 0;
   color: #8a94a6;
   font-size: 13px;
+}
+
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.captcha-row :deep(.el-input) {
+  flex: 1;
+}
+
+.captcha-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 132px;
+  height: 40px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #dcdfe6;
+  border-radius: 8px;
+  background: #f5f8fc;
+  cursor: pointer;
+  flex: none;
+}
+
+.captcha-box:hover {
+  border-color: #409eff;
+}
+
+.captcha-image {
+  display: block;
+  width: 120px;
+  height: 40px;
+  object-fit: cover;
+}
+
+.captcha-loading {
+  color: #9aa5b5;
+  font-size: 12px;
+}
+
+.captcha-refresh {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  color: #7d8a9c;
+  font-size: 12px;
+  opacity: 0.75;
 }
 
 .login-button {

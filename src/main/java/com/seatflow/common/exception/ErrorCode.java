@@ -18,6 +18,8 @@ public enum ErrorCode {
     STUDENT_NO_EXISTS(20001, "学号已注册", HttpStatus.CONFLICT),
     BAD_CREDENTIALS(20002, "账号或密码错误", HttpStatus.UNAUTHORIZED),
     USER_NOT_FOUND(20003, "用户不存在", HttpStatus.NOT_FOUND),
+    ADMIN_LOGIN_REQUIRED(20004, "管理员请使用管理端登录", HttpStatus.FORBIDDEN),
+    CAPTCHA_INVALID(20005, "验证码错误或已过期", HttpStatus.BAD_REQUEST),
 
     ROOM_NOT_FOUND(30001, "自习室不存在或已停用", HttpStatus.NOT_FOUND),
     SLOT_NOT_FOUND(30002, "时段不存在", HttpStatus.NOT_FOUND),

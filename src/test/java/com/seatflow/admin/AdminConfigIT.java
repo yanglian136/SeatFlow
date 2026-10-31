@@ -22,7 +22,7 @@ class AdminConfigIT extends ReservationTestSupport {
 
     @AfterEach
     void restoreDefaultRules() throws Exception {
-        String admin = login(adminStudentNo, adminPassword);
+        String admin = adminToken();
         Map<String, Object> body = defaultConfig();
         mockMvc.perform(put("/api/admin/config")
                         .header(HttpHeaders.AUTHORIZATION, bearer(admin))
