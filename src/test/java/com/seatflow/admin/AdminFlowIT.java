@@ -69,6 +69,17 @@ class AdminFlowIT extends ReservationTestSupport {
                 "SELECT COUNT(*) FROM check_in WHERE reservation_id = ? AND operator_type = 1 AND operator_id = ?",
                 Long.class, reservationId, adminId)).isEqualTo(1);
 
+        mockMvc.perform(get("/api/admin/stats")
+                        .param("date", today.toString())
+                        .param("roomId", String.valueOf(roomId))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.reservationCount").value(1))
+                .andExpect(jsonPath("$.data.checkedInCount").value(1))
+                .andExpect(jsonPath("$.data.checkinRate").value(1.0))
+                .andExpect(jsonPath("$.data.capacity").value(5));
+
         mockMvc.perform(post("/api/admin/reservations/{id}/checkin", reservationId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
                 .andExpect(status().isConflict())

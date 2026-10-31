@@ -30,6 +30,8 @@ seatflow:
   reservation:
     expire-poll-interval-ms: 500
     expire-scan-interval-ms: 1000
+  rate-limit:
+    enabled: false
 
 logging:
   level:

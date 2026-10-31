@@ -14,7 +14,8 @@
 - P0 超时自动取消：完成（Redis ZSet 延迟队列 + MySQL 扫描兜底）
 - P0 管理端：完成（预约筛选、手动核销、用户查询、解除限制、重置密码）
 - P0 系统支撑：完成（Swagger/OpenAPI、Actuator、缓存指标、Docker Compose 配置）
-- 下一阶段：P1 统计看板、接口限流、候补、对账；JMeter 验收报告
+- P1 接口限流与统计：完成（登录/注册/预约/签到/管理写操作限流，管理员统计看板）
+- 下一阶段：P1 候补与余量对账；JMeter HTTP 压测验收
 
 ## 文档
 
@@ -99,9 +100,11 @@
 | `/api/admin/users` | GET | 用户列表，按学号/昵称搜索 |
 | `/api/admin/users/{id}/unban` | PUT | 解除违约限制并重置当前周期计数 |
 | `/api/admin/users/{id}/password` | PUT | 重置用户密码 |
+| `/api/admin/stats` | GET | 按日期/自习室查看预约量、签到率、取消率、超时与违约数 |
 
 - 管理员接口统一由鉴权拦截器校验 `ADMIN` 角色。
 - 手动核销跳过学生端 `+15min` 截止，但不得晚于时段结束；签到记录写入 `operator_type=1` 与管理员 ID。
+- 统计口径：签到率 = 已签到 / (已签到 + 超时取消)，取消率 = 主动取消 / 总预约量。
 
 ### 系统支撑（P0）
 
@@ -110,6 +113,7 @@
 - 自定义缓存指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`。
 - Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis 与应用；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`。
 - Docker 使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
+- 接口限流（P1）：登录 5 次/分钟/IP、注册 3 次/小时/IP、预约与签到 10 次/分钟/用户、管理端写操作 30 次/分钟；Redis 不可用时放行并记录日志，测试 profile 关闭。
 
 > 当前开发机 Docker daemon 未启动，已完成 `docker compose config` 语法校验；实际镜像构建与容器启动需在 Docker 环境执行。
 
@@ -176,11 +180,12 @@ mvn spring-boot:run
 mvn clean test
 ```
 
-当前 17 个单元测试全部通过：
+当前 20 个单元测试全部通过：
 
 - JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验
 - 鉴权拦截器：Bearer 认证、缺失/非法令牌、管理员路径拦截、CORS 预检
 - Redis 余量缓存命中/初始化、Redis 故障降级
+- 接口限流：登录超限拒绝、禁用开关、预约按用户维度计数
 - 统一响应/错误码、schema 静态检查
 
 ### 集成测试（真实 MySQL + Redis）
@@ -196,7 +201,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 15 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封与重置密码，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+当前 15 个集成用例通过，覆盖注册、重复注册、登录、错误密码、JWT 鉴权、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
@@ -242,7 +247,7 @@ SeatFlow/
 
 ## 下一步
 
-1. P1：统计看板、接口限流、候补队列、余量对账。
+1. P1：候补队列、余量对账、动态规则配置。
 2. JMeter HTTP 压测与验收报告。
 3. 前端/演示页面可选；完善部署与运维文档。
 
