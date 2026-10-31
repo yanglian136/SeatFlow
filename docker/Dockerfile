@@ -1,11 +1,13 @@
 # syntax=docker/dockerfile:1
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
+# Settings lives outside the cache mount so the mount cannot shadow it.
+COPY docker/settings.xml /root/maven-settings.xml
 COPY pom.xml .
-# Cache mount keeps ~/.m2 across builds, so a pom change re-resolves only what is missing.
-RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -q dependency:go-offline
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -DskipTests package
+# One Maven call: `dependency:go-offline` re-validates every artifact descriptor remotely
+# and dominated image builds (>20 min here) even with a warm dependency cache.
+RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp -s /root/maven-settings.xml -Dmaven.test.skip=true package
 
 # Custom JRE: java.se plus the jdk.* modules Netty/Byte Buddy (jdk.unsupported),
 # nested JAR loading (jdk.zipfs) and Actuator JMX (jdk.management) need.

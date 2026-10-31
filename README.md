@@ -24,7 +24,7 @@
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
 - Docker Compose 生产部署：完成（MySQL + Redis + 应用 + Nginx 管理端，`8081` 页面与 `/api` 反代验收通过）
 - 生产安全加固：完成（Docker secrets、仅暴露 8081、Redis `requirepass`、Nginx CSP/限流、可选 TLS 覆盖、密钥回退门禁已本地验证）
-- 镜像与构建优化：完成（jlink 定制 JRE + Alpine 非 root，后端镜像 519MB → 198MB；改代码重建 88s → 39s）
+- 镜像与构建优化：完成（jlink 定制 JRE + Alpine 非 root，后端镜像 519MB → 198MB；改 `pom.xml` 重建 >20 分钟 → 32 秒）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
 - 下一阶段：后续性能架构优化与可选增强
 
@@ -202,13 +202,15 @@
 
 ## 镜像与构建
 
-| 配置 | 冷构建 | 改一次源码后重建 | 镜像体积 | 运行用户 |
-| --- | --- | --- | --- | --- |
-| 基线（多阶段 + `eclipse-temurin:17-jre`） | 1104s | 88s | 519MB | root |
-| 当前（缓存挂载 + jlink + Alpine） | 1171s（分层导出变体） | 39s | 198MB | `seatflow`（uid=100） |
+| 配置 | 冷构建 | 改一次源码后重建 | 改 `pom.xml` 后重建 | 镜像体积 | 运行用户 |
+| --- | --- | --- | --- | --- | --- |
+| 基线（多阶段 + `eclipse-temurin:17-jre`） | 1104s | 88s | 需重跑 `go-offline` | 519MB | root |
+| 当前（单次 `mvn package` + 国内镜像 + jlink + Alpine） | 未单独计时 | 32–41s | 32s | 198MB | `seatflow`（uid=100） |
 
-- 运行时镜像由 `jlink` 生成 25 个模块的定制 JRE（54.7MB）+ `alpine:3.22`（12.9MB）+ 应用 fat jar（47.2MB）。
-- BuildKit 缓存挂载 `--mount=type=cache,target=/root/.m2` 保留 `~/.m2`；实测显示本机的主要耗时来自 `dependency:go-offline` 的远程元数据复核（缓存已热时改 `pom.xml` 仍 >20 分钟未跑完），去掉该步骤 + 国内镜像是下一步，配置见待办说明。
+- 运行时镜像由 `jlink` 生成 25 个模块的定制 JRE（54.7MB）+ `alpine:3.22`（12.9MB）+ 应用 fat jar（47.2MB），并以非 root 用户运行。
+- 关键修法是**删掉 `dependency:go-offline`**：它会对每个构件做远程元数据复核，实测本机即使 `~/.m2` 缓存挂载已热，改一次 `pom.xml` 仍超过 20 分钟跑不完；改为单次 `mvn package` 后同一场景 32 秒。
+- `docker/settings.xml` 为容器内 Maven 配置阿里云 `central` 镜像；海外环境删掉 `<mirror>` 块即回落 Central，构建行为不变。
+- BuildKit 缓存挂载 `--mount=type=cache,target=/root/.m2` 让 `~/.m2` 跨构建复用；对首次（空缓存）构建没有收益。
 - 基础镜像在本机需从 `docker.1ms.run` 拉取后 `docker tag` 回公共名称（Docker Hub 直连不稳定）。
 
 详见 [build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)。
@@ -441,7 +443,8 @@ P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测
 ```text
 SeatFlow/
 ├── docker/
-│   └── Dockerfile              # 缓存挂载 + jlink 定制 JRE + Alpine 非 root
+│   ├── Dockerfile              # 单次 mvn package + jlink 定制 JRE + Alpine 非 root
+│   └── settings.xml            # 容器内 Maven 国内镜像（可删除回落 Central）
 ├── docker-compose.yml          # 生产：secrets + 仅暴露 8081
 ├── docker-compose.dev.yml      # 开发端口覆盖（loopback）
 ├── docker-compose.tls.yml      # 可选 HTTPS 覆盖
