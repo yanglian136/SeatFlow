@@ -31,31 +31,42 @@ public class ReservationRedisService {
     private static final String PENDING_PREFIX = "seatflow:user:pending:";
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
-    private static final DefaultRedisScript<Long> RESERVE_SCRIPT = new DefaultRedisScript<>("""
+    private static final DefaultRedisScript<Long> RESERVE_CAPACITY_SCRIPT = new DefaultRedisScript<>("""
             if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
-            local daily = redis.call('GET', KEYS[3])
-            if not daily then
-              redis.call('SET', KEYS[3], '0', 'NX', 'PX', ARGV[6])
-              daily = redis.call('GET', KEYS[3])
-            end
-            if tonumber(daily) >= tonumber(ARGV[1]) then return -3 end
-            local pending = redis.call('GET', KEYS[4])
-            if not pending then
-              redis.call('SET', KEYS[4], '0', 'NX', 'PX', ARGV[7])
-              pending = redis.call('GET', KEYS[4])
-            end
-            if tonumber(pending) >= tonumber(ARGV[2]) then return -4 end
             local remain = redis.call('GET', KEYS[1])
             if not remain then
-              redis.call('SET', KEYS[1], ARGV[4], 'NX', 'PX', ARGV[5])
+              redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2])
               remain = redis.call('GET', KEYS[1])
             end
             if not remain or tonumber(remain) <= 0 then return -2 end
             redis.call('DECR', KEYS[1])
             redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
-            redis.call('INCR', KEYS[3])
-            redis.call('INCR', KEYS[4])
             return tonumber(remain) - 1
+            """, Long.class);
+
+    private static final DefaultRedisScript<Long> RESERVE_QUOTA_SCRIPT = new DefaultRedisScript<>("""
+            local daily = redis.call('GET', KEYS[1])
+            if not daily then
+              redis.call('SET', KEYS[1], '0', 'NX', 'PX', ARGV[3])
+              daily = redis.call('GET', KEYS[1])
+            end
+            if tonumber(daily) >= tonumber(ARGV[1]) then return -3 end
+            local pending = redis.call('GET', KEYS[2])
+            if not pending then
+              redis.call('SET', KEYS[2], '0', 'NX', 'PX', ARGV[4])
+              pending = redis.call('GET', KEYS[2])
+            end
+            if tonumber(pending) >= tonumber(ARGV[2]) then return -4 end
+            redis.call('INCR', KEYS[1])
+            redis.call('INCR', KEYS[2])
+            return 0
+            """, Long.class);
+
+    private static final DefaultRedisScript<Long> RELEASE_CAPACITY_SCRIPT = new DefaultRedisScript<>("""
+            local remain = redis.call('GET', KEYS[1])
+            if remain and tonumber(remain) < tonumber(ARGV[1]) then redis.call('INCR', KEYS[1]) end
+            redis.call('DEL', KEYS[2])
+            return 1
             """, Long.class);
 
     private static final DefaultRedisScript<Long> COMPENSATE_SCRIPT = new DefaultRedisScript<>("""
@@ -89,32 +100,47 @@ public class ReservationRedisService {
     private final ReservationProperties properties;
 
     /**
-     * Returns: -1 duplicate, -2 no remaining, -3 daily limit, -4 pending limit, >=0 success.
+     * Atomically reserves one capacity unit and the duplicate marker.
+     * Returns: -1 duplicate, -2 no remaining, 0 success.
      */
-    public long tryReserve(Long userId, TimeSlot slot) {
-        String remainKey = remainKey(slot.getId());
-        String dupKey = duplicateKey(userId, slot.getId());
-        String dailyKey = dailyKey(userId, slot.getSlotDate());
-        String pendingKey = pendingKey(userId);
-
-        ensureCounter(dailyKey,
-                () -> reservationMapper.countDailyBySlotDate(userId, slot.getSlotDate()),
-                dailyTtl(slot.getSlotDate()));
-        ensureCounter(pendingKey,
-                () -> reservationMapper.countPending(userId),
-                pendingTtl());
-
+    public long reserveCapacity(Long userId, TimeSlot slot) {
         Duration slotTtl = slotTtl(slot);
-        Long result = redisTemplate.execute(RESERVE_SCRIPT,
-                List.of(remainKey, dupKey, dailyKey, pendingKey),
-                String.valueOf(properties.getDailyLimit()),
-                String.valueOf(properties.getPendingLimit()),
-                String.valueOf(ttlMillis(slotTtl)),
+        Long result = redisTemplate.execute(RESERVE_CAPACITY_SCRIPT,
+                List.of(remainKey(slot.getId()), duplicateKey(userId, slot.getId())),
                 String.valueOf(slot.getRemaining() == null ? 0 : slot.getRemaining()),
                 String.valueOf(ttlMillis(slotTtl)),
-                String.valueOf(ttlMillis(dailyTtl(slot.getSlotDate()))),
+                String.valueOf(ttlMillis(slotTtl)));
+        return result == null ? -99 : result;
+    }
+
+    /**
+     * Checks and increments quota counters after capacity is reserved.
+     * Returns: -3 daily limit, -4 pending limit, 0 success.
+     */
+    public long reserveQuota(Long userId, LocalDate slotDate) {
+        String dailyKey = dailyKey(userId, slotDate);
+        String pendingKey = pendingKey(userId);
+        ensureCounter(dailyKey, () -> reservationMapper.countDailyBySlotDate(userId, slotDate),
+                dailyTtl(slotDate));
+        ensureCounter(pendingKey, () -> reservationMapper.countPending(userId), pendingTtl());
+        Long result = redisTemplate.execute(RESERVE_QUOTA_SCRIPT,
+                List.of(dailyKey, pendingKey),
+                String.valueOf(properties.getDailyLimit()),
+                String.valueOf(properties.getPendingLimit()),
+                String.valueOf(ttlMillis(dailyTtl(slotDate))),
                 String.valueOf(ttlMillis(pendingTtl())));
         return result == null ? -99 : result;
+    }
+
+    public void compensateCapacity(Long userId, TimeSlot slot) {
+        try {
+            redisTemplate.execute(RELEASE_CAPACITY_SCRIPT,
+                    List.of(remainKey(slot.getId()), duplicateKey(userId, slot.getId())),
+                    String.valueOf(slot.getCapacity()));
+        } catch (DataAccessException exception) {
+            log.warn("Failed to release reserved Redis capacity for user {} slot {}: {}",
+                    userId, slot.getId(), exception.getMessage());
+        }
     }
 
     public void compensateAfterCreate(Long userId, TimeSlot slot) {

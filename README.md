@@ -17,7 +17,8 @@
 - P1 接口限流与统计：完成（登录/注册/预约/签到/管理写操作限流，管理员统计看板）
 - P1 候补队列：完成（满员排队、释放事件通知队首、5 分钟确认）
 - P1 余量对账：完成（定时比对 Redis/MySQL 并修正缓存）
-- 下一阶段：JMeter HTTP 压测验收、动态规则配置（P1 可选）
+- JMeter HTTP 验收：完成（业务正确性通过；P95 性能目标未达，报告如实记录）
+- 下一阶段：P2 提醒/操作日志与前端演示页面（可选）
 
 ## 文档
 
@@ -191,7 +192,7 @@ mvn spring-boot:run
 mvn spring-boot:run
 ```
 
-默认端口 `8080`。启动后可直接调用注册/登录/自习室/时段接口；预约创建、签到与超时取消仍在开发中。
+默认端口 `8080`。注册登录、自习室/时段、预约、签到、取消、超时、候补与管理端接口均已可用。
 
 ## 测试
 
@@ -228,6 +229,18 @@ bash scripts/test-integration.sh
 
 脚本默认使用本机 `D:/MySQL/MySQL Server 8.0` 与 `D:/Redis`，可通过 `MYSQL_BASE`、`REDIS_SERVER`、`TEST_MYSQL_PORT`、`TEST_REDIS_PORT` 覆盖；不会连接或改动本机 3306 上的现有 MySQL 服务。
 
+### JMeter HTTP 并发验收
+
+```bash
+bash scripts/run-jmeter.sh
+```
+
+脚本会启动隔离 MySQL/Redis、构建应用、生成 200 个独立 JWT、预热连接池，再用 JMeter 对真实 HTTP 接口发起 200 并发预约，校验数据库与 Redis 后生成报告。
+
+最新实测：HTTP 200 = 50、HTTP 409 = 150、数据库预约数 = 50、MySQL/Redis 余量 = 0，零超卖。请求 P95 为 3361ms，**未达到文档 NFR-01 的 300ms 目标**；报告与原始 JTL 见 [jmeter-200-50.md](docs/test-reports/jmeter-200-50.md) 与 [jmeter-200-50.jtl](docs/test-reports/jmeter-200-50.jtl)。
+
+> P95 瓶颈为同一 `time_slot.remaining` 行的高并发更新串行化与本地 MySQL 提交延迟；报告如实记录，不包装为生产环境 SLA。
+
 ## 目录结构
 
 ```text
@@ -236,9 +249,17 @@ SeatFlow/
 │   └── Dockerfile
 ├── docker-compose.yml
 ├── docs/
-│   └── 需求分析文档.md
+│   ├── 需求分析文档.md
+│   └── test-reports/
+│       ├── jmeter-200-50.md      # JMeter 验收报告
+│       └── jmeter-200-50.jtl     # 原始结果
+├── jmeter/
+│   └── seatflow-booking.jmx      # 200 并发预约计划
 ├── scripts/
-│   └── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
+│   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
+│   ├── run-jmeter.sh             # 真实 HTTP 压测编排
+│   ├── jmeter_tokens.py          # 离线 JWT 生成
+│   └── jmeter_summarize.py       # JTL 汇总
 ├── src/
 │   ├── main/
 │   │   ├── java/com/seatflow/
@@ -269,9 +290,9 @@ SeatFlow/
 
 ## 下一步
 
-1. JMeter HTTP 压测与验收报告。
-2. 动态规则配置（P1 可选）与前端演示页面。
-3. 完善部署与运维文档。
+1. P1 可选：动态规则配置。
+2. P2：预约提醒、管理员操作日志。
+3. 前端演示页面与部署运维文档完善。
 
 ## 仓库
 

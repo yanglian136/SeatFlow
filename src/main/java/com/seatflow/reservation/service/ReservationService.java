@@ -75,17 +75,6 @@ public class ReservationService {
         if (slot == null) {
             throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
         }
-        Room room = roomMapper.selectById(slot.getRoomId());
-        if (room == null || !Integer.valueOf(1).equals(room.getStatus())) {
-            throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
-        }
-        User user = userMapper.selectById(userId);
-        if (user == null) {
-            throw new BusinessException(ErrorCode.USER_NOT_FOUND);
-        }
-        if (user.getBanUntil() != null && user.getBanUntil().isAfter(now)) {
-            throw new BusinessException(ErrorCode.USER_BANNED);
-        }
         if (!isBookableDate(slot.getSlotDate(), now.toLocalDate())) {
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "仅可预约今天起 7 天内的时段");
         }
@@ -95,27 +84,54 @@ public class ReservationService {
         }
         LocalDateTime expireAt = slotStart.plusMinutes(properties.getCheckinAfterMinutes());
 
-        long redisResult;
+        long capacityResult;
         try {
-            redisResult = redisService.tryReserve(userId, slot);
+            capacityResult = redisService.reserveCapacity(userId, slot);
         } catch (DataAccessException exception) {
-            log.error("Redis/DB unavailable while reserving slot {}", slot.getId(), exception);
+            log.error("Redis unavailable while reserving capacity for slot {}", slot.getId(), exception);
             throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
-        if (redisResult == -1) {
+        if (capacityResult == -1) {
             throw new BusinessException(ErrorCode.DUPLICATE_RESERVATION);
         }
-        if (redisResult == -2) {
+        if (capacityResult == -2) {
             throw new BusinessException(ErrorCode.NO_REMAINING);
         }
-        if (redisResult == -3) {
-            throw new BusinessException(ErrorCode.DAILY_LIMIT_EXCEEDED);
-        }
-        if (redisResult == -4) {
-            throw new BusinessException(ErrorCode.PENDING_LIMIT_EXCEEDED);
-        }
-        if (redisResult < 0) {
+        if (capacityResult < 0) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+        }
+
+        Room room;
+        try {
+            room = roomMapper.selectById(slot.getRoomId());
+            if (room == null || !Integer.valueOf(1).equals(room.getStatus())) {
+                throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
+            }
+            User user = userMapper.selectById(userId);
+            if (user == null) {
+                throw new BusinessException(ErrorCode.USER_NOT_FOUND);
+            }
+            if (user.getBanUntil() != null && user.getBanUntil().isAfter(now)) {
+                throw new BusinessException(ErrorCode.USER_BANNED);
+            }
+
+            long quotaResult = redisService.reserveQuota(userId, slot.getSlotDate());
+            if (quotaResult == -3) {
+                throw new BusinessException(ErrorCode.DAILY_LIMIT_EXCEEDED);
+            }
+            if (quotaResult == -4) {
+                throw new BusinessException(ErrorCode.PENDING_LIMIT_EXCEEDED);
+            }
+            if (quotaResult < 0) {
+                throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+            }
+        } catch (BusinessException exception) {
+            redisService.compensateCapacity(userId, slot);
+            throw exception;
+        } catch (DataAccessException exception) {
+            redisService.compensateCapacity(userId, slot);
+            log.error("Redis/DB unavailable while checking quota for user {} slot {}", userId, slot.getId(), exception);
+            throw new BusinessException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
 
         String checkinCode = generateCheckinCode();

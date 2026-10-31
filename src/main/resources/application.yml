@@ -1,6 +1,12 @@
 server:
   port: 8080
   shutdown: graceful
+  tomcat:
+    accept-count: 500
+    max-connections: 4096
+    threads:
+      max: 400
+      min-spare: 20
 
 spring:
   application:
@@ -12,8 +18,8 @@ spring:
     password: ${DB_PASSWORD:}
     hikari:
       pool-name: SeatFlowHikariPool
-      minimum-idle: 2
-      maximum-pool-size: 10
+      minimum-idle: 20
+      maximum-pool-size: 20
       connection-timeout: 3000
       idle-timeout: 600000
       max-lifetime: 1800000
