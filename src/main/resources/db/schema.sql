@@ -191,4 +191,18 @@ CREATE TABLE IF NOT EXISTS `waitlist` (
   COLLATE = utf8mb4_0900_ai_ci
   COMMENT = '候补表（P1）';
 
+-- ------------------------------------------------------------
+-- 动态规则配置（P1）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `sys_config` (
+  `config_key`   VARCHAR(64)  NOT NULL COMMENT '配置键',
+  `config_value` VARCHAR(255) NOT NULL COMMENT '配置值',
+  `description`  VARCHAR(255) DEFAULT NULL COMMENT '说明',
+  `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`config_key`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci
+  COMMENT = '动态规则配置表（P1）';
+
 -- 管理员种子账号由认证模块初始化脚本创建，避免在仓库中保存默认密码哈希。
