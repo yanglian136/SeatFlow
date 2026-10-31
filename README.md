@@ -221,6 +221,24 @@ com.sun.tools.javac.code.TypeTag :: UNKNOWN
 
 该错误是 Lombok 旧版本与 IDE 所用 JDK 25 的兼容问题，不是业务代码或测试逻辑错误。
 
+### JDK 25 运行时告警
+
+用 JDK 25 启动应用时，控制台会打印：
+
+```text
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by io.netty.util.internal.PlatformDependent0$4
+```
+
+来源是 Lettuce 依赖的 Netty 4.1.109 在类加载时探测 `sun.misc.Unsafe`，属于依赖层的 JDK 25 过渡期告警，与 SeatFlow 业务代码无关；JDK 21 下不会出现（实测完整启动无任何 WARNING）。若必须使用 JDK 25，在 Run Configuration 的 VM options 中加入：
+
+```text
+--sun-misc-unsafe-memory-access=allow
+--enable-native-access=ALL-UNNAMED
+```
+
+前者消除 Netty 的 Unsafe 告警，后者消除 Tomcat `System.load` 的 native-access 告警。
+
 ### 3. 启动
 
 ```bash
