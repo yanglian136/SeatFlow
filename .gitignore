@@ -32,6 +32,8 @@ hs_err_pid*
 !.env.example
 application-local.yml
 application-local.yaml
+secrets/*.txt
+secrets/tls/
 
 # Local runtime files
 .runtime/

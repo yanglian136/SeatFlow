@@ -23,6 +23,7 @@
 - Vue 3 管理端：完成（验证码登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
 - Docker Compose 生产部署：完成（MySQL + Redis + 应用 + Nginx 管理端，`8081` 页面与 `/api` 反代验收通过）
+- 生产安全加固：完成（Docker secrets、仅暴露 8081、Nginx CSP/限流、可选 TLS 覆盖已本地验证）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
 - 下一阶段：后续性能架构优化与可选增强
 
@@ -40,7 +41,7 @@
 | 接口文档 | springdoc-openapi（Swagger UI） |
 | 管理端前端 | Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router、Axios |
 | 测试 | JUnit 5、Spring Boot Test、Maven Failsafe、JMeter（压测阶段） |
-| 部署 | Docker Compose + Nginx | MySQL、Redis、应用、管理端一键启动并在本机完成健康验收 |
+| 部署 | Docker Compose + Nginx + Docker secrets | 四容器一键启动；生产仅暴露 8081，支持可选 TLS 覆盖 |
 
 ## 已落地内容
 
@@ -129,8 +130,10 @@
 - Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
 - 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
 - 自定义指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`、`seatflow.perf.redis_fast_reserve`、`seatflow.perf.db_persist`。
-- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；MySQL 映射 `13308`、Redis 映射 `16380`、应用 `8080`、管理端 `8081`。
-- 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`，保持同源；`seatflow-app` 与 `seatflow-admin` 均配置健康检查。
+- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081`，MySQL/Redis/应用仅容器内网络可达。
+- 凭据通过 Docker secrets 注入：MySQL root/应用密码、JWT 密钥、管理员种子密码；secret 文件由 `scripts/init-secrets.sh` 生成且不入库。
+- 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`；已启用 CSP、X-Frame-Options、Referrer-Policy、Permissions-Policy 与 `/api` 20r/s 限流。
+- 可选 TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`，将 8081 改为 HTTPS；需要域名证书或本地自签名证书。
 - 后端使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
 - 接口限流（P1）：登录 5 次/分钟/IP、注册 3 次/小时/IP、预约与签到 10 次/分钟/用户、管理端写操作 30 次/分钟；Redis 不可用时放行并记录日志，测试 profile 关闭。
 
@@ -182,31 +185,42 @@
 - `CacheReconciliationService` 每 5 分钟扫描未来时段，比较 Redis `seatflow:slot:remain:{slotId}` 与 MySQL `remaining`。
 - 发现偏差时以 MySQL 为准修正 Redis 并输出告警日志；Redis 不可用时跳过本轮，不影响业务主链路。
 
-> `docker compose up -d --build` 已在开发机完成四容器健康验收：`seatflow-mysql`、`seatflow-redis`、`seatflow-app`、`seatflow-admin` 均为 healthy；管理端 `http://127.0.0.1:8081` 可访问，验证码登录与 `/api` 反代通过。
+> 已在本机完成四容器健康验收；当前运行的是 TLS 覆盖（自签名证书）：管理端 <https://127.0.0.1:8081>，验证码登录与 `/api` 反代通过；生产替换 `secrets/tls/` 中的证书并把 `server_name _` 改为域名即可。
+
+## 生产安全加固
+
+- 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，JWT 密钥、数据源密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
+- 端口：生产 Compose 只发布管理端 `8081`，MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，端口绑定 `127.0.0.1`。
+- 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
+- TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
+- 已知限制：生产 Redis 暂未设口令（依赖端口收敛）、本机自签证书、80→301 跳转需另开 80；详见验收记录。
+
+实测证据与遗留项见 [security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)。
 
 ## 快速开始
 
-### 1. 初始化数据库
-
-推荐使用项目自带的 Docker 开发依赖（MySQL 映射 `13308`、Redis 映射 `16380`）：
+### 1. 初始化 secrets 与开发依赖
 
 ```bash
-docker compose up -d mysql redis
+bash scripts/init-secrets.sh
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis
 ```
 
-容器首次启动会自动执行 `src/main/resources/db/schema.sql`，创建 `seatflow` 库、表、索引和约束。应用默认即连接该 MySQL（`seatflow/seatflow`）和 Redis `16380`。
-
-如果使用本机已有 MySQL，请自行执行：
-
-```bash
-mysql -u root -p < src/main/resources/db/schema.sql
-```
-
-并通过环境变量覆盖 `DB_PORT`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_PORT`。脚本使用 `CREATE TABLE IF NOT EXISTS`，可重复执行，不会删除已有数据。
+- 生产 Compose 不发布 MySQL/Redis 端口；开发覆盖文件仅把它们绑定在 `127.0.0.1:13308` / `127.0.0.1:16380`。
+- 容器首次启动会自动执行 `src/main/resources/db/schema.sql`。
+- 本机已有 MySQL 时，可自行执行 `mysql -u root -p < src/main/resources/db/schema.sql`，并设置 `DB_PORT`/`DB_USERNAME`/`DB_PASSWORD`。
 
 ### 2. 配置环境变量
 
-默认连接项目 Docker 开发依赖：`localhost:13308/seatflow`（`seatflow/seatflow`）与 `localhost:16380`；可按需覆盖：
+开发运行（IDE 或 `mvn spring-boot:run`）连接 `localhost:13308/seatflow` 与 `localhost:16380`。应用不再内置 JWT/管理员/数据库密码，必须显式提供：
+
+```bash
+export DB_USERNAME=seatflow
+export DB_PASSWORD="$(cat secrets/mysql_password.txt)"
+export JWT_SECRET="$(cat secrets/jwt_secret.txt)"
+export ADMIN_PASSWORD="$(cat secrets/admin_password.txt)"
+mvn spring-boot:run
+```
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -214,36 +228,26 @@ mysql -u root -p < src/main/resources/db/schema.sql
 | `DB_PORT` | `13308` | MySQL 端口（Docker 开发库） |
 | `DB_NAME` | `seatflow` | 数据库名 |
 | `DB_USERNAME` | `seatflow` | 数据库用户 |
-| `DB_PASSWORD` | `seatflow` | 数据库密码 |
+| `DB_PASSWORD` | 空 | 数据库密码；开发读 secrets，Compose 由 configtree 注入 |
 | `REDIS_HOST` | `localhost` | Redis 主机 |
 | `REDIS_PORT` | `16380` | Redis 端口（Docker 开发库） |
-| `REDIS_PASSWORD` | 空 | Redis 密码 |
+| `REDIS_PASSWORD` | 空 | Redis 密码；当前 Compose 未给 Redis 设口令，仅靠不发布端口收口 |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
 | `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
+| `JWT_SECRET` | 空 | JWT 密钥，至少 32 字节；缺失时应用启动失败；Compose 由 secret 注入 |
+| `JWT_ISSUER` | `seatflow` | JWT 签发者 |
+| `JWT_EXPIRE_HOURS` | `2` | JWT 有效期（小时） |
+| `ADMIN_PASSWORD` | 空 | 新管理员种子的密码；缺失时跳过种子，不创建弱口令账号；Compose 由 secret 注入 |
+| `ADMIN_SEED_ENABLED` | `true` | 是否在启动时创建管理员种子 |
+| `ADMIN_STUDENT_NO` | `admin` | 管理员学号 |
+| `ADMIN_NICKNAME` | `系统管理员` | 管理员昵称 |
 | `REMINDER_ENABLED` | `true` | 是否启用预约提醒扫描 |
 | `REMINDER_BEFORE_MINUTES` | `30` | 开始前多少分钟提醒 |
 | `REMINDER_SCAN_INTERVAL_MS` | `60000` | 提醒扫描间隔 |
 | `REMINDER_BATCH_SIZE` | `200` | 单次扫描最多处理数量 |
 | `RATE_LIMIT_CAPTCHA_PER_MINUTE` | `30` | 验证码获取每 IP 每分钟上限 |
-| `JWT_SECRET` | 开发默认值 | JWT 密钥，至少 32 字节；生产必须替换 |
-| `JWT_ISSUER` | `seatflow` | JWT 签发者 |
-| `JWT_EXPIRE_HOURS` | `2` | JWT 有效期（小时） |
-| `ADMIN_SEED_ENABLED` | `true` | 是否在启动时创建管理员种子 |
-| `ADMIN_STUDENT_NO` | `admin` | 管理员学号 |
-| `ADMIN_PASSWORD` | `Admin@123456` | 管理员初始密码 |
-| `ADMIN_NICKNAME` | `系统管理员` | 管理员昵称 |
 
-Git Bash 示例：
-
-```bash
-export DB_USERNAME=root
-export DB_PASSWORD=你的密码
-export JWT_SECRET=请替换为至少32字节的随机密钥
-export ADMIN_PASSWORD=请替换管理员初始密码
-mvn spring-boot:run
-```
-
-> 开发默认管理员密码用于本地演示，部署前必须通过环境变量替换。
+> 管理员密码以 `secrets/admin_password.txt` 为准；首次启动会用它创建管理员，已存在账号不会被自动覆盖。
 
 ### IDE / JDK 兼容性
 
@@ -328,13 +332,22 @@ npm run build
 ### 5. Docker Compose 一键启动（含管理端）
 
 ```bash
+bash scripts/init-secrets.sh
 docker compose up -d --build
 ```
 
-- 管理端：<http://127.0.0.1:8081>（Nginx 托管，`/api` 反代到 `app:8080`）
-- 后端 API：<http://127.0.0.1:8080>
-- MySQL：`13308`，Redis：`16380`
-- 管理端登录：`admin / Admin@123456` + 图形验证码
+- 生产模式只发布管理端 `8081`，MySQL/Redis/应用只在容器网络内可达。
+- HTTP 管理端：<http://127.0.0.1:8081>（Nginx 托管，`/api` 反代到 `app:8080`）
+- 可选 TLS 覆盖（当前本机使用自签名证书验证）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+# https://127.0.0.1:8081
+```
+
+- 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
+- 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码。
+- 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
 
 ## 测试
@@ -410,7 +423,11 @@ P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测
 SeatFlow/
 ├── docker/
 │   └── Dockerfile
-├── docker-compose.yml
+├── docker-compose.yml          # 生产：secrets + 仅暴露 8081
+├── docker-compose.dev.yml      # 开发端口覆盖（loopback）
+├── docker-compose.tls.yml      # 可选 HTTPS 覆盖
+├── secrets/
+│   └── README.md               # 本地 secrets 生成说明（*.txt 不入库）
 ├── docs/
 │   ├── 需求分析文档.md
 │   └── test-reports/
@@ -429,6 +446,7 @@ SeatFlow/
 │   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
+│   ├── init-secrets.sh           # 生成不入库的 Docker secrets
 │   ├── jmeter_tokens.py          # 离线 JWT 生成
 │   └── jmeter_summarize.py       # JTL 汇总
 ├── web-admin/                 # Vue 3 管理端
@@ -440,7 +458,8 @@ SeatFlow/
 │   │   ├── views/             # 看板、自习室、时段、预约、用户、规则、日志
 │   │   └── utils/             # 请求、会话、展示辅助
 │   ├── Dockerfile             # Node 构建 + Nginx 运行
-│   ├── nginx.conf             # SPA fallback 与 /api 反代
+│   ├── nginx.conf             # SPA fallback、CSP/限流、/api 反代
+│   ├── nginx-tls.conf         # 可选 HTTPS 配置
 │   ├── vite.config.ts         # 开发期 /api 代理
 │   └── package.json
 ├── src/

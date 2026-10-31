@@ -71,4 +71,13 @@ class JwtServiceTest {
         assertThatThrownBy(() -> new JwtService(properties))
                 .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void rejectsMissingSecret() {
+        JwtProperties properties = new JwtProperties();
+        properties.setSecret("");
+
+        assertThatThrownBy(() -> new JwtService(properties))
+                .isInstanceOf(IllegalStateException.class);
+    }
 }

@@ -1,0 +1,9 @@
+services:
+  admin:
+    ports: !override ["8081:443"]
+    volumes:
+      - ./secrets/tls/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
+      - ./secrets/tls/privkey.pem:/etc/nginx/certs/privkey.pem:ro
+      - ./web-admin/nginx-tls.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://127.0.0.1/healthz >/dev/null || exit 1"]
