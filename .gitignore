@@ -33,6 +33,10 @@ hs_err_pid*
 application-local.yml
 application-local.yaml
 
+# Local runtime files
+.runtime/
+*.pid
+
 # Test output
 surefire-reports/
 failsafe-reports/
