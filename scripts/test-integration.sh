@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Start isolated MySQL + Redis, run integration tests, then tear everything down.
+# ASCII only on purpose: this script runs under Git Bash on a zh-CN Windows host.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MYSQL_BASE="${MYSQL_BASE:-D:/MySQL/MySQL Server 8.0}"
+MYSQLD="${MYSQLD:-$MYSQL_BASE/bin/mysqld.exe}"
+MYSQL="${MYSQL:-$MYSQL_BASE/bin/mysql.exe}"
+MYSQLADMIN="${MYSQLADMIN:-$MYSQL_BASE/bin/mysqladmin.exe}"
+REDIS_SERVER="${REDIS_SERVER:-D:/Redis/redis-server.exe}"
+REDIS_CLI="${REDIS_CLI:-D:/Redis/redis-cli.exe}"
+MYSQL_PORT="${TEST_MYSQL_PORT:-13309}"
+REDIS_PORT="${TEST_REDIS_PORT:-16379}"
+WORK_ROOT="${TEST_WORK_ROOT:-D:/_tools/seatflow-test}"
+SCHEMA="$REPO_ROOT/src/main/resources/db/schema.sql"
+
+case "$WORK_ROOT" in
+    */seatflow-test) ;;
+    *) echo "TEST_WORK_ROOT must end with /seatflow-test: $WORK_ROOT"; exit 1 ;;
+esac
+
+for binary in "$MYSQLD" "$MYSQL" "$MYSQLADMIN" "$REDIS_SERVER" "$REDIS_CLI"; do
+    if [ ! -x "$binary" ]; then
+        echo "Missing executable: $binary"
+        exit 1
+    fi
+done
+
+if [ ! -f "$SCHEMA" ]; then
+    echo "Missing schema: $SCHEMA"
+    exit 1
+fi
+
+port_in_use() {
+    netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
+}
+
+if port_in_use "$MYSQL_PORT"; then
+    echo "Port $MYSQL_PORT is already in use; set TEST_MYSQL_PORT to another port"
+    exit 1
+fi
+if port_in_use "$REDIS_PORT"; then
+    echo "Port $REDIS_PORT is already in use; set TEST_REDIS_PORT to another port"
+    exit 1
+fi
+
+MYSQL_DATA="$WORK_ROOT/mysql-data"
+REDIS_DATA="$WORK_ROOT/redis-data"
+MYSQLD_LOG="$WORK_ROOT/mysqld.log"
+REDIS_LOG="$WORK_ROOT/redis.log"
+REDIS_CONF="$WORK_ROOT/redis.conf"
+MYSQL_PID=""
+REDIS_PID=""
+MYSQL_STARTED=0
+REDIS_STARTED=0
+
+cleanup() {
+    local exit_code=$?
+    trap - EXIT INT TERM
+    if [ "$REDIS_STARTED" = "1" ]; then
+        "$REDIS_CLI" -h 127.0.0.1 -p "$REDIS_PORT" shutdown nosave >/dev/null 2>&1 || true
+    fi
+    if [ "$MYSQL_STARTED" = "1" ]; then
+        "$MYSQLADMIN" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot shutdown >/dev/null 2>&1 || true
+    fi
+    sleep 2
+    [ -n "$MYSQL_PID" ] && kill "$MYSQL_PID" 2>/dev/null || true
+    [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null || true
+    wait "$MYSQL_PID" 2>/dev/null || true
+    wait "$REDIS_PID" 2>/dev/null || true
+    rm -rf "$WORK_ROOT" 2>/dev/null || true
+    exit "$exit_code"
+}
+trap cleanup EXIT INT TERM
+
+rm -rf "$WORK_ROOT"
+mkdir -p "$MYSQL_DATA" "$REDIS_DATA"
+
+echo "Initializing isolated MySQL data directory..."
+if ! timeout 120s "$MYSQLD" --no-defaults --initialize-insecure \
+        --basedir="$MYSQL_BASE" --datadir="$MYSQL_DATA" \
+        --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci \
+        > "$WORK_ROOT/mysql-init.log" 2>&1; then
+    echo "MySQL initialization failed:"
+    tail -30 "$WORK_ROOT/mysql-init.log"
+    exit 1
+fi
+
+echo "Starting MySQL on 127.0.0.1:$MYSQL_PORT..."
+"$MYSQLD" --no-defaults --basedir="$MYSQL_BASE" --datadir="$MYSQL_DATA" \
+    --port="$MYSQL_PORT" --bind-address=127.0.0.1 --mysqlx=OFF --skip-log-bin \
+    --default-time-zone=+08:00 --innodb-buffer-pool-size=128M --max-connections=50 \
+    --log-error="$MYSQLD_LOG" --pid-file="$WORK_ROOT/mysqld.pid" \
+    > "$WORK_ROOT/mysql.out" 2>&1 &
+MYSQL_PID=$!
+MYSQL_STARTED=1
+
+MYSQL_READY=0
+for i in $(seq 1 60); do
+    if "$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot -Nse "SELECT 1" 2>/dev/null | grep -qx "1"; then
+        MYSQL_READY=1
+        echo "MySQL ready after ${i}s"
+        break
+    fi
+    sleep 1
+done
+if [ "$MYSQL_READY" != "1" ]; then
+    echo "MySQL did not become ready; log:"
+    tail -30 "$MYSQLD_LOG" 2>/dev/null || tail -30 "$WORK_ROOT/mysql.out" 2>/dev/null || true
+    exit 1
+fi
+
+echo "Applying schema..."
+"$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot --default-character-set=utf8mb4 < "$SCHEMA"
+
+printf 'port %s\nbind 127.0.0.1\nappendonly no\nsave ""\ndir "%s"\n' \
+    "$REDIS_PORT" "$REDIS_DATA" > "$REDIS_CONF"
+echo "Starting Redis on 127.0.0.1:$REDIS_PORT..."
+"$REDIS_SERVER" "$REDIS_CONF" > "$REDIS_LOG" 2>&1 &
+REDIS_PID=$!
+REDIS_STARTED=1
+
+REDIS_READY=0
+for i in $(seq 1 30); do
+    if [ "$("$REDIS_CLI" -h 127.0.0.1 -p "$REDIS_PORT" ping 2>/dev/null)" = "PONG" ]; then
+        REDIS_READY=1
+        echo "Redis ready after ${i}s"
+        break
+    fi
+    sleep 1
+done
+if [ "$REDIS_READY" != "1" ]; then
+    echo "Redis did not become ready; log:"
+    tail -30 "$REDIS_LOG" 2>/dev/null || true
+    exit 1
+fi
+
+export TEST_DB_URL="jdbc:mysql://127.0.0.1:${MYSQL_PORT}/seatflow?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true"
+export TEST_DB_USERNAME=root
+export TEST_DB_PASSWORD=
+export TEST_REDIS_HOST=127.0.0.1
+export TEST_REDIS_PORT="$REDIS_PORT"
+export TEST_REDIS_PASSWORD=
+export TEST_ADMIN_STUDENT_NO="${TEST_ADMIN_STUDENT_NO:-admin}"
+export TEST_ADMIN_PASSWORD="${TEST_ADMIN_PASSWORD:-Admin@123456}"
+export TEST_JWT_SECRET="integration-test-secret-change-me-0123456789abcdef"
+
+echo "Running integration tests..."
+set +e
+mvn -B -ntp -Pintegration verify
+MVN_EXIT=$?
+set -e
+
+echo "Integration test exit code: $MVN_EXIT"
+exit "$MVN_EXIT"

@@ -1,0 +1,94 @@
+package com.seatflow.auth.security;
+
+import com.seatflow.common.exception.BusinessException;
+import com.seatflow.common.exception.ErrorCode;
+import com.seatflow.common.security.CurrentUser;
+import com.seatflow.config.JwtProperties;
+import com.seatflow.entity.User;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import org.springframework.stereotype.Component;
+
+import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+import java.util.UUID;
+
+@Component
+public class JwtService {
+
+    private static final int MIN_SECRET_BYTES = 32;
+
+    private final JwtProperties properties;
+    private final SecretKey secretKey;
+
+    public JwtService(JwtProperties properties) {
+        this.properties = properties;
+        String secret = properties.getSecret();
+        byte[] keyBytes = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < MIN_SECRET_BYTES) {
+            throw new IllegalStateException("seatflow.jwt.secret must be at least 32 bytes");
+        }
+        this.secretKey = Keys.hmacShaKeyFor(keyBytes);
+    }
+
+    public String generateToken(User user) {
+        if (user.getId() == null || user.getStudentNo() == null || user.getRole() == null) {
+            throw new IllegalArgumentException("user id, studentNo and role are required");
+        }
+        Instant issuedAt = Instant.now();
+        Instant expiresAt = issuedAt.plus(properties.getExpireHours(), ChronoUnit.HOURS);
+        return Jwts.builder()
+                .issuer(properties.getIssuer())
+                .subject(user.getId().toString())
+                .id(UUID.randomUUID().toString())
+                .claim("studentNo", user.getStudentNo())
+                .claim("role", user.getRole())
+                .issuedAt(Date.from(issuedAt))
+                .expiration(Date.from(expiresAt))
+                .signWith(secretKey)
+                .compact();
+    }
+
+    public JwtPayload parseToken(String token) {
+        Claims claims;
+        try {
+            claims = Jwts.parser()
+                    .verifyWith(secretKey)
+                    .requireIssuer(properties.getIssuer())
+                    .build()
+                    .parseSignedClaims(token)
+                    .getPayload();
+        } catch (ExpiredJwtException exception) {
+            throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
+        } catch (JwtException | IllegalArgumentException exception) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+
+        Long userId = parseUserId(claims.getSubject());
+        Object roleClaim = claims.get("role");
+        Object studentNoClaim = claims.get("studentNo");
+        if (!(roleClaim instanceof Number roleNumber) || !(studentNoClaim instanceof String studentNo)) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        CurrentUser user = new CurrentUser(userId, studentNo, roleNumber.intValue());
+        return new JwtPayload(user, claims.getId(), claims.getExpiration().toInstant());
+    }
+
+    public long getExpiresInSeconds() {
+        return properties.getExpireHours() * 3600;
+    }
+
+    private Long parseUserId(String subject) {
+        try {
+            return Long.valueOf(subject);
+        } catch (NumberFormatException | NullPointerException exception) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+    }
+}

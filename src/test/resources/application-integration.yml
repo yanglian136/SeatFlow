@@ -1,0 +1,34 @@
+server:
+  port: 0
+
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:mysql://127.0.0.1:13309/seatflow?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${TEST_DB_USERNAME:root}
+    password: ${TEST_DB_PASSWORD:}
+  data:
+    redis:
+      host: ${TEST_REDIS_HOST:127.0.0.1}
+      port: ${TEST_REDIS_PORT:16379}
+      password: ${TEST_REDIS_PASSWORD:}
+      repositories:
+        enabled: false
+  sql:
+    init:
+      mode: never
+
+seatflow:
+  jwt:
+    secret: ${TEST_JWT_SECRET:integration-test-secret-change-me-0123456789abcdef}
+    issuer: seatflow
+    expire-hours: 2
+  admin:
+    seed-enabled: true
+    student-no: ${TEST_ADMIN_STUDENT_NO:admin}
+    password: ${TEST_ADMIN_PASSWORD:Admin@123456}
+    nickname: 集成测试管理员
+
+logging:
+  level:
+    root: warn
+    com.seatflow: info
