@@ -32,7 +32,9 @@ services:
     command:
       - sh
       - -c
-      - exec redis-server --appendonly no --requirepass "$$(cat /run/secrets/redis_password)"
+      - exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$(cat /run/secrets/redis_password)"
+    volumes:
+      - seatflow-redis-data:/data
     secrets:
       - redis_password
     healthcheck:
@@ -96,6 +98,7 @@ services:
 
 volumes:
   seatflow-mysql-data:
+  seatflow-redis-data:
 
 secrets:
   mysql_root_password:

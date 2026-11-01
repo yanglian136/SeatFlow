@@ -215,6 +215,27 @@
 
 详见 [build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)。
 
+## Redis 持久化口径
+
+- 生产 Redis 以 `--appendonly yes --appendfsync everysec` 运行，AOF 存于命名卷 `seatflow-redis-data`。
+- **Redis 仍是缓存 + 延迟队列，MySQL 是唯一事实源**。AOF 消除的是重启后余量键全空导致的回源抖动和延迟队列丢失，不承担正确性：余量键缺失会 `SET NX` 懒重建，`CacheReconciliationService` 每 5 分钟以 DB 为准修正已有键，`ReservationExpireService` 每 60 秒做一次 DB 过期扫描兜底超时取消。
+- 整库丢弃（`docker volume rm seatflow-redis-data`）的恢复代价 = 按需回源 + 最长 5 分钟对账窗口，期间不会超卖（扣减由 DB 条件更新把关）。
+
+## 一键交付验收
+
+```bash
+bash scripts/verify-release.sh        # 静态检查 → 单测 → 集成+门禁 → 构建 → 部署 → 端口断言 → 容器冒烟
+SKIP_TESTS=1 bash scripts/verify-release.sh   # 只跑构建与运行期校验
+bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
+```
+
+- 冒烟用纯 ASCII 载荷（Git Bash 的 `curl -d` 会把中文转成 GBK，服务端解码失败会伪装成 `10001 参数校验失败`），链路为验证码登录 → 建房 → 生成 6 个时段 → 学生注册登录 → 预约（校验 Redis `5→4` 与 DB 落库）→ 取消（校验回到 5）→ 断言网关安全响应头。
+- 结束自动清理本次产生的自习室、时段、预约、站内信、签到、违约、候补与测试账号；`KEEP_DATA=1` 可保留现场。
+- 任一步失败即停止并打印已完成步骤的 PASS/FAIL 与耗时；退出码非 0。
+- 步骤里包含“只有 `seatflow-admin` 发布宿主端口”的运行期断言，专门拦 dev 覆盖文件被误用到生产启动这种回退。
+
+本机实测：`RELEASE VERIFY: PASS（total 250s）`，7 个阶段分别 6s / 45s / 145s / 22s / 7s / 1s / 21s，明细见上面的验收记录。
+
 ## 快速开始
 
 ### 1. 初始化 secrets 与开发依赖
@@ -433,7 +454,7 @@ P95 仍未达到文档 NFR-01 的 300ms 目标，且在当前“JMeter 与被测
 - [最终 200/50 报告](docs/test-reports/jmeter-final-200-50.md) / [JTL](docs/test-reports/jmeter-final-200-50.jtl)
 - [基线 200/50 报告](docs/test-reports/jmeter-baseline-200-50.md) / [JTL](docs/test-reports/jmeter-baseline-200-50.jtl)
 - 历史报告：[jmeter-200-50.md](docs/test-reports/jmeter-200-50.md)、[jmeter-20-50.md](docs/test-reports/jmeter-20-50.md)
-- 部署与安全：[security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)、[build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)
+- 部署与安全：[security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)、[build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)、[redis-persistence-and-release-verify-2026-11-01.md](docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md)
 - 复现 HTTP 底噪：`py -3 scripts/perf_health_floor.py --threads 200`
 
 > 本轮保留的优化：Redis 先行容量预占、Redis 连接池 `max-active=200`、Hikari `min/max=50`、Tomcat accept/线程扩容、Lettuce TCP_NODELAY、JMeter 预热。移除 DB 限额复核只带来噪声级收益，已回退；DB 限额复核、用户行锁、时段条件更新和唯一索引继续保留。欲达到 300ms，需要独立负载生成器/干净主机，并考虑批量落账或容量分桶；当前不宣称已达成。
@@ -467,6 +488,8 @@ SeatFlow/
 ├── scripts/
 │   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
 │   ├── check-secrets.sh          # 密钥/端口回退门禁
+│   ├── smoke-container.sh        # 运行期最小链路冒烟（自动清理验收数据）
+│   ├── verify-release.sh         # 一键交付验收（静态→测试→构建→部署→冒烟）
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets
