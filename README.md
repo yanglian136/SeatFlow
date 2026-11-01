@@ -4,15 +4,15 @@
 
 基于 **Spring Boot 3.2.5 + MyBatis-Plus 3.5.5 + MySQL 8.0 + Redis 7 + JWT** 的预约、签到、超时释放与违约管理闭环，重点展示 Redis 原子扣减、数据库条件更新兜底、延迟队列与并发一致性处理；配套 **Vue 3 + Vite + Element Plus** 管理端。
 
-> **提交前默认动作**：`bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 六链路冒烟，退出码非 0 就别 push）。
+> **提交前默认动作**：`bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 七链路冒烟，退出码非 0 就别 push）。
 > 发布前再跑一次完整档 `bash scripts/verify-release.sh`（多一步备份与恢复演练）。
 > 演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
 
 ## 当前进度
 
-- 需求分析：V2.3 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
+- 需求分析：V2.4 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
-- P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
+- P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子；服务端登出撤销、种子管理员首登强制改密）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
 - P0 预约创建/取消/签到：完成（Redis Lua 预扣减、MySQL 条件更新、限约、迟到取消违约）
 - P0 超时自动取消：完成（Redis ZSet 延迟队列 + MySQL 扫描兜底）
@@ -69,10 +69,13 @@
 | `/api/auth/logout` | POST | 登出：把当前令牌的 `jti` 写入 Redis 拒绝名单，此后再用该令牌返回 `10002`（V2.4） |
 | `/api/users/me` | GET | 当前用户信息 |
 | `/api/users/me` | PUT | 修改昵称/联系方式（P1） |
+| `/api/users/me/password` | PUT | 自助改密（原密码 + 新密码）；种子管理员与被重置密码的用户必须先走这里（V2.4） |
 | `/api/users/me/violations` | GET | 违约记录、当前计数与封禁状态，分页 |
 
-- JWT 载荷包含 `userId`、`studentNo`、`role`、`jti`、签发/过期时间；密钥长度不足 32 字节时启动失败。
+- JWT 载荷包含 `userId`、`studentNo`、`role`、`jti`、`pwd`（首登待改密标记）、签发/过期时间；密钥长度不足 32 字节时启动失败。
 - 鉴权拦截器保护 `/api/**`，公开接口为注册、学生登录、验证码与管理端登录；`/api/admin/**` 额外校验管理员角色。
+- 服务端登出把令牌 `jti` 写入 Redis 拒绝名单，按令牌撤销；Redis 不可用时拒绝放行（`50002`）而不是当成有效。
+- 种子管理员与被管理员重置密码的用户带"首登强制改密"标记：登录令牌只放行 `GET /api/users/me`、`PUT /api/users/me/password` 与登出，其余返回 `20006`；改密后必须重新登录。
 - 管理端验证码为 4 位 SVG 图形码，验证码服务端存 Redis、2 分钟过期、校验一次即失效；普通登录接口拒绝管理员账号，避免绕过验证码。
 - 用户密码不会出现在任何响应中，实体字段带 `@JsonIgnore`。
 - 管理员种子账号由 `AdminInitializer` 在启动时按环境变量创建，已存在则跳过。
@@ -277,6 +280,7 @@ docker compose down -v  # 连卷删除：MySQL 数据 + Redis AOF 一起没了
 - **别顺手 `down -v`**：它会同时删掉 `seatflow_seatflow-mysql-data` 与 `seatflow_seatflow-redis-data`，演示库、候补队列、站内信和审计日志全部消失。之后应用启动会用 `secrets/admin_password.txt` **重新种子一个全新管理员**（所以能登录，但历史数据不会回来）。
 - 反向的坑也要知道：卷保留时轮换 secret **不会**改动已有的管理员密码，那属于业务数据，必须走管理端"重置密码"接口；轮换步骤见 [secrets/README.md](secrets/README.md)。
 - 只有确认要重置环境时才用 `-v`，并且先 `bash scripts/backup-mysql.sh`；恢复路径由 `scripts/verify-backup.sh` 演练过。
+- **保留卷升级到 V2.4 时**先执行 `bash scripts/migrate-db.sh`（幂等补 `user.password_change_required` 列，并把现有管理员标记为待改密）；`verify-release.sh` 会在启动应用前自动调用它。
 - AOF 只让 Redis 重启后仍有缓存，不承担灾备；卷被删就是整库丢弃场景，恢复口径见需求文档 7.4。
 
 ## 操作日志保留口径
@@ -359,13 +363,14 @@ mvn spring-boot:run
 | `ADMIN_SEED_ENABLED` | `true` | 是否在启动时创建管理员种子 |
 | `ADMIN_STUDENT_NO` | `admin` | 管理员学号 |
 | `ADMIN_NICKNAME` | `系统管理员` | 管理员昵称 |
+| `ADMIN_FORCE_PASSWORD_CHANGE` | `true` | 种子管理员首登必须改密；纯自动化部署可关 |
 | `REMINDER_ENABLED` | `true` | 是否启用预约提醒扫描 |
 | `REMINDER_BEFORE_MINUTES` | `30` | 开始前多少分钟提醒 |
 | `REMINDER_SCAN_INTERVAL_MS` | `60000` | 提醒扫描间隔 |
 | `REMINDER_BATCH_SIZE` | `200` | 单次扫描最多处理数量 |
 | `RATE_LIMIT_CAPTCHA_PER_MINUTE` | `30` | 验证码获取每 IP 每分钟上限 |
 
-> 管理员密码以 `secrets/admin_password.txt` 为准；首次启动会用它创建管理员，已存在账号不会被自动覆盖。
+> 管理员密码以 `secrets/admin_password.txt` 为准；首次启动会用它创建管理员，已存在账号不会被自动覆盖。种子管理员**首次登录必须改密**（`ADMIN_FORCE_PASSWORD_CHANGE=true` 时）；`scripts/smoke-container.sh` 与 `scripts/seed-demo.sh` 会自动完成这次改密并把新口令写回该文件，人工改过密码后请同步更新文件或改用 `ADMIN_PASSWORD`。
 
 ### IDE / JDK 兼容性
 
@@ -464,7 +469,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 ```
 
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
-- 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码。
+- 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
 

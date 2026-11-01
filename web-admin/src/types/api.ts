@@ -20,6 +20,7 @@ export interface UserProfile {
   violationCount: number
   banUntil: string | null
   banned: boolean
+  passwordChangeRequired: boolean
 }
 
 export interface LoginResponse {

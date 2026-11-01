@@ -10,6 +10,7 @@ import {
   Document,
   Expand,
   Fold,
+  Lock,
   OfficeBuilding,
   Setting,
   SwitchButton,
@@ -53,6 +54,10 @@ const pageTitle = computed(() => String(route.meta.title || '管理端'))
 const displayName = computed(() => auth.user?.nickname || auth.user?.studentNo || '管理员')
 
 async function handleCommand(command: string): Promise<void> {
+  if (command === 'password') {
+    await router.push('/change-password')
+    return
+  }
   if (command !== 'logout') {
     return
   }
@@ -139,7 +144,11 @@ async function handleCommand(command: string): Promise<void> {
                 <el-dropdown-item disabled>
                   {{ auth.user?.studentNo }}
                 </el-dropdown-item>
-                <el-dropdown-item divided command="logout">
+                <el-dropdown-item divided command="password">
+                  <el-icon><Lock /></el-icon>
+                  修改密码
+                </el-dropdown-item>
+                <el-dropdown-item command="logout">
                   <el-icon><SwitchButton /></el-icon>
                   退出登录
                 </el-dropdown-item>

@@ -61,6 +61,8 @@ public class AdminUserService {
         User update = new User();
         update.setId(userId);
         update.setPassword(passwordEncoder.encode(newPassword));
+        // Whoever sent the reset knows this password, so it must not stay in force.
+        update.setPasswordChangeRequired(1);
         userMapper.updateById(update);
     }
 }

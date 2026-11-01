@@ -27,6 +27,9 @@ seatflow:
     student-no: ${TEST_ADMIN_STUDENT_NO:admin}
     password: ${TEST_ADMIN_PASSWORD:Admin@123456}
     nickname: 集成测试管理员
+    # Existing suites log in as this admin and immediately perform admin writes; the forced
+    # change is exercised explicitly by AdminPasswordChangeIT, which flips the row itself.
+    force-password-change: false
   reservation:
     expire-poll-interval-ms: 500
     expire-scan-interval-ms: 1000

@@ -133,6 +133,11 @@ build_images() {
 deploy_stack() {
     local files=()
     mapfile -t files < <(compose_files)
+    # MySQL and Redis first: an existing data volume keeps its old schema, and the new image
+    # would fail on a column it expects. The migration is idempotent and a no-op on fresh data.
+    docker compose "${files[@]}" up -d mysql redis
+    wait_healthy seatflow-mysql || return 1
+    bash scripts/migrate-db.sh || return 1
     docker compose "${files[@]}" up -d
     wait_healthy seatflow-mysql || return 1
     wait_healthy seatflow-redis || return 1

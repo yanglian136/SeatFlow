@@ -40,7 +40,20 @@ class JwtServiceTest {
         assertThat(payload.user().role()).isZero();
         assertThat(payload.jti()).isNotBlank();
         assertThat(payload.expiresAt()).isAfter(java.time.Instant.now());
+        assertThat(payload.passwordChangeRequired()).isFalse();
         assertThat(service.getExpiresInSeconds()).isEqualTo(7200);
+    }
+
+    @Test
+    void carriesPasswordChangeRequiredFlag() {
+        JwtService service = newService(2);
+        User mustChange = user();
+        mustChange.setPasswordChangeRequired(1);
+        User normal = user();
+        normal.setPasswordChangeRequired(0);
+
+        assertThat(service.parseToken(service.generateToken(mustChange)).passwordChangeRequired()).isTrue();
+        assertThat(service.parseToken(service.generateToken(normal)).passwordChangeRequired()).isFalse();
     }
 
     @Test

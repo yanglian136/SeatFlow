@@ -21,6 +21,9 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/secrets"
+ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
+# shellcheck source=scripts/lib-admin-auth.sh
+. "$ROOT/scripts/lib-admin-auth.sh"
 DEMO_PASSWORD="${DEMO_PASSWORD:-Demo@123456}"
 PURGE="${PURGE:-0}"
 # WITH_HISTORY=1 adds a checked-in row and a late-cancel violation so those dashboard cards are
@@ -51,11 +54,6 @@ mysql_sql() {
         sh -c "mysql -uroot -p\"\$MP\" seatflow -Nse \"$1\"" 2>/dev/null </dev/null
 }
 
-redis_get() {
-    docker exec -i -e RPID="$(cat "$SECRETS/redis_password.txt")" seatflow-redis \
-        sh -c 'redis-cli -a "$RPID" --no-auth-warning get '"$1" </dev/null
-}
-
 pick_base() {
     if [ -f "$SECRETS/tls/fullchain.pem" ] && curl -sk --max-time 8 -o /dev/null "https://127.0.0.1:8081/healthz"; then
         BASE="https://127.0.0.1:8081"; CURL="curl -sk"
@@ -76,18 +74,9 @@ require_running() {
 }
 
 admin_token() {
-    local cap cid code pw
-    cap="$($CURL "$API/auth/captcha")"
-    cid="$(json_field captchaId "$cap")"
-    [ -z "$cid" ] && { fail "captcha returned no captchaId"; return 1; }
-    code="$(redis_get "seatflow:captcha:$cid")"
-    [ -z "$code" ] && { fail "captcha code missing in Redis"; return 1; }
-    pw="$(cat "$SECRETS/admin_password.txt" 2>/dev/null || true)"
-    [ -z "$pw" ] && { fail "missing secrets/admin_password.txt"; return 1; }
-    ATOK="$($CURL -X POST "$API/auth/admin/login" -H 'Content-Type: application/json' \
-        -d "{\"studentNo\":\"admin\",\"password\":\"$pw\",\"captchaId\":\"$cid\",\"captchaCode\":\"$code\"}" \
-        | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-    [ ${#ATOK} -lt 40 ] && { fail "admin login returned no token"; return 1; }
+    local tok
+    tok="$(lib_admin_login)" || { fail "admin login failed (see admin-auth above)"; return 1; }
+    ATOK="$tok"
     step "admin login ok"
 }
 

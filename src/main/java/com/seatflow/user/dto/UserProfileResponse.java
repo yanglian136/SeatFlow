@@ -12,7 +12,8 @@ public record UserProfileResponse(
         Integer role,
         Integer violationCount,
         LocalDateTime banUntil,
-        boolean banned
+        boolean banned,
+        boolean passwordChangeRequired
 ) {
 
     public static UserProfileResponse from(User user) {
@@ -26,7 +27,8 @@ public record UserProfileResponse(
                 user.getRole(),
                 user.getViolationCount(),
                 banUntil,
-                banned
+                banned,
+                Integer.valueOf(1).equals(user.getPasswordChangeRequired())
         );
     }
 }

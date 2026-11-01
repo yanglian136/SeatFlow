@@ -44,10 +44,15 @@ public class AuthInterceptor implements HandlerInterceptor {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         request.setAttribute(TokenBlacklistService.TOKEN_ATTRIBUTE, payload);
+
+        String path = pathOf(request);
+        if (payload.passwordChangeRequired() && !isAllowedWhilePasswordChangeRequired(path, request.getMethod())) {
+            throw new BusinessException(ErrorCode.PASSWORD_CHANGE_REQUIRED);
+        }
         CurrentUser user = payload.user();
         UserContext.set(user);
 
-        if (isAdminPath(request) && !user.isAdmin()) {
+        if (isAdminPath(path) && !user.isAdmin()) {
             UserContext.clear();
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
@@ -59,12 +64,27 @@ public class AuthInterceptor implements HandlerInterceptor {
         UserContext.clear();
     }
 
-    private boolean isAdminPath(HttpServletRequest request) {
+    /** A token issued before the password was changed stays restricted until the client logs in again. */
+    private boolean isAllowedWhilePasswordChangeRequired(String path, String method) {
+        if ("/api/auth/logout".equals(path)) {
+            return HttpMethod.POST.matches(method);
+        }
+        if ("/api/users/me".equals(path)) {
+            return HttpMethod.GET.matches(method);
+        }
+        return "/api/users/me/password".equals(path) && HttpMethod.PUT.matches(method);
+    }
+
+    private boolean isAdminPath(String path) {
+        return path.equals("/api/admin") || path.startsWith("/api/admin/");
+    }
+
+    private String pathOf(HttpServletRequest request) {
         String path = request.getRequestURI();
         String contextPath = request.getContextPath();
         if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
             path = path.substring(contextPath.length());
         }
-        return path.equals("/api/admin") || path.startsWith("/api/admin/");
+        return path;
     }
 }

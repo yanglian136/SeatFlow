@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Shared admin login for scripts that drive the API (smoke-container.sh, seed-demo.sh).
+#
+# Since V2.4 a freshly seeded admin carries "must change password": its token is only accepted by
+# GET /api/users/me, PUT /api/users/me/password and POST /api/auth/logout. This helper completes
+# that change to a deterministic value derived from the bootstrap secret and writes it back to
+# secrets/admin_password.txt, so the file stays the source of truth for the current password.
+# Deriving instead of random keeps the rotated password recoverable from the seed even if the
+# file write is lost. This is a demo/CI convenience: a real deployment should let a human set the
+# password and then stop relying on this rotation.
+#
+# Requires from the caller: CURL (e.g. "curl -sk"), API, SECRETS, and optionally ADMIN_STUDENT_NO.
+# Prints the token on stdout; diagnostics go to stderr so command substitution stays clean.
+# ASCII only on purpose.
+
+: "${ADMIN_STUDENT_NO:=admin}"
+
+_lib_redis_get() {
+    docker exec -i -e RPID="$(cat "$SECRETS/redis_password.txt")" seatflow-redis \
+        sh -c 'redis-cli -a "$RPID" --no-auth-warning get '"$1" </dev/null | tr -d '\r'
+}
+
+_lib_login_once() {
+    # _lib_login_once <password> -> raw login response body on stdout
+    local cap cid code
+    cap="$($CURL "$API/auth/captcha")"
+    cid="$(printf '%s' "$cap" | sed -n 's/.*"captchaId":"\([^"]*\)".*/\1/p')"
+    if [ -z "$cid" ]; then
+        echo "admin-auth: captcha returned no id" >&2
+        return 1
+    fi
+    code="$(_lib_redis_get "seatflow:captcha:$cid")"
+    if [ -z "$code" ]; then
+        echo "admin-auth: captcha code missing in Redis for $cid" >&2
+        return 1
+    fi
+    $CURL -X POST "$API/auth/admin/login" -H 'Content-Type: application/json' \
+        -d "{\"studentNo\":\"$ADMIN_STUDENT_NO\",\"password\":\"$1\",\"captchaId\":\"$cid\",\"captchaCode\":\"$code\"}"
+}
+
+_lib_login_body() {
+    # Retries the per-IP login limit, like the student logins in the callers.
+    local attempt body
+    for attempt in 1 2 3; do
+        body="$(_lib_login_once "$1")"
+        if ! printf '%s' "$body" | grep -q '"code":10005'; then
+            printf '%s' "$body"
+            return 0
+        fi
+        if [ "$attempt" -lt 3 ]; then
+            echo "admin-auth: login rate-limited, waiting 20s (attempt $attempt)" >&2
+            sleep 20
+        fi
+    done
+    printf '%s' "$body"
+}
+
+_lib_token_of() {
+    printf '%s' "$1" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
+}
+
+lib_admin_login() {
+    local pw body token newpw
+    pw="${ADMIN_PASSWORD:-$(cat "$SECRETS/admin_password.txt" 2>/dev/null || true)}"
+    if [ -z "$pw" ]; then
+        echo "admin-auth: no admin password (set ADMIN_PASSWORD or secrets/admin_password.txt)" >&2
+        return 1
+    fi
+
+    body="$(_lib_login_body "$pw")" || return 1
+    token="$(_lib_token_of "$body")"
+    if [ ${#token} -lt 40 ]; then
+        echo "admin-auth: admin login failed: $(printf '%s' "$body" | head -c 200)" >&2
+        echo "admin-auth: if the password was changed in the console, update secrets/admin_password.txt or set ADMIN_PASSWORD" >&2
+        return 1
+    fi
+
+    if printf '%s' "$body" | grep -q '"passwordChangeRequired":true'; then
+        newpw="Admin@$(printf '%s' "$pw" | sha256sum | cut -c1-16)"
+        body="$($CURL -X PUT "$API/users/me/password" -H "Authorization: Bearer $token" \
+            -H 'Content-Type: application/json' \
+            -d "{\"oldPassword\":\"$pw\",\"newPassword\":\"$newpw\"}")"
+        if ! printf '%s' "$body" | grep -q '"code":0'; then
+            echo "admin-auth: forced password change failed: $(printf '%s' "$body" | head -c 200)" >&2
+            return 1
+        fi
+        printf '%s' "$newpw" > "$SECRETS/admin_password.txt.tmp"
+        chmod 600 "$SECRETS/admin_password.txt.tmp" 2>/dev/null || true
+        mv "$SECRETS/admin_password.txt.tmp" "$SECRETS/admin_password.txt"
+        echo "admin-auth: bootstrap password rotated, secrets/admin_password.txt updated" >&2
+
+        body="$(_lib_login_body "$newpw")" || return 1
+        token="$(_lib_token_of "$body")"
+        if [ ${#token} -lt 40 ]; then
+            echo "admin-auth: re-login after rotation failed: $(printf '%s' "$body" | head -c 200)" >&2
+            return 1
+        fi
+    fi
+
+    printf '%s' "$token"
+}

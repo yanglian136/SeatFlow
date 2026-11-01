@@ -45,6 +45,9 @@ public class AdminInitializer implements ApplicationRunner {
             admin.setNickname(adminProperties.getNickname());
             admin.setRole(1);
             admin.setViolationCount(0);
+            // The seed password sits in a file on the deploy host; treat it as a bootstrap
+            // credential that must be replaced on first login.
+            admin.setPasswordChangeRequired(adminProperties.isForcePasswordChange() ? 1 : 0);
             userMapper.insert(admin);
             log.info("Admin account seeded: {}", admin.getStudentNo());
         } catch (DuplicateKeyException exception) {

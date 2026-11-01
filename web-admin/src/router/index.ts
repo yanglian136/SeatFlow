@@ -59,6 +59,12 @@ const routes: RouteRecordRaw[] = [
     ]
   },
   {
+    path: '/change-password',
+    name: 'change-password',
+    component: () => import('@/views/ChangePasswordView.vue'),
+    meta: { title: '修改密码' }
+  },
+  {
     path: '/:pathMatch(.*)*',
     redirect: '/dashboard'
   }
@@ -74,13 +80,16 @@ router.beforeEach((to) => {
   const auth = useAuthStore()
   if (to.meta.public) {
     if (to.path === '/login' && auth.isAdmin) {
-      return { path: '/dashboard' }
+      return { path: auth.user?.passwordChangeRequired ? '/change-password' : '/dashboard' }
     }
     return true
   }
   if (!auth.isAdmin) {
     auth.logout()
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (auth.user?.passwordChangeRequired && to.path !== '/change-password') {
+    return { path: '/change-password' }
   }
   return true
 })

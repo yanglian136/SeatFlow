@@ -32,14 +32,26 @@ class AuthInterceptorTest {
         return new AuthInterceptor(jwtService, tokenBlacklistService);
     }
 
+    private JwtPayload payload(CurrentUser user, String jti) {
+        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), false);
+    }
+
+    private JwtPayload restrictedPayload(CurrentUser user, String jti) {
+        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), true);
+    }
+
+    private MockHttpServletRequest request(String method, String path, String token) {
+        MockHttpServletRequest request = new MockHttpServletRequest(method, path);
+        request.addHeader("Authorization", "Bearer " + token);
+        return request;
+    }
+
     @Test
     void authenticatesBearerTokenAndClearsContext() {
         JwtService jwtService = mock(JwtService.class);
-        when(jwtService.parseToken("valid")).thenReturn(new JwtPayload(
-                new CurrentUser(7L, "20260007", 0), "jti-1", Instant.now().plusSeconds(60)));
+        when(jwtService.parseToken("valid")).thenReturn(payload(new CurrentUser(7L, "20260007", 0), "jti-1"));
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/users/me");
-        request.addHeader("Authorization", "Bearer valid");
+        MockHttpServletRequest request = request("GET", "/api/users/me", "valid");
 
         assertThat(interceptor.preHandle(request, new MockHttpServletResponse(), new Object())).isTrue();
         assertThat(UserContext.requireUserId()).isEqualTo(7L);
@@ -52,12 +64,10 @@ class AuthInterceptorTest {
     @Test
     void rejectsRevokedTokenBeforeSettingContext() {
         JwtService jwtService = mock(JwtService.class);
-        when(jwtService.parseToken("loggedout")).thenReturn(new JwtPayload(
-                new CurrentUser(9L, "20260009", 0), "jti-9", Instant.now().plusSeconds(600)));
+        when(jwtService.parseToken("loggedout")).thenReturn(payload(new CurrentUser(9L, "20260009", 0), "jti-9"));
         when(tokenBlacklistService.isRevoked("jti-9")).thenReturn(true);
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/users/me");
-        request.addHeader("Authorization", "Bearer loggedout");
+        MockHttpServletRequest request = request("GET", "/api/users/me", "loggedout");
 
         assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), new Object()))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -69,16 +79,51 @@ class AuthInterceptorTest {
     @Test
     void rejectsTokenWithoutIdBecauseItCannotBeRevoked() {
         JwtService jwtService = mock(JwtService.class);
-        when(jwtService.parseToken("nojti")).thenReturn(new JwtPayload(
-                new CurrentUser(10L, "20260010", 0), null, Instant.now().plusSeconds(600)));
+        when(jwtService.parseToken("nojti")).thenReturn(
+                new JwtPayload(new CurrentUser(10L, "20260010", 0), null, Instant.now().plusSeconds(600), false));
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/users/me");
-        request.addHeader("Authorization", "Bearer nojti");
+        MockHttpServletRequest request = request("GET", "/api/users/me", "nojti");
 
         assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), new Object()))
                 .isInstanceOfSatisfying(BusinessException.class,
                         exception -> assertThat(exception.getCode()).isEqualTo(10002));
         verify(tokenBlacklistService, never()).isRevoked(anyString());
+    }
+
+    @Test
+    void pendingPasswordChangeOnlyAllowsSelfServicePasswordAndLogout() {
+        JwtService jwtService = mock(JwtService.class);
+        when(jwtService.parseToken("fresh")).thenReturn(restrictedPayload(new CurrentUser(5L, "admin", 1), "jti-5"));
+        AuthInterceptor interceptor = interceptor(jwtService);
+
+        assertThat(interceptor.preHandle(request("GET", "/api/users/me", "fresh"),
+                new MockHttpServletResponse(), new Object())).isTrue();
+        assertThat(interceptor.preHandle(request("PUT", "/api/users/me/password", "fresh"),
+                new MockHttpServletResponse(), new Object())).isTrue();
+        assertThat(interceptor.preHandle(request("POST", "/api/auth/logout", "fresh"),
+                new MockHttpServletResponse(), new Object())).isTrue();
+    }
+
+    @Test
+    void pendingPasswordChangeBlocksEverythingElse() {
+        JwtService jwtService = mock(JwtService.class);
+        when(jwtService.parseToken("fresh")).thenReturn(restrictedPayload(new CurrentUser(5L, "admin", 1), "jti-5"));
+        AuthInterceptor interceptor = interceptor(jwtService);
+
+        String[][] blocked = {
+                {"GET", "/api/admin/rooms"},
+                {"PUT", "/api/users/me"},
+                {"GET", "/api/users/me/violations"},
+                {"POST", "/api/reservations"}
+        };
+        for (String[] call : blocked) {
+            assertThatThrownBy(() -> interceptor.preHandle(request(call[0], call[1], "fresh"),
+                    new MockHttpServletResponse(), new Object()))
+                    .as("%s %s", call[0], call[1])
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            exception -> assertThat(exception.getCode()).isEqualTo(20006));
+        }
+        assertThatThrownBy(UserContext::get).isInstanceOf(BusinessException.class);
     }
 
     @Test
@@ -106,8 +151,7 @@ class AuthInterceptorTest {
         JwtService jwtService = mock(JwtService.class);
         when(jwtService.parseToken("bad")).thenThrow(new BusinessException(ErrorCode.UNAUTHORIZED));
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/users/me");
-        request.addHeader("Authorization", "Bearer bad");
+        MockHttpServletRequest request = request("GET", "/api/users/me", "bad");
 
         assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), new Object()))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -117,11 +161,9 @@ class AuthInterceptorTest {
     @Test
     void blocksStudentFromAdminPath() {
         JwtService jwtService = mock(JwtService.class);
-        when(jwtService.parseToken("student")).thenReturn(new JwtPayload(
-                new CurrentUser(8L, "20260008", 0), "jti-2", Instant.now().plusSeconds(60)));
+        when(jwtService.parseToken("student")).thenReturn(payload(new CurrentUser(8L, "20260008", 0), "jti-2"));
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/admin/rooms");
-        request.addHeader("Authorization", "Bearer student");
+        MockHttpServletRequest request = request("GET", "/api/admin/rooms", "student");
 
         assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), new Object()))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -132,11 +174,9 @@ class AuthInterceptorTest {
     @Test
     void allowsAdminOnAdminPath() {
         JwtService jwtService = mock(JwtService.class);
-        when(jwtService.parseToken("admin")).thenReturn(new JwtPayload(
-                new CurrentUser(1L, "admin", 1), "jti-3", Instant.now().plusSeconds(60)));
+        when(jwtService.parseToken("admin")).thenReturn(payload(new CurrentUser(1L, "admin", 1), "jti-3"));
         AuthInterceptor interceptor = interceptor(jwtService);
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/admin/rooms");
-        request.addHeader("Authorization", "Bearer admin");
+        MockHttpServletRequest request = request("GET", "/api/admin/rooms", "admin");
 
         assertThat(interceptor.preHandle(request, new MockHttpServletResponse(), new Object())).isTrue();
         assertThat(UserContext.get().isAdmin()).isTrue();

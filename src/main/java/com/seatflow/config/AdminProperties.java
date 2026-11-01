@@ -13,4 +13,6 @@ public class AdminProperties {
     private String studentNo = "admin";
     private String password;
     private String nickname = "系统管理员";
+    /** Seeded admins must replace the bootstrap password before they can use the console. */
+    private boolean forcePasswordChange = true;
 }

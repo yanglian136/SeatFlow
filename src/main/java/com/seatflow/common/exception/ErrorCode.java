@@ -20,6 +20,8 @@ public enum ErrorCode {
     USER_NOT_FOUND(20003, "用户不存在", HttpStatus.NOT_FOUND),
     ADMIN_LOGIN_REQUIRED(20004, "管理员请使用管理端登录", HttpStatus.FORBIDDEN),
     CAPTCHA_INVALID(20005, "验证码错误或已过期", HttpStatus.BAD_REQUEST),
+    PASSWORD_CHANGE_REQUIRED(20006, "请先修改初始密码", HttpStatus.FORBIDDEN),
+    PASSWORD_MISMATCH(20007, "原密码错误", HttpStatus.BAD_REQUEST),
 
     ROOM_NOT_FOUND(30001, "自习室不存在或已停用", HttpStatus.NOT_FOUND),
     SLOT_NOT_FOUND(30002, "时段不存在", HttpStatus.NOT_FOUND),

@@ -29,3 +29,11 @@ export function revokeSession(): Promise<void> {
     method: 'post'
   })
 }
+
+export function changePassword(payload: { oldPassword: string; newPassword: string }): Promise<void> {
+  return request<void>({
+    url: '/users/me/password',
+    method: 'put',
+    data: payload
+  })
+}

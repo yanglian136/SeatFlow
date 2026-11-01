@@ -36,6 +36,8 @@ public class User {
 
     private LocalDateTime banUntil;
 
+    private Integer passwordChangeRequired;
+
     @TableField(value = "created_at", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
     private LocalDateTime createdAt;
 

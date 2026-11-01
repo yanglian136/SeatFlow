@@ -18,6 +18,8 @@ cd "$ROOT"
 
 SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
+# shellcheck source=scripts/lib-admin-auth.sh
+. "$ROOT/scripts/lib-admin-auth.sh"
 KEEP_DATA="${KEEP_DATA:-0}"
 # SMOKE_FAST=1  - skip assertions that only prove a scheduler eventually fires (reminder scan).
 #                 State assertions (booking, counters, waitlist promotion, check-in) all stay.
@@ -102,19 +104,10 @@ require_running() {
 }
 
 admin_token() {
-    local cap cid code pw
-    cap="$($CURL "$API/auth/captcha")"
-    cid="$(json_field captchaId "$cap")"
-    [ -z "$cid" ] && { fail "captcha returned no captchaId: $(printf '%s' "$cap" | head -c 120)"; return 1; }
-    code="$(redis_cmd "get seatflow:captcha:$cid")"
-    [ -z "$code" ] && { fail "captcha code missing in Redis for $cid"; return 1; }
-    pw="$(cat "$SECRETS/admin_password.txt" 2>/dev/null || true)"
-    [ -z "$pw" ] && { fail "missing secrets/admin_password.txt"; return 1; }
-    ATOK="$($CURL -X POST "$API/auth/admin/login" -H 'Content-Type: application/json' \
-        -d "{\"studentNo\":\"$ADMIN_STUDENT_NO\",\"password\":\"$pw\",\"captchaId\":\"$cid\",\"captchaCode\":\"$code\"}" \
-        | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-    [ ${#ATOK} -lt 40 ] && { fail "admin login returned no token"; return 1; }
-    step "admin login ok (captcha + secret password)"
+    local tok
+    tok="$(lib_admin_login)" || { fail "admin login failed (see admin-auth above)"; return 1; }
+    ATOK="$tok"
+    step "admin login ok"
 }
 
 make_room() {

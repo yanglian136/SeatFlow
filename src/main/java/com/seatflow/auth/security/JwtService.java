@@ -43,12 +43,16 @@ public class JwtService {
         }
         Instant issuedAt = Instant.now();
         Instant expiresAt = issuedAt.plus(properties.getExpireHours(), ChronoUnit.HOURS);
+        boolean passwordChangeRequired = Integer.valueOf(1).equals(user.getPasswordChangeRequired());
         return Jwts.builder()
                 .issuer(properties.getIssuer())
                 .subject(user.getId().toString())
                 .id(UUID.randomUUID().toString())
                 .claim("studentNo", user.getStudentNo())
                 .claim("role", user.getRole())
+                // Snapshot of the flag at login: changing the password does not un-restrict this
+                // token, the client has to log in again and get a fresh one.
+                .claim("pwd", passwordChangeRequired)
                 .issuedAt(Date.from(issuedAt))
                 .expiration(Date.from(expiresAt))
                 .signWith(secretKey)
@@ -77,7 +81,8 @@ public class JwtService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         CurrentUser user = new CurrentUser(userId, studentNo, roleNumber.intValue());
-        return new JwtPayload(user, claims.getId(), claims.getExpiration().toInstant());
+        boolean passwordChangeRequired = Boolean.TRUE.equals(claims.get("pwd"));
+        return new JwtPayload(user, claims.getId(), claims.getExpiration().toInstant(), passwordChangeRequired);
     }
 
     public long getExpiresInSeconds() {

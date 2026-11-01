@@ -40,6 +40,11 @@ client.interceptors.response.use(
         window.location.href = `/login?redirect=${redirect}`
       }
     }
+    // The server refuses everything but the password change for a bootstrap token; send the
+    // console there instead of leaving the user on a page that can only fail.
+    if (body?.code === 20006 && readToken() && !window.location.pathname.endsWith('/change-password')) {
+      window.location.href = '/change-password'
+    }
     return Promise.reject(new ApiError(body?.code ?? status ?? -1, body?.message || '网络请求失败', status))
   }
 )

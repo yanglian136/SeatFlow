@@ -70,6 +70,11 @@ async function submit(): Promise<void> {
       return
     }
     auth.setLogin(result)
+    if (result.user.passwordChangeRequired) {
+      ElMessage.warning('首次登录需要先修改初始密码')
+      await router.replace('/change-password')
+      return
+    }
     ElMessage.success(`欢迎回来，${result.user.nickname || result.user.studentNo}`)
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
@@ -150,8 +155,8 @@ onMounted(loadCaptcha)
       </el-form>
 
       <div class="login-hint">
-        <span>默认演示账号</span>
-        <code>admin / Admin@123456</code>
+        <span>管理员账号</span>
+        <code>admin / secrets/admin_password.txt</code>
       </div>
     </el-card>
   </div>

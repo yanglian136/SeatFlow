@@ -85,6 +85,7 @@ seatflow:
     student-no: ${ADMIN_STUDENT_NO:admin}
     password: ${ADMIN_PASSWORD:}
     nickname: ${ADMIN_NICKNAME:系统管理员}
+    force-password-change: ${ADMIN_FORCE_PASSWORD_CHANGE:true}
   reservation:
     daily-limit: ${RESERVATION_DAILY_LIMIT:3}
     pending-limit: ${RESERVATION_PENDING_LIMIT:2}

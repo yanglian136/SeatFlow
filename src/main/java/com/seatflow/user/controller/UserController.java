@@ -2,6 +2,7 @@ package com.seatflow.user.controller;
 
 import com.seatflow.common.api.Result;
 import com.seatflow.common.security.UserContext;
+import com.seatflow.user.dto.ChangePasswordRequest;
 import com.seatflow.user.dto.UpdateProfileRequest;
 import com.seatflow.user.dto.UserProfileResponse;
 import com.seatflow.user.dto.ViolationSummaryResponse;
@@ -34,6 +35,12 @@ public class UserController {
     @PutMapping("/me")
     public Result<UserProfileResponse> updateMe(@Valid @RequestBody UpdateProfileRequest request) {
         return Result.success(userService.updateProfile(UserContext.requireUserId(), request));
+    }
+
+    @PutMapping("/me/password")
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        userService.changePassword(UserContext.requireUserId(), request);
+        return Result.success();
     }
 
     @GetMapping("/me/violations")
