@@ -128,6 +128,10 @@ run_smoke() {
     bash scripts/smoke-container.sh
 }
 
+backup_and_drill() {
+    bash scripts/backup-mysql.sh && bash scripts/verify-backup.sh
+}
+
 run_step "static checks (secrets + compose)" static_checks
 run_step "unit tests" unit_tests
 run_step "integration tests + gate" integration_tests
@@ -135,5 +139,6 @@ run_step "image build" build_images
 run_step "deploy + health" deploy_stack
 run_step "published ports" check_published_ports
 run_step "container smoke" run_smoke
+run_step "backup + restore drill" backup_and_drill
 
 finish 0

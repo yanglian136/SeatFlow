@@ -221,20 +221,37 @@
 - **Redis 仍是缓存 + 延迟队列，MySQL 是唯一事实源**。AOF 消除的是重启后余量键全空导致的回源抖动和延迟队列丢失，不承担正确性：余量键缺失会 `SET NX` 懒重建，`CacheReconciliationService` 每 5 分钟以 DB 为准修正已有键，`ReservationExpireService` 每 60 秒做一次 DB 过期扫描兜底超时取消。
 - 整库丢弃（`docker volume rm seatflow-redis-data`）的恢复代价 = 按需回源 + 最长 5 分钟对账窗口，期间不会超卖（扣减由 DB 条件更新把关）。
 
+## 备份与恢复演练
+
+AOF 只保活节点重启，**不等于备份**。卷被误删或损坏时只剩 MySQL，所以备份必须独立存在并且被演练过。
+
+```bash
+bash scripts/backup-mysql.sh     # mysqldump --single-transaction 到 D:/_backups/seatflow，保留 14 份
+bash scripts/verify-backup.sh    # 把最新备份恢复到一次性库，断言表数/唯一索引/应用查询，然后删掉
+```
+
+- 备份自证三道：体积、`gunzip -t` 完整性、必须包含 `reservation/time_slot/notification/operation_log` 建表与 `uk_notification_reservation_type`；先写 `.part` 再 `mv`，失败不会留下半截文件冒充成功。
+- 演练断言**关键唯一索引**而不只是表名：防超卖与幂等站内信靠 `uk_reservation_user_slot_active`、`uk_notification_reservation_type` 这类约束。
+- 演练会在同一容器里建 `seatflow_drill` 再删除；若该库已存在则直接拒绝，不覆盖。
+- 实测：备份 6s / 10 表 / 4.2KB gz，恢复 3s，4 条应用查询通过，行数与在线库一致。
+- 定时调度没有擅自配置（属于你机器上的计划任务）；需要时用 Windows 任务计划每天跑 `backup-mysql.sh`。
+
 ## 一键交付验收
 
 ```bash
-bash scripts/verify-release.sh        # 静态检查 → 单测 → 集成+门禁 → 构建 → 部署 → 端口断言 → 容器冒烟
+bash scripts/verify-release.sh        # 静态检查 → 单测 → 集成+门禁 → 构建 → 部署 → 端口断言 → 冒烟 → 备份与恢复演练
 SKIP_TESTS=1 bash scripts/verify-release.sh   # 只跑构建与运行期校验
 bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
 ```
+
+- 冒烟覆盖四条链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
 
 - 冒烟用纯 ASCII 载荷（Git Bash 的 `curl -d` 会把中文转成 GBK，服务端解码失败会伪装成 `10001 参数校验失败`），链路为验证码登录 → 建房 → 生成 6 个时段 → 学生注册登录 → 预约（校验 Redis `5→4` 与 DB 落库）→ 取消（校验回到 5）→ 断言网关安全响应头。
 - 结束自动清理本次产生的自习室、时段、预约、站内信、签到、违约、候补与测试账号；`KEEP_DATA=1` 可保留现场。
 - 任一步失败即停止并打印已完成步骤的 PASS/FAIL 与耗时；退出码非 0。
 - 步骤里包含“只有 `seatflow-admin` 发布宿主端口”的运行期断言，专门拦 dev 覆盖文件被误用到生产启动这种回退。
 
-本机实测：`RELEASE VERIFY: PASS（total 250s）`，7 个阶段分别 6s / 45s / 145s / 22s / 7s / 1s / 21s，明细见上面的验收记录。
+本机实测：`RELEASE VERIFY: PASS（total 307s）`，8 个阶段分别 6s / 39s / 132s / 7s / 7s / 1s / 69s / 45s；冒烟连跑两次均 PASS。明细见验收记录。
 
 ## 快速开始
 
@@ -489,7 +506,9 @@ SeatFlow/
 │   ├── test-integration.sh       # 隔离 MySQL/Redis + Failsafe 集成测试
 │   ├── check-secrets.sh          # 密钥/端口回退门禁
 │   ├── smoke-container.sh        # 运行期最小链路冒烟（自动清理验收数据）
-│   ├── verify-release.sh         # 一键交付验收（静态→测试→构建→部署→冒烟）
+│   ├── verify-release.sh         # 一键交付验收（静态→测试→构建→部署→冒烟→备份演练）
+│   ├── backup-mysql.sh           # mysqldump 到 D:/_backups/seatflow，带完整性自证
+│   ├── verify-backup.sh          # 恢复演练：一次性库 + 表/索引/查询断言
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets
