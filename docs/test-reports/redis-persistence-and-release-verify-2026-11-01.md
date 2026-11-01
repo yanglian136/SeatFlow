@@ -231,9 +231,55 @@ ARCHIVE OK
 
 两条都是"新代码没被自己的门禁放过"，属于预期收益，不是意外。
 
-## 7. 结论与遗留
+## 7. 追加：演示数据、重复执行与限流互相干扰（V2.2）
 
-本轮实测合计：**AOF 重启存活、恢复演练 PASS、日志保留 62→59、冒烟六条链路可连跑、夜间档真实等到超时取消（110s）并复原规则、fast 整跑 285s / full 390s 均 PASS**；四个脚本级缺陷（子 shell 数组、`docker exec -i` 吞 stdin、`set -u` 未绑定变量、`grep -A1` 方向写反）全部被自己的门禁抓出来并修掉。
+### `scripts/seed-demo.sh`
+
+走 HTTP API 造数据（不直写 SQL），因此 Redis 余量键、每日/待签到计数器与真实用户操作一致。命名空间与冒烟严格分开：seed 用 `Demo*` / `demo*`，冒烟只清 `Smoke%` / `SMOKE%`。
+
+实测：
+
+```console
+$ bash scripts/seed-demo.sh
+[seed] created room 91 (DemoStudyRoom, Chinese location stored as UTF-8)
+[seed] slots for 2026-11-01: created=6 skipped=0
+[seed] demo0001..3 registered
+[seed] rooms=1 slots=12 reservations=6 pending=6 users=6
+SEED OK
+
+$ # 看板与列表接口（页面渲染的就是这两个响应）
+GET /api/admin/stats -> reservationCount=3, pendingCount=3, capacity=120
+GET /api/admin/reservations -> {"studentNo":"demo0003","nickname":"演示用户 3","roomName":"DemoStudyRoom",...}
+```
+
+两个必须说清的坑：
+
+1. **中文只能走文件**。`curl -d '{"location":"图书馆…"}'` 在这台机器上会被转成 GBK，服务端解码失败回通用 `10001`。改成 UTF-8 临时文件 + `--data-binary` 后，`HEX(location)` 校验为 `E59BBE E4B9A6 E9A686 20 33 20 E6A5BC E6BC94 E7A4BA E58CBA`（`图书馆 3 楼 演示区`）。
+2. **看板按 `slot_date` 过滤**。第一版把预约造到了明天，接口 `reservationCount=0`——不是 bug，是 seed 选错了时段。改成优先订"今天且未开始"的时段，并按日期判断幂等，重跑后当天看板就有数字。幂等判定也修正过一次：学生已有同日预约时返回的是业务码 `30005 重复预约`，那是正确行为，不该记成 seed 失败。
+
+### 集成阶段不再重复跑单测
+
+`mvn -Pintegration verify` 原本连 surefire 一起跑，和验收第一步的 `mvn test` 重复。日志确认现在输出 `Tests are skipped.`，只剩 failsafe 的 23 个 IT。
+
+**收益如实说**：脚本墙钟从 143s 到 137s，只有约 6 秒，不是我先前估的 40 秒——那 40 秒主要是 Maven/JVM 启动，不是重复执行本身。分组方案（P0 / P1-P2 两组 IT）在测量后被否决：5 个类合计约 10 秒，且无论哪一组先跑都要付同一次 Spring 上下文启动，收益不抵复杂度。
+
+### 两个脚本会互相挤掉限流额度
+
+seed 之后立刻跑冒烟，冒烟直接 `student tokens unavailable`：登录限流是 **5 次/分钟/IP**，seed 的 4 次登录 + 冒烟的 3 次共用同一 IP 预算。手动复现确认（下一分钟同一请求就 `code=0`）。修法是两边登录都加 `10005` 退避重试（最多 4 次、每次等 20 秒）：
+
+```console
+[smoke] login rate-limited for SMOKEUSERA, waiting 20s (attempt 1)
+[smoke] login rate-limited for SMOKEUSERA, waiting 20s (attempt 2)
+SMOKE PASS (tls gateway; mode=fast; ...)
+```
+
+### README 首屏
+
+`bash scripts/verify-release.sh --fast` 与 `seed-demo.sh` 提到第一屏，作为提交前默认动作；完整档留给发布前。理由很直白：一条要跑 5 分钟的检查如果藏在文档中段，实际结果就是没人跑。
+## 8. 结论与遗留（截至 V2.2）
+
+
+本轮实测合计：**AOF 重启存活、恢复演练 PASS、日志保留 62→59、冒烟六条链路可连跑、夜间档真实等到超时取消（110s）并复原规则、fast 整跑 285s / full 390s 均 PASS、演示数据 seed 幂等且看板有数**；五个脚本级缺陷（子 shell 数组、`docker exec -i` 吞 stdin、`set -u` 未绑定变量、`grep -A1` 方向写反、跨脚本登录限流互相挤掉）全部由门禁自己抓出并修掉。
 
 遗留：
 

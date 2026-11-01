@@ -150,8 +150,27 @@ first_slot_id() {
 }
 
 login_with() {
-    printf '%s' "$($CURL -X POST "$API/auth/login" -H 'Content-Type: application/json' \
-        -d "{\"studentNo\":\"$1\",\"password\":\"$USER_PW\"}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    # Retries on 10005: login is limited per IP per minute, and a seed-demo run or a previous
+    # verification minutes earlier can consume that budget. Without the retry the whole gate
+    # fails for a reason unrelated to the code under test.
+    local no="$1" attempt resp tok
+    for attempt in 1 2 3 4; do
+        resp="$($CURL -X POST "$API/auth/login" -H 'Content-Type: application/json' \
+            -d "{\"studentNo\":\"$no\",\"password\":\"$USER_PW\"}")"
+        tok="$(printf '%s' "$resp" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+        if [ ${#tok} -ge 40 ]; then
+            printf '%s' "$tok"
+            return 0
+        fi
+        if printf '%s' "$resp" | grep -q '"code":10005'; then
+            [ $attempt -lt 4 ] && { echo "[smoke] login rate-limited for $no, waiting 20s (attempt $attempt)" >&2; sleep 20; }
+        else
+            printf ''
+            return 1
+        fi
+    done
+    printf ''
+    return 1
 }
 
 register_and_login() {

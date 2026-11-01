@@ -4,9 +4,13 @@
 
 基于 **Spring Boot 3.2.5 + MyBatis-Plus 3.5.5 + MySQL 8.0 + Redis 7 + JWT** 的预约、签到、超时释放与违约管理闭环，重点展示 Redis 原子扣减、数据库条件更新兜底、延迟队列与并发一致性处理；配套 **Vue 3 + Vite + Element Plus** 管理端。
 
+> **提交前默认动作**：`bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 六链路冒烟，退出码非 0 就别 push）。
+> 发布前再跑一次完整档 `bash scripts/verify-release.sh`（多一步备份与恢复演练）。
+> 演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
+
 ## 当前进度
 
-- 需求分析：V1.8 完成
+- 需求分析：V2.2 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
@@ -221,6 +225,18 @@
 - **Redis 仍是缓存 + 延迟队列，MySQL 是唯一事实源**。AOF 消除的是重启后余量键全空导致的回源抖动和延迟队列丢失，不承担正确性：余量键缺失会 `SET NX` 懒重建，`CacheReconciliationService` 每 5 分钟以 DB 为准修正已有键，`ReservationExpireService` 每 60 秒做一次 DB 过期扫描兜底超时取消。
 - 整库丢弃（`docker volume rm seatflow-redis-data`）的恢复代价 = 按需回源 + 最长 5 分钟对账窗口，期间不会超卖（扣减由 DB 条件更新把关）。
 
+## 演示数据
+
+```bash
+bash scripts/seed-demo.sh            # 造 1 间 DemoStudyRoom + 今天/明天各 6 个时段 + demo0001..3 各 1 条预约
+PURGE=1 bash scripts/seed-demo.sh    # 清掉演示数据（只按 Demo%/demo% 前缀删）
+```
+
+- 走 HTTP API 而不是直接写库：这样 Redis 余量键、计数器和校验路径与真实用户操作一致，不会出现"库里有余量、缓存没扣"的假数据。
+- **命名空间与冒烟严格分开**：seed 用 `Demo*` 房名和 `demo*` 学号，冒烟只清理 `Smoke%` / `SMOKE%`，两者互不波及（已实测：seed 之后连跑冒烟，演示数据 3 条预约原样保留）。
+- 幂等：房在就复用、账号在就登录、学生已有待签到预约就跳过（否则会拿到业务码 `30005 重复预约`，那是正确行为不是失败）。注册限流 3 次/小时/IP、登录 5 次/分钟/IP，两个脚本都带等待重试，避免互相挤掉。
+- 中文文案通过 UTF-8 文件 + `--data-binary` 发送（Git Bash 内联 `-d` 中文会被转成 GBK，服务端会当成解码失败）。
+
 ## 备份与恢复演练
 
 AOF 只保活节点重启，**不等于备份**。卷被误删或损坏时只剩 MySQL，所以备份必须独立存在并且被演练过。
@@ -274,7 +290,7 @@ bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
 - **`SMOKEUSERA` / `SMOKEUSERB` 是冒烟脚本自管的固定账号，不是脏数据，别手删**：注册限流是 3 次/小时/IP，删号后下一次门禁要么等窗口、要么直接红。脚本本身有自愈——先登录、失败才注册，所以账号在时不消耗注册额度；清理时会复位它们的 `violation_count/ban_until` 与每日/待签到计数键，并断言残留为 0。
 - 分档：`SMOKE_FAST=1` 跳过"等调度器触发"这类时间断言（状态断言全留，约 83 秒）；`SMOKE_WAIT_EXPIRE=1` 额外验证真实超时取消（通过管理端动态规则把签到延后分钟数临时调到 1 分钟，跑完自动复原，约数分钟）；`bash scripts/verify-release.sh --fast` 走前者并跳过备份演练，适合 push 前自检。
 
-本机实测：full 档 `RELEASE VERIFY: PASS（390s）`（5/45/138/9/7/1/139/45）；`--fast` 档 `PASS（285s）`（6/41/143/7/6/1/80，跳过备份演练）。冒烟连跑均 PASS；`SMOKE_WAIT_EXPIRE=1` 夜间档另需约 4.5 分钟等真实超时取消。明细见验收记录。
+本机实测：full 档 `RELEASE VERIFY: PASS（390s）`；`--fast` 档两次分别 **285s / 319s**（构建与部署两步受 Docker 当时负载影响有 ±35s 抖动，集成阶段固定为 ~122-143s）。也就是说 fast 档实际约 **5 分钟**，不是我先前估的 3~4 分钟。冒烟 fast 子档 82s、full 139s；`SMOKE_WAIT_EXPIRE=1` 夜间档另需 ~278s。明细见验收记录。
 
 ## 快速开始
 
@@ -534,6 +550,7 @@ SeatFlow/
 │   ├── verify-backup.sh          # 恢复演练：一次性库 + 表/索引/查询断言
 │   ├── archive-logs.sh           # operation_log 180 天保留：先导出核对，再删除
 │   ├── install-backup-task.ps1   # 每日备份计划任务安装器（需你确认后自行运行）
+│   ├── seed-demo.sh              # 演示数据（Demo 房 / demo 账号），PURGE=1 清除
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets
