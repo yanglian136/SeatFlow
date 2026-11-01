@@ -96,6 +96,36 @@ else
     pass "no secret files staged"
 fi
 
+# 6. Image builds must never be able to see secret material, even if someone later adds a
+#    whole-context COPY into the backend Dockerfile.
+if [ -f .dockerignore ]; then
+    if grep -qE '^secrets/?$' .dockerignore; then
+        pass ".dockerignore excludes secrets/ from the build context"
+    else
+        fail ".dockerignore does not exclude secrets/ - a future 'COPY . .' would bake the"
+        echo "       local passwords into the image. Add a 'secrets/' line to .dockerignore."
+    fi
+else
+    fail ".dockerignore is missing; the whole repository becomes the image build context"
+fi
+
+# 7. Report any whole-context copy in the root build so the reviewer knows what to look at.
+if [ -f docker/Dockerfile ]; then
+    WHOLE="$(grep -nE '^[[:space:]]*COPY[[:space:]]+(\[[^]]*\][[:space:]]*)?\.' docker/Dockerfile || true)"
+    if [ -n "$WHOLE" ]; then
+        if grep -qE '^secrets/?$' .dockerignore 2>/dev/null; then
+            echo "note:   docker/Dockerfile copies the build context; secrets stay out only"
+            echo "        because .dockerignore excludes them:"
+            echo "$WHOLE"
+        else
+            fail "docker/Dockerfile copies the whole context without a secrets/ exclusion:"
+            echo "$WHOLE"
+        fi
+    else
+        pass "docker/Dockerfile copies only pom/src/artifacts, not the whole context"
+    fi
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     echo
     echo "Secret gate FAILED."

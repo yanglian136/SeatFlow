@@ -3,5 +3,6 @@ target/
 .idea/
 .vscode/
 docs/
+secrets/
 *.log
 *.hprof

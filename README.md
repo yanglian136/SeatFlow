@@ -265,6 +265,19 @@ powershell -File scripts\install-backup-task.ps1 -Uninstall
 
 - 有 `BACKUP_COPY_TO` 时会把成品拷到目标盘的 `seatflow/` 子目录，**比对 sha256 并在目标处再跑一次 `gunzip -t`** 才算成功；不一致留 `.mismatch` 并退出非 0。没设该变量时明确告警"这不是备份，是快照"，不会假装成功。
 
+## 停止与卸载
+
+```bash
+docker compose stop     # 只停容器：数据与 AOF 全在
+docker compose down     # 删容器和网络：命名卷保留（推荐）
+docker compose down -v  # 连卷删除：MySQL 数据 + Redis AOF 一起没了
+```
+
+- **别顺手 `down -v`**：它会同时删掉 `seatflow_seatflow-mysql-data` 与 `seatflow_seatflow-redis-data`，演示库、候补队列、站内信和审计日志全部消失。之后应用启动会用 `secrets/admin_password.txt` **重新种子一个全新管理员**（所以能登录，但历史数据不会回来）。
+- 反向的坑也要知道：卷保留时轮换 secret **不会**改动已有的管理员密码，那属于业务数据，必须走管理端"重置密码"接口；轮换步骤见 [secrets/README.md](secrets/README.md)。
+- 只有确认要重置环境时才用 `-v`，并且先 `bash scripts/backup-mysql.sh`；恢复路径由 `scripts/verify-backup.sh` 演练过。
+- AOF 只让 Redis 重启后仍有缓存，不承担灾备；卷被删就是整库丢弃场景，恢复口径见需求文档 7.4。
+
 ## 操作日志保留口径
 
 `operation_log` 是这套表里唯一只增不删的表（核销、解封、重置密码、改容量、改规则每次追加一行）。保留策略：在线 180 天，到期先导出再删。
