@@ -235,7 +235,14 @@ bash scripts/verify-backup.sh    # 把最新备份恢复到一次性库，断言
 - 演练会在同一容器里建 `seatflow_drill` 再删除；若该库已存在则直接拒绝，不覆盖。
 - 实测：备份 6s / 10 表 / 4.2KB gz，恢复 3s，4 条应用查询通过，行数与在线库一致。
 - **本备份不算异地备份**：这台机器只有一块物理盘（NVMe 512G，C:/D: 是同盘两个分区），`D:/_backups` 与数据卷同生共死。真正防灾需要把副本挪到另一块介质或另一台主机——在那之前，别把它当成"已经有备份了"。
-- 定时调度没有擅自配置（属于你机器上的计划任务）；需要时用 Windows 任务计划每天跑 `backup-mysql.sh`。
+- 定时调度没有擅自配置（属于你机器上的计划任务）；仓库只提供安装器，运行前请自己确认：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -CopyTo "E:\" -Time "03:30"
+powershell -File scripts\install-backup-task.ps1 -Uninstall
+```
+
+- 有 `BACKUP_COPY_TO` 时会把成品拷到目标盘的 `seatflow/` 子目录，**比对 sha256 并在目标处再跑一次 `gunzip -t`** 才算成功；不一致留 `.mismatch` 并退出非 0。没设该变量时明确告警"这不是备份，是快照"，不会假装成功。
 
 ## 操作日志保留口径
 
@@ -264,8 +271,10 @@ bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
 - 结束自动清理本次产生的自习室、时段、预约、站内信、签到、违约、候补与测试账号；`KEEP_DATA=1` 可保留现场。
 - 任一步失败即停止并打印已完成步骤的 PASS/FAIL 与耗时；退出码非 0。
 - 步骤里包含“只有 `seatflow-admin` 发布宿主端口”的运行期断言，专门拦 dev 覆盖文件被误用到生产启动这种回退。
+- **`SMOKEUSERA` / `SMOKEUSERB` 是冒烟脚本自管的固定账号，不是脏数据，别手删**：注册限流是 3 次/小时/IP，删号后下一次门禁要么等窗口、要么直接红。脚本本身有自愈——先登录、失败才注册，所以账号在时不消耗注册额度；清理时会复位它们的 `violation_count/ban_until` 与每日/待签到计数键，并断言残留为 0。
+- 分档：`SMOKE_FAST=1` 跳过"等调度器触发"这类时间断言（状态断言全留，约 83 秒）；`SMOKE_WAIT_EXPIRE=1` 额外验证真实超时取消（通过管理端动态规则把签到延后分钟数临时调到 1 分钟，跑完自动复原，约数分钟）；`bash scripts/verify-release.sh --fast` 走前者并跳过备份演练，适合 push 前自检。
 
-本机实测：`RELEASE VERIFY: PASS（total 390s）`，8 个阶段分别 5s / 45s / 138s / 9s / 7s / 1s / 139s / 45s；冒烟连跑两次均 PASS。明细见验收记录。
+本机实测：full 档 `RELEASE VERIFY: PASS（390s）`（5/45/138/9/7/1/139/45）；`--fast` 档 `PASS（285s）`（6/41/143/7/6/1/80，跳过备份演练）。冒烟连跑均 PASS；`SMOKE_WAIT_EXPIRE=1` 夜间档另需约 4.5 分钟等真实超时取消。明细见验收记录。
 
 ## 快速开始
 
@@ -524,6 +533,7 @@ SeatFlow/
 │   ├── backup-mysql.sh           # mysqldump 到 D:/_backups/seatflow，带完整性自证
 │   ├── verify-backup.sh          # 恢复演练：一次性库 + 表/索引/查询断言
 │   ├── archive-logs.sh           # operation_log 180 天保留：先导出核对，再删除
+│   ├── install-backup-task.ps1   # 每日备份计划任务安装器（需你确认后自行运行）
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets

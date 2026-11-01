@@ -5,8 +5,8 @@
 # create/cancel, delay-queue wiring, waitlist promotion, reminder scan, check-in (including the
 # duplicate guard), and violation -> admin unban - then removes every row and key it created.
 # The 15-minute auto-cancel is deliberately NOT waited for here; that timing stays covered by
-# the integration suite. See the "明确不覆盖" note in
-# docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md.
+# the integration suite, and on demand via SMOKE_WAIT_EXPIRE=1 below. See the not-covered
+# note in docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md.
 #
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host, and curl would
 # re-encode non-ASCII payload bytes to GBK, which the server reports as a generic 10001.
@@ -18,6 +18,13 @@ cd "$ROOT"
 SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
 KEEP_DATA="${KEEP_DATA:-0}"
+# SMOKE_FAST=1  - skip assertions that only prove a scheduler eventually fires (reminder scan).
+#                 State assertions (booking, counters, waitlist promotion, check-in) all stay.
+# SMOKE_WAIT_EXPIRE=1 - additionally wait for the real 15-minute-style auto-cancel by temporarily
+#                 lowering reservation.checkin-after-minutes through the admin rule API, then
+#                 restoring it. Several minutes long; meant for a nightly run.
+SMOKE_FAST="${SMOKE_FAST:-0}"
+SMOKE_WAIT_EXPIRE="${SMOKE_WAIT_EXPIRE:-0}"
 TAG="$(date +%H%M%S)"
 ROOM_MAIN="SmokeMain$TAG"
 ROOM_WAIT="SmokeWait$TAG"
@@ -265,22 +272,34 @@ flow_reminder() {
         return 1
     fi
     checkin_code="$(printf '%s' "$body" | sed -n 's/.*"checkinCode":"\([^"]*\)".*/\1/p')"
-    step "reminder: A reserved the $start_hhmm slot, waiting for the scan (<=100s)"
-    waited=0
-    while [ $waited -lt 100 ]; do
+    step "reminder: A reserved the $start_hhmm slot$([ "$SMOKE_FAST" = "1" ] && echo ' (fast mode: scan wait skipped)' || echo ', waiting for the scan (<=100s)')"
+    if [ "$SMOKE_FAST" = "1" ]; then
+        # Only the scheduler timing is skipped here. The row may or may not exist yet, and
+        # reporting that as a pass would be a fake green, so it is labelled as not asserted.
         rows="$(mysql_sql "SELECT COUNT(*) FROM notification WHERE reservation_id=$resp")"
-        [ "${rows:-0}" -ge 1 ] && break
-        sleep 5
-        waited=$(( waited + 5 ))
-    done
-    if [ "${rows:-0}" -lt 1 ]; then
-        fail "reminder: no in-site notification row after ${waited}s for reservation $resp"
-        return 1
+        if [ "${rows:-0}" -ge 1 ]; then
+            step "reminder: scan had already dispatched (not asserted in fast mode)"
+        else
+            step "reminder: dispatch not asserted (fast mode)"
+        fi
+    else
+        waited=0
+        while [ $waited -lt 100 ]; do
+            rows="$(mysql_sql "SELECT COUNT(*) FROM notification WHERE reservation_id=$resp")"
+            [ "${rows:-0}" -ge 1 ] && break
+            sleep 5
+            waited=$(( waited + 5 ))
+        done
+        if [ "${rows:-0}" -lt 1 ]; then
+            fail "reminder: no in-site notification row after ${waited}s for reservation $resp"
+            return 1
+        fi
+        step "reminder: dispatched after ${waited}s"
     fi
     local mine
     mine="$($CURL -H "Authorization: Bearer $TOK_A" "$API/notifications/my?unreadOnly=true")"
     printf '%s' "$mine" | grep -q '"code":0' || fail "reminder: /api/notifications/my did not return code=0"
-    step "reminder: dispatched after ${waited}s and the read API answers"
+    step "reminder: the read API answers with the reservation's own token"
 
     # This same reservation is inside the check-in window (start within 15 minutes), so it also
     # exercises check_in, its unique key, and the duplicate guard.
@@ -306,6 +325,75 @@ flow_reminder() {
     # window, so a cancel would record a late-cancel violation and, after three runs, ban the
     # account for 7 days. SQL cleanup removes the row.
     SLOT_IDS+=("$slot")
+}
+
+flow_expire_nightly() {
+    # Real timeout cancellation, not a faked clock: the admin rule API temporarily lowers
+    # reservation.checkin-after-minutes, the scheduler does the rest, and the value is restored.
+    local cfg before rid now30 start30 created slots_json s rid3 status waited vrow remain restored_cfg
+    cfg="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/config")"
+    before="$(printf '%s' "$cfg" | sed -n 's/.*"checkinAfterMinutes":\([0-9]*\).*/\1/p')"
+    [ -z "$before" ] && { fail "expire: could not read the current checkinAfterMinutes"; return 1; }
+    step "expire: current checkinAfterMinutes=$before, temporarily setting it to 1"
+
+    if ! printf '%s' "$($CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d '{"checkinAfterMinutes":1}')" | grep -q '"checkinAfterMinutes":1'; then
+        fail "expire: could not lower checkinAfterMinutes to 1"
+        return 1
+    fi
+
+    rid="$(make_room "SmokeExpire$TAG" "SMOKE-E-$TAG" "00:00" "23:59")" || {
+        $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
+        return 1
+    }
+    now30="$(date +%s)"
+    start30=$(( now30 / 300 * 300 ))
+    created="$(make_slots "$rid" "$TODAY" "$(date -d "@$start30" +%H:%M)" "$(date -d "@$(( start30 + 1800 ))" +%H:%M)" 5 1)"
+    [ "${created:-0}" -ge 6 ] || {
+        fail "expire: expected >=6 five-minute slots, got '${created:-0}'"
+        $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
+        return 1
+    }
+    slots_json="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/slots?roomId=$rid&date=$TODAY")"
+    # Take the grid point at least 5 minutes ahead so the slot has not started yet by the time
+    # the booking request lands. slot_id_at matches on startTime, which is exact.
+    probe_start="$(date -d "@$(( start30 + 300 ))" +%H:%M)"
+    s="$(printf '%s' "$slots_json" | tr ',' '\n' | grep -B1 "\"startTime\":\"$probe_start\"" | grep '"slotId"' | head -1 | sed -n 's/.*"slotId":\([0-9]*\).*/\1/p')"
+    [ -z "$s" ] && {
+        fail "expire: no slot starting at $probe_start (grid head was $(date -d "@$start30" +%H:%M))"
+        $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
+        return 1
+    }
+    SLOT_IDS+=("$s")
+    rid3="$(reserve "$TOK_A" "$s")"
+    if [ -z "$rid3" ]; then
+        fail "expire: could not book the probe slot"
+        $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
+        return 1
+    fi
+    step "expire: reservation $rid3 on slot $s, waiting for the scheduler (<=480s)"
+
+    waited=0
+    status="$(mysql_sql "SELECT status FROM reservation WHERE id=$rid3")"
+    while [ "$status" != "3" ] && [ $waited -lt 480 ]; do
+        sleep 10
+        waited=$(( waited + 10 ))
+        status="$(mysql_sql "SELECT status FROM reservation WHERE id=$rid3")"
+    done
+    # Always put the rule back, whatever the wait produced.
+    restored_cfg="$($CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}")"
+
+    if [ "$status" != "3" ]; then
+        fail "expire: reservation still status='$status' after ${waited}s"
+    else
+        vrow="$(mysql_sql "SELECT COUNT(*) FROM violation WHERE reservation_id=$rid3")"
+        [ "${vrow:-0}" = "1" ] || fail "expire: expected one violation row for $rid3, got '$vrow'"
+        remain="$(redis_cmd "get seatflow:slot:remain:$s")"
+        [ "$remain" = "1" ] || fail "expire: expected Redis remain back to 1, got '$remain'"
+        step "expire: auto-cancelled after ${waited}s, violation recorded, seat released"
+    fi
+    printf '%s' "$restored_cfg" | grep -q "\"checkinAfterMinutes\":$before" \
+        && step "expire: rule restored to $before" \
+        || fail "expire: could not restore checkinAfterMinutes to $before"
 }
 
 flow_violation_unban() {
@@ -369,7 +457,7 @@ flow_violation_unban() {
     uname="$(mysql_sql "SELECT CONCAT('vc=', violation_count, ' ban=', IFNULL(ban_until,'null')) FROM user WHERE id=$USER_B_ID")"
     printf '%s' "$uname" | grep -q 'vc=0 ban=null' || fail "unban: database state wrong: $uname"
     # Unban clears the ban and the counter but must NOT erase audit history: the violation rows
-    # stay, which is the documented "解除限制后历史违约保留" rule.
+# stay, which is the documented "unban keeps violation history" rule.
     vrow="$(mysql_sql "SELECT COUNT(*) FROM violation WHERE user_id=$USER_B_ID")"
     [ "${vrow:-0}" -ge 3 ] || fail "unban: violation history lost ($vrow rows) - unban should not delete them"
     step "unban: response and database reset both; $vrow violation rows retained as history"
@@ -471,6 +559,11 @@ if admin_token; then
         flow_waitlist
         flow_reminder
         flow_violation_unban
+        if [ "$SMOKE_WAIT_EXPIRE" = "1" ]; then
+            flow_expire_nightly
+        else
+            step "expire: real auto-cancel not asserted (run with SMOKE_WAIT_EXPIRE=1)"
+        fi
     fi
     gateway_headers
 fi
@@ -481,4 +574,4 @@ if [ "$FAILURES" -gt 0 ]; then
     echo "SMOKE FAIL ($FAILURES step(s) failed)"
     exit 1
 fi
-echo "SMOKE PASS ($NOTES gateway; booking, waitlist, reminder+check-in, violation+unban, expire queue)"
+echo "SMOKE PASS ($NOTES gateway; mode=$([ "$SMOKE_FAST" = "1" ] && echo fast || echo full)$([ "$SMOKE_WAIT_EXPIRE" = "1" ] && echo ' +expire' || echo ''); booking, waitlist, reminder, check-in, violation+unban, expire queue)"

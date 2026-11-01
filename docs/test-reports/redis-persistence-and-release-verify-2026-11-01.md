@@ -3,7 +3,7 @@
 - 日期：2026-11-01
 - 环境：Windows 11 26300 / Docker Desktop 29.9.2 / 四容器生产 + TLS overlay（自签证书）
 - 触发原因：上一轮遗留的两条建议——Redis 处于「`appendonly no` 但又声称有兜底」的中间态；验收步骤散落在多个脚本与 README，靠人记住顺序。
-- 结论：Redis AOF 决策落地并实测存活；备份与恢复演练、操作日志保留策略补齐；`scripts/verify-release.sh` 一条命令跑完 8 个阶段，**RELEASE VERIFY: PASS（total 390s）**，冒烟覆盖六条真实链路且可连续重复执行。
+- 结论：Redis AOF 决策落地并实测存活；备份与恢复演练、操作日志保留策略补齐；`scripts/verify-release.sh` 一条命令跑完 8 个阶段，full 档 **PASS 390s**、`--fast` 档 **PASS 285s**；冒烟覆盖六条真实链路（另有 `SMOKE_WAIT_EXPIRE=1` 夜间档验证真实超时取消），可连续重复执行。
 
 ## 1. Redis 持久化拍板
 
@@ -197,14 +197,48 @@ ARCHIVE OK
 
 这台机器**只有一块物理盘**（NVMe 512G，C:/D: 是同盘两个分区）。`D:/_backups` 与 MySQL 数据卷在同一块盘上，所以当前备份**不是异地备份**：盘坏了两者一起消失。真要防灾需要把副本挪到别的介质/主机，这不属于我在代码里能替你解决的事，已写进 README 与需求文档附录 C 的第一条。计划任务也未擅自建（属于你机器上的定时变更）。
 
-## 6. 结论与遗留
+## 6. 同轮再补：验收分档与备份离盘复制
 
-本轮实测合计：**AOF 重启存活、恢复演练 PASS、冒烟连跑两次 PASS、四条链路真实覆盖、两个脚本级 bug（子 shell 数组、`docker exec -i` 吞 stdin）被自己的演练抓出来并修掉**。
+### 分档实测
+
+| 档 | 命令 | 内容 | 实测 |
+| --- | --- | --- | --- |
+| fast 冒烟 | `SMOKE_FAST=1 bash scripts/smoke-container.sh` | 去掉"等调度器"的时间断言，状态断言全留 | 82s、83s 连跑两次 PASS |
+| full 冒烟 | `bash scripts/smoke-container.sh` | 含提醒扫描真实等待 | ~139s |
+| 夜间档 | `SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh` | **真实超时取消**：管理端动态规则把 `checkinAfterMinutes` 临时降到 1 分钟，等调度器真的跑，随后复原 | 278s PASS，超时在等待 110s 后发生；违约记账、余量释放、规则复原到 15 |
+| fast 整跑 | `bash scripts/verify-release.sh --fast` | 全部状态断言 + 跳过备份演练 | **PASS 285s**（静态 6 / 单测 41 / 集成+门禁 143 / 构建 7 / 部署 6 / 端口 1 / 冒烟 80 / 备份 SKIP） |
+| full 整跑 | `bash scripts/verify-release.sh` | 上面全部 + 备份演练 | PASS 390s |
+
+说明：原本承诺 fast 档能压到 3~4 分钟，实测 285s（4.8 分钟），多出来的是集成测试本身（143s）。没有靠删断言去凑那个数字；再往下压需要拆分集成用例，属于另一件事。
+
+夜间档的一个关键设计：**规则复原放在失败路径里**。第一次跑就在"选时段"这步失败，日志确认 `checkinAfterMinutes` 已被还原成 15，`GET /api/admin/config` 复核一致——否则会留下一个"签到窗口只有 1 分钟"的演示环境。
+
+### 备份离盘复制
+
+`BACKUP_COPY_TO=<目标>`：拷到 `<目标>/seatflow/<同名>.sql.gz`，比对 sha256，并在**目标处**再跑一次 `gunzip -t`（只比校验和挡不住一个半挂载/时好时坏的共享盘）。实测：
+
+- 未设变量：明确告警 `treat this as a snapshot, not a backup`，退出码仍是 0（本机备份成功，只是没离盘）。
+- 设成可写目录：`off-disk copy: ... (sha256 verified, gzip readable at target)`。
+- 设成不可写目录（`C:/Windows/...`）：`FAIL: cannot write to BACKUP_COPY_TO=...`，**真实退出码 1**。（这里差点自欺：`... | tail -3; echo $?` 读的是 `tail` 的状态，显示 0；改成不带管道重测才看到 1。）
+- 校验和不一致的守卫单独验证过：两个文件哈希不同即判不一致，逻辑与脚本内一致。
+
+计划任务安装器 `scripts/install-backup-task.ps1` 只提供、**未在你的机器上运行**：它改 Task Scheduler，属于系统状态。已做 PowerShell 解析校验（`Parser::ParseFile` 无错误）与 ASCII 检查（含中文的默认路径会导致 PS 5.1 按 GBK 误读，所以仓库路径改为运行时从 `$PSScriptRoot` 推导）。注册动作本身未经执行验证，第一次运行请看着它输出 `registered:`。
+
+### 这一轮又抓到自己的两个错
+
+1. `waited: unbound variable`：加 fast 分支后，公共路径里仍引用只在等待分支赋值的 `waited`，`set -u` 直接炸——fast 档第一次跑就红了。
+2. 夜间档选不到空闲时段：`grep -A1 '"remaining":1'` 方向写反（`slotId` 在 `remaining` 的**前**一行），改成按 `startTime` 精确匹配网格点。
+
+两条都是"新代码没被自己的门禁放过"，属于预期收益，不是意外。
+
+## 7. 结论与遗留
+
+本轮实测合计：**AOF 重启存活、恢复演练 PASS、日志保留 62→59、冒烟六条链路可连跑、夜间档真实等到超时取消（110s）并复原规则、fast 整跑 285s / full 390s 均 PASS**；四个脚本级缺陷（子 shell 数组、`docker exec -i` 吞 stdin、`set -u` 未绑定变量、`grep -A1` 方向写反）全部被自己的门禁抓出来并修掉。
 
 遗留：
 
-1. `verify-release.sh` 尚未接进任何 CI（Gitee Go 的配置格式无法在这台机器上验证，不凭猜提交）。目前它是「一条命令的人工门禁」，且备份/演练已作为最后一步纳入；要全自动需要一个能跑 Docker 的 runner。
-2. 备份目前靠手动或验收流程触发，**没有定时调度**。Windows 侧可用计划任务每日跑 `backup-mysql.sh`，但这属于用户机器上的定时任务改动，未擅自配置；文档给出命令由用户决定。
-3. 超时自动取消的最终状态仍不进冒烟（要等 15 分钟窗口），由集成用例覆盖。
+1. `verify-release.sh` 尚未接进任何 CI（Gitee Go 配置无法在这台机器上验证，不凭猜提交）。
+2. **备份仍未离盘、仍未定时**：机制已就绪（`BACKUP_COPY_TO` + 校验和 + 目标处解压验证，`install-backup-task.ps1` 已过解析校验），但这台机器只有一块物理盘，且计划任务改动需要你自己运行安装器确认。
+3. fast 档实测 285s，比承诺的 3~4 分钟多 45s，来源是集成测试本身（143s）；再压需要拆分集成用例，未做。
 4. Redis ACL 分级用户、依赖与镜像漏洞扫描、管理员首登强制改密、服务端登出黑名单未做。
 5. 300ms P95 与可观测性（Prometheus/集中日志）维持原判断：前者需换拓扑，后者上线前必备。

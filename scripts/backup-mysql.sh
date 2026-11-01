@@ -5,9 +5,12 @@
 # survives a lost volume, and `scripts/verify-backup.sh` is the restore drill proving it.
 #
 # Environment overrides:
-#   BACKUP_DIR  target directory          (default D:/_backups/seatflow)
-#   KEEP        files to retain           (default 14)
-#   MYSQL_CONTAINER / SECRETS_DIR         container name and secrets folder
+#   BACKUP_DIR       target directory          (default D:/_backups/seatflow)
+#   BACKUP_COPY_TO   off-disk destination root; a seatflow/ subdir is created inside it and
+#                    the copy is sha256-compared plus gzip-verified at the target. Unset = no
+#                    second copy, which on a single-disk machine means "snapshot, not backup".
+#   KEEP             files to retain           (default 14)
+#   MYSQL_CONTAINER / SECRETS_DIR             container name and secrets folder
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host.
 set -euo pipefail
 
@@ -66,6 +69,40 @@ done
 TABLES="$(gzip -dc "$OUT" | grep -c '^CREATE TABLE' || true)"
 echo "backup: $OUT"
 echo "size:   $SIZE bytes, tables: $TABLES"
+
+# Off-disk copy. This machine has a single physical disk, so without a target on other media
+# the dump below is not a real backup - it dies with the volume it is meant to recover from.
+COPY_TARGET="${BACKUP_COPY_TO:-}"
+if [ -n "$COPY_TARGET" ]; then
+    DEST_DIR="$COPY_TARGET/seatflow"
+    if ! mkdir -p "$DEST_DIR"; then
+        echo "FAIL: cannot write to BACKUP_COPY_TO=$COPY_TARGET" >&2
+        exit 1
+    fi
+    DEST="$DEST_DIR/$(basename "$OUT")"
+    cp "$OUT" "$DEST.part" && mv "$DEST.part" "$DEST"
+
+    SRC_HASH="$(sha256sum "$OUT" | cut -d' ' -f1)"
+    DST_HASH="$(sha256sum "$DEST" | cut -d' ' -f1)"
+    if [ "$SRC_HASH" != "$DST_HASH" ]; then
+        echo "FAIL: checksum mismatch after copy" >&2
+        echo "  source: $SRC_HASH" >&2
+        echo "  target: $DST_HASH  ($DEST)" >&2
+        mv "$DEST" "$DEST.mismatch" 2>/dev/null || true
+        exit 1
+    fi
+    # Reading it back at the destination is the part that catches a half-mounted or flaky share;
+    # matching checksums alone can still sit on a file the target device cannot serve later.
+    if ! gunzip -t "$DEST"; then
+        echo "FAIL: copy at $DEST does not decompress" >&2
+        exit 1
+    fi
+    echo "off-disk copy: $DEST (sha256 verified, gzip readable at target)"
+else
+    echo "WARNING: BACKUP_COPY_TO is not set, so no second copy was made." >&2
+    echo "         $BACKUP_DIR lives on the same physical disk as the MySQL volume." >&2
+    echo "         Until a target on other media is configured, treat this as a snapshot, not a backup." >&2
+fi
 
 # Retention: keep the newest $KEEP dumps. Only files matching our own prefix are touched.
 COUNT="$(ls -1 "$BACKUP_DIR"/seatflow-*.sql.gz 2>/dev/null | wc -l | tr -d ' ')"

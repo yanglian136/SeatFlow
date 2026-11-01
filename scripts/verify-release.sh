@@ -11,6 +11,17 @@ cd "$ROOT"
 SECRETS="$ROOT/secrets"
 SKIP_TESTS="${SKIP_TESTS:-0}"
 JAVA_HOME="${JAVA_HOME:-}"
+MODE="full"
+case "${1:-}" in
+    --fast)
+        # Pre-push self-check: keeps every state assertion and drops the two waits that only
+        # prove a scheduler eventually fires (reminder scan ~100s, backup drill ~45s).
+        MODE="fast"
+        export SMOKE_FAST=1
+        ;;
+    --full|"") ;;
+    *) echo "usage: bash scripts/verify-release.sh [--fast]" >&2; exit 2 ;;
+esac
 START_MS="$(date +%s)"
 
 RESULTS=""
@@ -139,6 +150,11 @@ run_step "image build" build_images
 run_step "deploy + health" deploy_stack
 run_step "published ports" check_published_ports
 run_step "container smoke" run_smoke
-run_step "backup + restore drill" backup_and_drill
+if [ "$MODE" = "full" ]; then
+    run_step "backup + restore drill" backup_and_drill
+else
+    add_result "backup + restore drill" "SKIP" "-"
+fi
 
+echo "mode: $MODE"
 finish 0
