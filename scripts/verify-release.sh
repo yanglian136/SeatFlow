@@ -19,8 +19,14 @@ case "${1:-}" in
         MODE="fast"
         export SMOKE_FAST=1
         ;;
+    --smoke-only)
+        # For image/gateway/config changes, where the JVM test suites cannot have broken:
+        # static checks + build + deploy + ports + smoke. Skips unit, integration and backup.
+        MODE="smoke-only"
+        export SMOKE_FAST=1
+        ;;
     --full|"") ;;
-    *) echo "usage: bash scripts/verify-release.sh [--fast]" >&2; exit 2 ;;
+    *) echo "usage: bash scripts/verify-release.sh [--fast | --smoke-only]" >&2; exit 2 ;;
 esac
 START_MS="$(date +%s)"
 
@@ -144,8 +150,13 @@ backup_and_drill() {
 }
 
 run_step "static checks (secrets + compose)" static_checks
-run_step "unit tests" unit_tests
-run_step "integration tests + gate" integration_tests
+if [ "$MODE" = "smoke-only" ]; then
+    add_result "unit tests" "SKIP" "-"
+    add_result "integration tests + gate" "SKIP" "-"
+else
+    run_step "unit tests" unit_tests
+    run_step "integration tests + gate" integration_tests
+fi
 run_step "image build" build_images
 run_step "deploy + health" deploy_stack
 run_step "published ports" check_published_ports

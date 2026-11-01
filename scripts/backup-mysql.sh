@@ -104,11 +104,31 @@ else
     echo "         Until a target on other media is configured, treat this as a snapshot, not a backup." >&2
 fi
 
-# Retention: keep the newest $KEEP dumps. Only files matching our own prefix are touched.
-COUNT="$(ls -1 "$BACKUP_DIR"/seatflow-*.sql.gz 2>/dev/null | wc -l | tr -d ' ')"
+# A single, always-current file plus its checksum, so moving a copy off this disk is one
+# drag-and-drop instead of hunting for a timestamped name. It is excluded from pruning below.
+LATEST="$BACKUP_DIR/seatflow-latest.sql.gz"
+SRC_HASH="$(sha256sum "$OUT" | cut -d' ' -f1)"
+cp "$OUT" "$LATEST.part" && mv "$LATEST.part" "$LATEST"
+printf '%s  seatflow-latest.sql.gz\n' "$SRC_HASH" > "$LATEST.sha256"
+if [ "$(sha256sum "$LATEST" | cut -d' ' -f1)" != "$SRC_HASH" ]; then
+    echo "FAIL: latest pointer file does not match the fresh dump" >&2
+    exit 1
+fi
+gunzip -t "$LATEST" || { echo "FAIL: $LATEST does not decompress" >&2; exit 1; }
+echo "handy copy: $LATEST (+ $LATEST.sha256)"
+if [ -n "$COPY_TARGET" ]; then
+    cp "$LATEST" "$DEST_DIR/seatflow-latest.sql.gz.part" \
+        && mv "$DEST_DIR/seatflow-latest.sql.gz.part" "$DEST_DIR/seatflow-latest.sql.gz" \
+        && printf '%s  seatflow-latest.sql.gz\n' "$SRC_HASH" > "$DEST_DIR/seatflow-latest.sql.gz.sha256"
+    echo "            mirrored to $DEST_DIR/seatflow-latest.sql.gz"
+fi
+
+# Retention: keep the newest $KEEP dumps. Only files matching our own timestamped prefix are
+# touched - the stable "latest" name stays out of the count.
+COUNT="$(ls -1 "$BACKUP_DIR"/seatflow-2*.sql.gz 2>/dev/null | wc -l | tr -d ' ')"
 if [ "$COUNT" -gt "$KEEP" ]; then
     echo "pruning: $COUNT files, keeping $KEEP"
-    ls -1t "$BACKUP_DIR"/seatflow-*.sql.gz | tail -n "+$(( KEEP + 1 ))" | while read -r old; do
+    ls -1t "$BACKUP_DIR"/seatflow-2*.sql.gz | tail -n "+$(( KEEP + 1 ))" | while read -r old; do
         rm -f "$old"
         echo "removed: $old"
     done

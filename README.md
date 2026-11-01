@@ -10,7 +10,7 @@
 
 ## 当前进度
 
-- 需求分析：V2.2 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
+- 需求分析：V2.3 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
@@ -228,13 +228,17 @@
 ## 演示数据
 
 ```bash
-bash scripts/seed-demo.sh            # 造 1 间 DemoStudyRoom + 今天/明天各 6 个时段 + demo0001..3 各 1 条预约
-PURGE=1 bash scripts/seed-demo.sh    # 清掉演示数据（只按 Demo%/demo% 前缀删）
+bash scripts/seed-demo.sh                      # 1 间 DemoStudyRoom + 今天/明天各 6 个时段 + demo0001..3 各 1 条预约
+WITH_HISTORY=1 bash scripts/seed-demo.sh       # 追加 1 条已签到 + 1 条临近取消（违约），看板对应卡片不再为 0
+WITH_EXPIRE=1 bash scripts/seed-demo.sh        # 再追加 1 条真实超时取消（临时把签到延后分钟数降到 1，约 4 分钟）
+PURGE=1 bash scripts/seed-demo.sh              # 清掉 Demo% 业务数据（默认保留 demo 账号）
+PURGE=1 PURGE_USERS=1 bash scripts/seed-demo.sh # 连 demo 账号一起清（注册限流 3/小时/IP，慎用）
 ```
 
 - 走 HTTP API 而不是直接写库：这样 Redis 余量键、计数器和校验路径与真实用户操作一致，不会出现"库里有余量、缓存没扣"的假数据。
 - **命名空间与冒烟严格分开**：seed 用 `Demo*` 房名和 `demo*` 学号，冒烟只清理 `Smoke%` / `SMOKE%`，两者互不波及（已实测：seed 之后连跑冒烟，演示数据 3 条预约原样保留）。
-- 幂等：房在就复用、账号在就登录、学生已有待签到预约就跳过（否则会拿到业务码 `30005 重复预约`，那是正确行为不是失败）。注册限流 3 次/小时/IP、登录 5 次/分钟/IP，两个脚本都带等待重试，避免互相挤掉。
+- 幂等口径按**业务真实语义**写：每日限约统计的是当天所有预约（含已取消、已超时，取消不退额度），所以判断"今天是否已有数据"不能只看待签到；被 `30004/30006/30007` 这类规则拦下时按跳过处理，不算 seed 失败。历史行需要一个 2/5 分钟粒度、与既有时段**不重叠**的专用房 `DemoHistoryRoom`，超时那张卡通过管理端动态规则临时把签到延后分钟数降到 1 分钟真实跑出来，`trap` 保证任何退出路径都把规则还原。
+- 实测：`WITH_EXPIRE=1` 全流程 271s，看板变成 `checkedIn=1 cancelled=1 timeout=1 violation=2`，规则复原回 15。
 - 中文文案通过 UTF-8 文件 + `--data-binary` 发送（Git Bash 内联 `-d` 中文会被转成 GBK，服务端会当成解码失败）。
 
 ## 备份与恢复演练
@@ -247,6 +251,7 @@ bash scripts/verify-backup.sh    # 把最新备份恢复到一次性库，断言
 ```
 
 - 备份自证三道：体积、`gunzip -t` 完整性、必须包含 `reservation/time_slot/notification/operation_log` 建表与 `uk_notification_reservation_type`；先写 `.part` 再 `mv`，失败不会留下半截文件冒充成功。
+- 每次备份额外维护一个稳定名文件 `seatflow-latest.sql.gz` 及其 `.sha256`，**人工拷 U 盘/移动盘时只需要拷这一个文件**，拷完在目标处 `sha256sum -c` 即可验证；它不参与保留裁剪，也不会被 `verify-backup.sh` 误当旧备份。
 - 演练断言**关键唯一索引**而不只是表名：防超卖与幂等站内信靠 `uk_reservation_user_slot_active`、`uk_notification_reservation_type` 这类约束。
 - 演练会在同一容器里建 `seatflow_drill` 再删除；若该库已存在则直接拒绝，不覆盖。
 - 实测：备份 6s / 10 表 / 4.2KB gz，恢复 3s，4 条应用查询通过，行数与在线库一致。
@@ -275,10 +280,14 @@ RETENTION_DAYS=90 bash scripts/archive-logs.sh  # 自定义窗口
 - 实测：造 3 条 200/300/400 天前的行 → `total=62 due=3` → 归档 3 行（224B gz，中文完好）→ 删除后 `62 → 59`，`SELECT` 残留为 0；窗口内无到期行时明确报 no-op。
 
 ## 一键交付验收```bash
-bash scripts/verify-release.sh        # 静态检查 → 单测 → 集成+门禁 → 构建 → 部署 → 端口断言 → 冒烟 → 备份与恢复演练
-SKIP_TESTS=1 bash scripts/verify-release.sh   # 只跑构建与运行期校验
-bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
+bash scripts/verify-release.sh              # 完整档：全部 8 步 + 备份与恢复演练，约 6.5 分钟
+bash scripts/verify-release.sh --fast       # 提交前默认：跳过备份演练与等待型断言，约 5 分钟
+bash scripts/verify-release.sh --smoke-only # 只改镜像/网关/配置时：静态+构建+部署+端口+冒烟，约 1.9 分钟
+SMOKE_FAST=1 bash scripts/smoke-container.sh         # 只跑冒烟快档
+SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh  # 夜间档，含真实超时取消
 ```
+
+- 三档的取舍：越短的档跳过的越多，`--smoke-only` 不跑任何 JVM 测试，只适合镜像/网关/配置类改动；改到业务代码请用 `--fast`，发布前跑完整档。
 
 - 冒烟覆盖六条真实链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、签到（有效码通过、错误码与重复签到被拒、`check_in` 恒为一行）、违约与解封（3 次临近取消触发封禁 + 跨日期探针返回 30008 + 管理端解封保留历史违约）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
 - 断言按代码真实语义写：第 3 次违约封禁时 `violation_count` 会归零（计数滚动），解封只清 `ban_until/violation_count`、**保留 `violation` 历史行**。曾按直觉断言"封禁时计数=3"，被自己抓红。

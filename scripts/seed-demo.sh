@@ -23,10 +23,19 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/secrets"
 DEMO_PASSWORD="${DEMO_PASSWORD:-Demo@123456}"
 PURGE="${PURGE:-0}"
+# WITH_HISTORY=1 adds a checked-in row and a late-cancel violation so those dashboard cards are
+# not zero. WITH_EXPIRE=1 additionally waits for a real auto-cancel (lowers
+# reservation.checkin-after-minutes to 1 through the admin rule API, then restores it) - it
+# costs up to five minutes, so it stays opt-in.
+WITH_HISTORY="${WITH_HISTORY:-0}"
+WITH_EXPIRE="${WITH_EXPIRE:-0}"
 ROOM_NAME="DemoStudyRoom"
 FAILURES=0
 ATOK=""
 DEMO_ROOM_ID=""
+HISTORY_ROOM_ID=""
+BOOK_ID=""
+BOOK_CODE=""
 declare -A TOKENS=()
 
 step() { echo "[seed] $1"; }
@@ -96,6 +105,28 @@ post_json() {
     printf '%s' "$body"
 }
 
+put_json() {
+    # /api/admin/config is PUT-only; a POST there returns 405, which is exactly how the
+    # "lower the rule, then restore it" step can silently do nothing.
+    local tmp body
+    tmp="$(mktemp)"
+    printf '%s' "$3" > "$tmp"
+    body="$($CURL -X PUT "$API$2" -H "Authorization: Bearer $1" -H 'Content-Type: application/json; charset=utf-8' --data-binary "@$tmp")"
+    rm -f "$tmp"
+    printf '%s' "$body"
+}
+
+set_checkin_after() {
+    # set_checkin_after <minutes> - fails loudly when the rule did not come back as requested.
+    local body
+    body="$(put_json "$ATOK" /admin/config "{\"checkinAfterMinutes\":$1}")"
+    if ! printf '%s' "$body" | grep -q "\"checkinAfterMinutes\":$1"; then
+        fail "rule change to checkinAfterMinutes=$1 did not apply: $(printf '%s' "$body" | head -c 140)"
+        return 1
+    fi
+    return 0
+}
+
 seed_room() {
     local resp existing
     existing="$(mysql_sql "SELECT id FROM room WHERE name='$ROOM_NAME' LIMIT 1")"
@@ -158,9 +189,12 @@ seed_reservations() {
         # Per-date check: the dashboard filters on slot_date = today, so a student holding only
         # a tomorrow booking must still get a today booking. Pending limit is 2 per user, so
         # today + tomorrow stays inside the rule.
-        kept="$(mysql_sql "SELECT COUNT(*) FROM reservation r JOIN time_slot s ON s.id=r.slot_id WHERE r.user_id=(SELECT id FROM user WHERE student_no='$no') AND r.status=0 AND s.slot_date=CURDATE()")"
+        # The daily counter counts every reservation for that date regardless of status
+        # (cancelling or timing out does not refund the quota), so "already holds a pending one"
+        # was the wrong test - it let a second attempt through and hit 30006.
+        kept="$(mysql_sql "SELECT COUNT(*) FROM reservation r JOIN time_slot s ON s.id=r.slot_id WHERE r.user_id=(SELECT id FROM user WHERE student_no='$no') AND s.slot_date=CURDATE()")"
         if [ "${kept:-0}" -ge 1 ]; then
-            step "$no already holds a pending reservation for today, skipping"
+            step "$no already has $kept reservation(s) for today (daily quota counts all statuses), skipping"
             continue
         fi
         # Prefer today's remaining slots: /api/admin/stats filters on slot_date = today, so
@@ -171,14 +205,149 @@ seed_reservations() {
             step "no unbooked future slot available for $no"
             continue
         fi
-        rid="$(post_json "${TOKENS[$i]}" /reservations "{\"slotId\":$s}" | sed -n 's/.*"reservationId":\([0-9]*\).*/\1/p')"
-        if [ -z "$rid" ]; then
-            fail "$no could not book slot $s"
-        else
-            made=$(( made + 1 ))
-        fi
+        book_slot "$i" "$s" && [ -n "$BOOK_ID" ] && made=$(( made + 1 ))
     done
     step "new demo reservations: $made"
+}
+
+history_room() {
+    local resp rid now_g end_g out
+    rid="$(mysql_sql "SELECT id FROM room WHERE name='DemoHistoryRoom' LIMIT 1")"
+    if [ -z "$rid" ]; then
+        resp="$(post_json "$ATOK" /admin/rooms '{"name":"DemoHistoryRoom","location":"图书馆 3 楼 演示区","openTime":"00:00","closeTime":"23:59"}')"
+        rid="$(json_field id "$resp")"
+        [ -z "$rid" ] && { fail "history room could not be created"; return 1; }
+    fi
+    HISTORY_ROOM_ID="$rid"
+    now_g="$(date +%s)"
+    now_g=$(( now_g / 300 * 300 ))
+    end_g=$(( now_g + 3600 ))
+    # A 5-minute grid matches the slots this room already has; a finer grid would be rejected as
+    # an overlap (30014) and leave the room unchanged.
+    out="$(post_json "$ATOK" /admin/slots/batch "{\"roomId\":$rid,\"startDate\":\"$(date +%F)\",\"endDate\":\"$(date +%F)\",\"weekdays\":[1,2,3,4,5,6,7],\"startTime\":\"$(date -d "@$now_g" +%H:%M)\",\"endTime\":\"$(date -d "@$end_g" +%H:%M)\",\"durationMinutes\":5,\"capacity\":5}")"
+    if ! printf '%s' "$out" | grep -q '"created"'; then
+        fail "history slots rejected: $(printf '%s' "$out" | head -c 160)"
+        return 1
+    fi
+    step "history room $rid (5-minute grid from $(date -d "@$now_g" +%H:%M)): created=$(json_field created "$out") skipped=$(json_field skipped "$out")"
+}
+
+pick_history_slot() {
+    # pick_history_slot <minAheadSeconds> <maxAheadSeconds> <studentNo>
+    mysql_sql "SELECT s.id FROM time_slot s WHERE s.room_id=$HISTORY_ROOM_ID AND s.remaining>0
+        AND TIMESTAMP(s.slot_date, s.start_time) BETWEEN DATE_ADD(NOW(), INTERVAL $1 SECOND) AND DATE_ADD(NOW(), INTERVAL $2 SECOND)
+        AND s.id NOT IN (SELECT r.slot_id FROM reservation r WHERE r.user_id=(SELECT id FROM user WHERE student_no='$3'))
+        ORDER BY s.start_time LIMIT 1"
+}
+
+book_slot() {
+    # book_slot <index> <slotId> -> sets BOOK_ID/BOOK_CODE, or BOOK_SKIP with the reason.
+    local body code
+    BOOK_ID=""; BOOK_CODE=""; BOOK_SKIP=""
+    body="$(post_json "${TOKENS[$1]}" /reservations "{\"slotId\":$2}")"
+    BOOK_ID="$(printf '%s' "$body" | sed -n 's/.*"reservationId":\([0-9]*\).*/\1/p')"
+    BOOK_CODE="$(printf '%s' "$body" | sed -n 's/.*"checkinCode":"\([^"]*\)".*/\1/p')"
+    if [ -n "$BOOK_ID" ]; then
+        return 0
+    fi
+    # Business rules are not seed failures: daily quota (30006), pending cap (30007) and sold
+    # out (30004) mean the demo data is already rich enough for that card.
+    code="$(printf '%s' "$body" | sed -n 's/.*"code":\([0-9]*\).*/\1/p')"
+    case "$code" in
+        30004|30006|30007) BOOK_SKIP="code=$code $(printf '%s' "$body" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')"
+            step "student $1 skipped by business rule: $BOOK_SKIP"
+            return 0 ;;
+    esac
+    fail "student $1 could not book slot $2: $(printf '%s' "$body" | head -c 140)"
+    return 1
+}
+
+headroom() {
+    # Each student may hold at most 2 pending reservations, and the plain demo seeding already
+    # gives them one for today and one for tomorrow. Free the non-today one before adding history.
+    local no="$1" tok="$2" rid cnt
+    cnt="$(mysql_sql "SELECT COUNT(*) FROM reservation WHERE user_id=(SELECT id FROM user WHERE student_no='$no') AND status=0")"
+    [ "${cnt:-0}" -lt 2 ] && return 0
+    rid="$(mysql_sql "SELECT r.id FROM reservation r JOIN time_slot s ON s.id=r.slot_id WHERE r.user_id=(SELECT id FROM user WHERE student_no='$no') AND r.status=0 AND s.slot_date<>CURDATE() LIMIT 1")"
+    if [ -n "$rid" ]; then
+        post_json "$tok" "/reservations/$rid/cancel" '{}' >/dev/null
+        step "$no: freed a non-today pending reservation to stay inside the pending limit"
+    fi
+}
+
+seed_history() {
+    local s
+    history_room || return 1
+    # checked-in row: the slot has to start within the check-in window (start - 15 minutes).
+    s="$(pick_history_slot 60 780 demo0001)"
+    if [ -z "$s" ]; then
+        step "no slot opening the check-in window right now; skipping the checked-in row"
+    else
+        headroom demo0001 "${TOKENS[1]:-}"
+        book_slot 1 "$s"
+        if [ -n "$BOOK_ID" ] && [ -n "$BOOK_CODE" ]; then
+            post_json "${TOKENS[1]}" "/reservations/$BOOK_ID/checkin" "{\"checkinCode\":\"$BOOK_CODE\"}" >/dev/null
+            if [ "$(mysql_sql "SELECT status FROM reservation WHERE id=$BOOK_ID")" = "1" ]; then
+                step "history: reservation $BOOK_ID checked in"
+            else
+                fail "history: reservation $BOOK_ID was not marked as checked in"
+            fi
+        fi
+    fi
+    # late-cancel row: cancelling inside the free-cancel window records a violation.
+    s="$(pick_history_slot 900 1500 demo0002)"
+    if [ -z "$s" ]; then
+        step "no slot inside the late-cancel window; skipping the violation row"
+    else
+        headroom demo0002 "${TOKENS[2]:-}"
+        book_slot 2 "$s"
+        if [ -n "$BOOK_ID" ]; then
+            post_json "${TOKENS[2]}" "/reservations/$BOOK_ID/cancel" '{}' >/dev/null
+            if [ "$(mysql_sql "SELECT COUNT(*) FROM violation WHERE reservation_id=$BOOK_ID")" = "1" ]; then
+                step "history: reservation $BOOK_ID late-cancelled and recorded a violation"
+            else
+                fail "history: late cancel of $BOOK_ID produced no violation row"
+            fi
+        fi
+    fi
+}
+
+seed_expired_row() {
+    # The timeout card needs expire_at to pass, which is 15 minutes out by default. Lower the
+    # rule temporarily through the admin API (PUT), then restore it from a trap so no exit path
+    # can leave the demo environment with a 1-minute check-in window.
+    local before cfg s rid waited status
+    cfg="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/config")"
+    before="$(json_field checkinAfterMinutes "$cfg")"
+    [ -z "$before" ] && { fail "expired: could not read checkinAfterMinutes"; return 1; }
+    trap "set_checkin_after $before >/dev/null 2>&1 || true" RETURN
+    history_room || return 1
+    set_checkin_after 1 || return 1
+    # expire_at = slot start + 1 minute; the ZSet poller runs every 30s and the DB scan every
+    # 60s. A 5-minute grid means the next start can be ~300s away, so allow 540s of waiting.
+    s="$(pick_history_slot 60 360 demo0003)"
+    if [ -z "$s" ]; then
+        step "expired: no slot starting in the next 6 minutes; skipping the timeout row"
+        return 0
+    fi
+    headroom demo0003 "${TOKENS[3]:-}"
+    book_slot 3 "$s"
+    rid="$BOOK_ID"
+    [ -z "$rid" ] && return 0
+    step "expired: reservation $rid expires 1 minute after its slot starts (waiting <=540s)"
+    waited=0
+    status="$(mysql_sql "SELECT status FROM reservation WHERE id=$rid")"
+    while [ "$status" != "3" ] && [ $waited -lt 540 ]; do
+        sleep 10
+        waited=$(( waited + 10 ))
+        status="$(mysql_sql "SELECT status FROM reservation WHERE id=$rid")"
+    done
+    if [ "$status" = "3" ]; then
+        step "expired: reservation $rid auto-cancelled after ${waited}s"
+    else
+        fail "expired: reservation $rid is still status '$status' after ${waited}s"
+        return 1
+    fi
 }
 
 purge_demo() {
@@ -197,8 +366,15 @@ DELETE FROM room WHERE id IN ($ids);" >/dev/null
     else
         step "no Demo rooms to purge"
     fi
-    mysql_sql "DELETE FROM user WHERE student_no LIKE 'demo%';" >/dev/null
-    step "purged demo* accounts"
+    # Keep the demo accounts by default: registration is limited to 3 per hour per IP, so a
+    # purge that deletes them makes the next seed unusable for up to an hour. Use
+    # PURGE_USERS=1 only when you really want to reset identities.
+    if [ "${PURGE_USERS:-0}" = "1" ]; then
+        mysql_sql "DELETE FROM user WHERE student_no LIKE 'demo%';" >/dev/null
+        step "purged demo* accounts (PURGE_USERS=1; the next seed must re-register, limited to 3/hour/IP)"
+    else
+        step "demo* accounts kept; only Demo% business data was removed"
+    fi
 }
 
 report() {
@@ -223,6 +399,10 @@ seed_room
 seed_slots
 seed_students
 seed_reservations
+if [ "$WITH_HISTORY" = "1" ] || [ "$WITH_EXPIRE" = "1" ]; then
+    seed_history
+    [ "$WITH_EXPIRE" = "1" ] && seed_expired_row
+fi
 report
 
 if [ "$FAILURES" -gt 0 ]; then
