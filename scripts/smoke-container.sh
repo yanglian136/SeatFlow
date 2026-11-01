@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Minimal end-to-end smoke test against a RUNNING SeatFlow Compose stack.
 #
-# Scope: proves the runtime image (jlink module set), the gateway proxy and the four
-# reservation paths (create/cancel, waitlist, reminder, delay-queue wiring), then removes
-# every row and key it created. Timeouts that would need real clock time (the 15-minute
-# auto-cancel) are deliberately NOT asserted here - see "not covered" in the header of
+# Scope: proves the runtime image (jlink module set), the gateway proxy and six real paths -
+# create/cancel, delay-queue wiring, waitlist promotion, reminder scan, check-in (including the
+# duplicate guard), and violation -> admin unban - then removes every row and key it created.
+# The 15-minute auto-cancel is deliberately NOT waited for here; that timing stays covered by
+# the integration suite. See the "明确不覆盖" note in
 # docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md.
 #
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host, and curl would
@@ -32,6 +33,8 @@ TODAY="$(date +%F)"
 FAILURES=0
 NOTES=""
 SLOT_IDS=()
+ROOM_WAIT_ID=""
+USER_B_ID=""
 BASE=""
 CURL=""
 API=""
@@ -166,9 +169,17 @@ register_and_login() {
 
 reserve() {
     # reserve <token> <slotId> -> prints reservation id
-    local resp
-    resp="$($CURL -X POST "$API/reservations" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d "{\"slotId\":$2}")"
-    printf '%s' "$resp" | sed -n 's/.*"reservationId":\([0-9]*\).*/\1/p'
+    printf '%s' "$(reserve_json "$1" "$2" | sed -n 's/.*"reservationId":\([0-9]*\).*/\1/p')"
+}
+
+reserve_json() {
+    # reserve_json <token> <slotId> -> prints the raw response body
+    $CURL -X POST "$API/reservations" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d "{\"slotId\":$2}"
+}
+
+checkin() {
+    # checkin <token> <reservationId> <code> -> prints raw response body
+    $CURL -X POST "$API/reservations/$2/checkin" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d "{\"checkinCode\":\"$3\"}"
 }
 
 cancel_reservation() {
@@ -204,6 +215,7 @@ flow_basic() {
 flow_waitlist() {
     local rid slot w res_b wid
     rid="$(make_room "$ROOM_WAIT" "SMOKE-W-$TAG" "08:00" "22:00")" || return 1
+    ROOM_WAIT_ID="$rid"
     [ "$(make_slots "$rid" "$TOMORROW" "09:00" "21:00" 120 1)" = "6" ] || { fail "waitlist room: expected 6 slots"; return 1; }
     slot="$(first_slot_id "$rid" "$TOMORROW")"
     SLOT_IDS+=("$slot")
@@ -234,7 +246,7 @@ flow_waitlist() {
 }
 
 flow_reminder() {
-    local now_epoch base_epoch i start_hhmm rid slot resp rows waited created_slots
+    local now_epoch base_epoch i start_hhmm rid slot resp rows waited created_slots body checkin_code
     now_epoch="$(date +%s)"
     base_epoch=$(( (now_epoch / 600) * 600 - 600 ))
     i=1
@@ -246,11 +258,13 @@ flow_reminder() {
     [ "${created_slots:-0}" -ge 4 ] || { fail "reminder room: fewer than 4 slots (got $created_slots)"; return 1; }
     slot="$(slot_id_at "$rid" "$TODAY" "$start_hhmm")"
     [ -z "$slot" ] && { fail "reminder: no slot starting at $start_hhmm"; return 1; }
-    resp="$(reserve "$TOK_A" "$slot")"
+    body="$(reserve_json "$TOK_A" "$slot")"
+    resp="$(printf '%s' "$body" | sed -n 's/.*"reservationId":\([0-9]*\).*/\1/p')"
     if [ -z "$resp" ]; then
-        fail "reminder: reservation for the $start_hhmm slot not created"
+        fail "reminder: reservation for the $start_hhmm slot not created: $(printf '%s' "$body" | head -c 140)"
         return 1
     fi
+    checkin_code="$(printf '%s' "$body" | sed -n 's/.*"checkinCode":"\([^"]*\)".*/\1/p')"
     step "reminder: A reserved the $start_hhmm slot, waiting for the scan (<=100s)"
     waited=0
     while [ $waited -lt 100 ]; do
@@ -267,10 +281,103 @@ flow_reminder() {
     mine="$($CURL -H "Authorization: Bearer $TOK_A" "$API/notifications/my?unreadOnly=true")"
     printf '%s' "$mine" | grep -q '"code":0' || fail "reminder: /api/notifications/my did not return code=0"
     step "reminder: dispatched after ${waited}s and the read API answers"
+
+    # This same reservation is inside the check-in window (start within 15 minutes), so it also
+    # exercises check_in, its unique key, and the duplicate guard.
+    if [ -z "$checkin_code" ]; then
+        fail "checkin: the reservation response carried no checkinCode"
+        return 1
+    fi
+    local ci ci_rows
+    ci="$(checkin "$TOK_A" "$resp" "$checkin_code")"
+    printf '%s' "$ci" | grep -q '"code":0' || { fail "checkin: valid code refused: $(printf '%s' "$ci" | head -c 140)"; return 1; }
+    ci_rows="$(mysql_sql "SELECT COUNT(*) FROM check_in WHERE reservation_id=$resp")"
+    [ "${ci_rows:-0}" = "1" ] || fail "checkin: expected 1 check_in row, got '$ci_rows'"
+    if printf '%s' "$(checkin "$TOK_A" "$resp" "WRONGCODE1234")" | grep -q '"code":0'; then
+        fail "checkin: a wrong code was accepted"
+    fi
+    if printf '%s' "$(checkin "$TOK_A" "$resp" "$checkin_code")" | grep -q '"code":0'; then
+        fail "checkin: duplicate check-in succeeded, uk_check_in_reservation not enforced"
+    fi
+    ci_rows="$(mysql_sql "SELECT COUNT(*) FROM check_in WHERE reservation_id=$resp")"
+    [ "${ci_rows:-0}" = "1" ] || fail "checkin: the two refused attempts produced $ci_rows rows"
+    step "checkin: valid code accepted, wrong code and duplicate refused, still one check_in row"
     # Deliberately NOT cancelled through the API: this slot starts within the free-cancel
-    # window, so cancelling would record a late-cancel violation and, after three runs, ban
-    # the smoke account for 7 days. SQL cleanup removes the row without touching violations.
+    # window, so a cancel would record a late-cancel violation and, after three runs, ban the
+    # account for 7 days. SQL cleanup removes the row.
     SLOT_IDS+=("$slot")
+}
+
+flow_violation_unban() {
+    local rid created now5 start5 end5 slots_json s want_start res_i vrow n banned refused probe after unban uname
+    [ -n "$ROOM_WAIT_ID" ] || { fail "violation: waitlist room id unavailable for the post-unban probe"; return 1; }
+    [ -n "$USER_B_ID" ] || { fail "violation: student B id unavailable"; return 1; }
+    rid="$(make_room "SmokeBan$TAG" "SMOKE-B-$TAG" "00:00" "23:59")" || return 1
+    now5="$(date +%s)"
+    start5=$(( now5 / 300 * 300 ))
+    end5=$(( start5 + 3000 ))
+    created="$(make_slots "$rid" "$TODAY" "$(date -d "@$start5" +%H:%M)" "$(date -d "@$end5" +%H:%M)" 5 1)"
+    [ "${created:-0}" -ge 10 ] || { fail "violation room: expected >=10 five-minute slots, got '${created:-0}'"; return 1; }
+    slots_json="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/slots?roomId=$rid&date=$TODAY")"
+
+    # Three late cancels (each within 30 minutes of its slot start) hit the violation threshold
+    # and ban the account - this ban state is precisely what leaked between runs earlier.
+    n=0
+    for off in 600 900 1200; do
+        want_start="$(date -d "@$(( start5 + off ))" +%H:%M)"
+        s="$(printf '%s' "$slots_json" | tr ',' '\n' | grep -B1 "\"startTime\":\"$want_start\"" | grep '"slotId"' | head -1 | sed -n 's/.*"slotId":\([0-9]*\).*/\1/p')"
+        [ -z "$s" ] && { fail "violation: no slot starting at $want_start"; return 1; }
+        SLOT_IDS+=("$s")
+        res_i="$(reserve "$TOK_B" "$s")"
+        [ -z "$res_i" ] && { fail "violation: could not reserve slot $s ($want_start)"; return 1; }
+        cancel_reservation "$TOK_B" "$res_i" || return 1
+        vrow="$(mysql_sql "SELECT COUNT(*) FROM violation WHERE reservation_id=$res_i")"
+        [ "${vrow:-0}" = "1" ] || fail "violation: expected a violation row for reservation $res_i, got '$vrow'"
+        n=$(( n + 1 ))
+    done
+    step "violation: $n late cancels each recorded a violation"
+
+    banned="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/users?keyword=$USER_B")"
+    printf '%s' "$banned" | grep -q '"code":0' || fail "violation: admin user query failed: $(printf '%s' "$banned" | head -c 140)"
+    # Documented semantics, verified against ViolationService.record: the third violation bans
+    # the account and RESETS violation_count to 0 (the counter rolls over when a ban is issued).
+    # Asserting violationCount>=3 here would be asserting behaviour the code never had.
+    local vrows dbstate
+    vrows="$(mysql_sql "SELECT COUNT(*) FROM violation WHERE user_id=$USER_B_ID")"
+    dbstate="$(mysql_sql "SELECT CONCAT('vc=', violation_count, ' banned=', IF(ban_until IS NULL,'no','yes')) FROM user WHERE id=$USER_B_ID")"
+    [ "${vrows:-0}" -ge 3 ] || fail "violation: expected >=3 violation rows for B, got '$vrows'"
+    printf '%s' "$dbstate" | grep -q 'banned=yes' || fail "violation: expected the account banned, database says: $dbstate"
+    printf '%s' "$dbstate" | grep -q 'vc=0' || fail "violation: expected violation_count to roll over to 0, database says: $dbstate"
+    if printf '%s' "$banned" | grep -q '"banUntil":null'; then
+        fail "violation: the admin view still reports banUntil=null: $dbstate"
+    fi
+    step "violation: $vrows rows recorded, account banned, counter rolled over ($dbstate)"
+
+    # The refusal must come from the ban, not from the daily limit, so probe a different date.
+    probe="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/slots?roomId=$ROOM_WAIT_ID&date=$TOMORROW" \
+        | grep -o '"slotId":[0-9]*' | head -1 | sed 's/[^0-9]//g')"
+    [ -z "$probe" ] && { fail "violation: no probe slot available for tomorrow"; return 1; }
+    refused="$($CURL -X POST "$API/reservations" -H "Authorization: Bearer $TOK_B" -H 'Content-Type: application/json' -d "{\"slotId\":$probe}")"
+    printf '%s' "$refused" | grep -q '"code":30008' \
+        || fail "violation: banned booking did not return 30008: $(printf '%s' "$refused" | head -c 140)"
+    step "violation: banned booking refused with 30008"
+
+    unban="$($CURL -X PUT "$API/admin/users/$USER_B_ID/unban" -H "Authorization: Bearer $ATOK")"
+    printf '%s' "$unban" | grep -q '"code":0' || { fail "unban: endpoint did not return code=0: $(printf '%s' "$unban" | head -c 140)"; return 1; }
+    printf '%s' "$unban" | grep -q '"violationCount":0' || fail "unban: violationCount not reset in the response"
+    printf '%s' "$unban" | grep -q '"banUntil":null' || fail "unban: banUntil still set in the response"
+    uname="$(mysql_sql "SELECT CONCAT('vc=', violation_count, ' ban=', IFNULL(ban_until,'null')) FROM user WHERE id=$USER_B_ID")"
+    printf '%s' "$uname" | grep -q 'vc=0 ban=null' || fail "unban: database state wrong: $uname"
+    # Unban clears the ban and the counter but must NOT erase audit history: the violation rows
+    # stay, which is the documented "解除限制后历史违约保留" rule.
+    vrow="$(mysql_sql "SELECT COUNT(*) FROM violation WHERE user_id=$USER_B_ID")"
+    [ "${vrow:-0}" -ge 3 ] || fail "unban: violation history lost ($vrow rows) - unban should not delete them"
+    step "unban: response and database reset both; $vrow violation rows retained as history"
+
+    after="$(reserve "$TOK_B" "$probe")"
+    [ -z "$after" ] && { fail "unban: booking still refused after unban"; return 1; }
+    cancel_reservation "$TOK_B" "$after" || return 1
+    step "unban: the same account can book again afterwards (then cancelled for free)"
 }
 
 gateway_headers() {
@@ -359,9 +466,11 @@ if admin_token; then
     if [ ${#TOK_A} -lt 40 ] || [ ${#TOK_B} -lt 40 ]; then
         fail "student tokens unavailable; skipping flows"
     else
+        USER_B_ID="$(mysql_sql "SELECT id FROM user WHERE student_no='$USER_B'")"
         flow_basic
         flow_waitlist
         flow_reminder
+        flow_violation_unban
     fi
     gateway_headers
 fi
@@ -372,4 +481,4 @@ if [ "$FAILURES" -gt 0 ]; then
     echo "SMOKE FAIL ($FAILURES step(s) failed)"
     exit 1
 fi
-echo "SMOKE PASS ($NOTES gateway; basic + waitlist + reminder + expire-queue)"
+echo "SMOKE PASS ($NOTES gateway; booking, waitlist, reminder+check-in, violation+unban, expire queue)"

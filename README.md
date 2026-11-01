@@ -234,24 +234,38 @@ bash scripts/verify-backup.sh    # 把最新备份恢复到一次性库，断言
 - 演练断言**关键唯一索引**而不只是表名：防超卖与幂等站内信靠 `uk_reservation_user_slot_active`、`uk_notification_reservation_type` 这类约束。
 - 演练会在同一容器里建 `seatflow_drill` 再删除；若该库已存在则直接拒绝，不覆盖。
 - 实测：备份 6s / 10 表 / 4.2KB gz，恢复 3s，4 条应用查询通过，行数与在线库一致。
+- **本备份不算异地备份**：这台机器只有一块物理盘（NVMe 512G，C:/D: 是同盘两个分区），`D:/_backups` 与数据卷同生共死。真正防灾需要把副本挪到另一块介质或另一台主机——在那之前，别把它当成"已经有备份了"。
 - 定时调度没有擅自配置（属于你机器上的计划任务）；需要时用 Windows 任务计划每天跑 `backup-mysql.sh`。
 
-## 一键交付验收
+## 操作日志保留口径
+
+`operation_log` 是这套表里唯一只增不删的表（核销、解封、重置密码、改容量、改规则每次追加一行）。保留策略：在线 180 天，到期先导出再删。
 
 ```bash
+bash scripts/archive-logs.sh                    # 归档 180 天前的行到 D:/_backups/seatflow/logs
+DRY_RUN=1 bash scripts/archive-logs.sh          # 只看会归档哪些行
+RETENTION_DAYS=90 bash scripts/archive-logs.sh  # 自定义窗口
+```
+
+- 顺序是**先导出、核对导出行数与待删行数相等、再删除**；对不上就一行都不删并保留归档文件供检查。
+- 导出用 `mysql --batch`（不加 `--raw`），保证换行/制表符被转义，一行记录对应一行文件。
+- 实测：造 3 条 200/300/400 天前的行 → `total=62 due=3` → 归档 3 行（224B gz，中文完好）→ 删除后 `62 → 59`，`SELECT` 残留为 0；窗口内无到期行时明确报 no-op。
+
+## 一键交付验收```bash
 bash scripts/verify-release.sh        # 静态检查 → 单测 → 集成+门禁 → 构建 → 部署 → 端口断言 → 冒烟 → 备份与恢复演练
 SKIP_TESTS=1 bash scripts/verify-release.sh   # 只跑构建与运行期校验
 bash scripts/smoke-container.sh       # 只跑冒烟（要求栈已在运行）
 ```
 
-- 冒烟覆盖四条链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
+- 冒烟覆盖六条真实链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、签到（有效码通过、错误码与重复签到被拒、`check_in` 恒为一行）、违约与解封（3 次临近取消触发封禁 + 跨日期探针返回 30008 + 管理端解封保留历史违约）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
+- 断言按代码真实语义写：第 3 次违约封禁时 `violation_count` 会归零（计数滚动），解封只清 `ban_until/violation_count`、**保留 `violation` 历史行**。曾按直觉断言"封禁时计数=3"，被自己抓红。
 
 - 冒烟用纯 ASCII 载荷（Git Bash 的 `curl -d` 会把中文转成 GBK，服务端解码失败会伪装成 `10001 参数校验失败`），链路为验证码登录 → 建房 → 生成 6 个时段 → 学生注册登录 → 预约（校验 Redis `5→4` 与 DB 落库）→ 取消（校验回到 5）→ 断言网关安全响应头。
 - 结束自动清理本次产生的自习室、时段、预约、站内信、签到、违约、候补与测试账号；`KEEP_DATA=1` 可保留现场。
 - 任一步失败即停止并打印已完成步骤的 PASS/FAIL 与耗时；退出码非 0。
 - 步骤里包含“只有 `seatflow-admin` 发布宿主端口”的运行期断言，专门拦 dev 覆盖文件被误用到生产启动这种回退。
 
-本机实测：`RELEASE VERIFY: PASS（total 307s）`，8 个阶段分别 6s / 39s / 132s / 7s / 7s / 1s / 69s / 45s；冒烟连跑两次均 PASS。明细见验收记录。
+本机实测：`RELEASE VERIFY: PASS（total 390s）`，8 个阶段分别 5s / 45s / 138s / 9s / 7s / 1s / 139s / 45s；冒烟连跑两次均 PASS。明细见验收记录。
 
 ## 快速开始
 
@@ -509,6 +523,7 @@ SeatFlow/
 │   ├── verify-release.sh         # 一键交付验收（静态→测试→构建→部署→冒烟→备份演练）
 │   ├── backup-mysql.sh           # mysqldump 到 D:/_backups/seatflow，带完整性自证
 │   ├── verify-backup.sh          # 恢复演练：一次性库 + 表/索引/查询断言
+│   ├── archive-logs.sh           # operation_log 180 天保留：先导出核对，再删除
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets

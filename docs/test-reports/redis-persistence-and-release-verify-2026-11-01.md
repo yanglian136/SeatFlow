@@ -3,7 +3,7 @@
 - 日期：2026-11-01
 - 环境：Windows 11 26300 / Docker Desktop 29.9.2 / 四容器生产 + TLS overlay（自签证书）
 - 触发原因：上一轮遗留的两条建议——Redis 处于「`appendonly no` 但又声称有兜底」的中间态；验收步骤散落在多个脚本与 README，靠人记住顺序。
-- 结论：Redis AOF 决策落地并实测存活；备份与恢复演练补齐；`scripts/verify-release.sh` 一条命令跑完 8 个阶段，**RELEASE VERIFY: PASS（total 307s）**，且冒烟可连续重复执行。
+- 结论：Redis AOF 决策落地并实测存活；备份与恢复演练、操作日志保留策略补齐；`scripts/verify-release.sh` 一条命令跑完 8 个阶段，**RELEASE VERIFY: PASS（total 390s）**，冒烟覆盖六条真实链路且可连续重复执行。
 
 ## 1. Redis 持久化拍板
 
@@ -52,21 +52,21 @@ Redis 重启期间应用侧表现：`/api/auth/captcha` 在 Redis 恢复后返�
 
 `scripts/verify-release.sh` 串联 8 个阶段，任一步失败立即停止并打印已完成步骤的 PASS/FAIL 与耗时；`SKIP_TESTS=1` 可跳过两轮测试只跑构建与运行期校验。
 
-补入备份演练后的最新整跑（同机、同网络）：
+补入备份演练并把冒烟扩到六条链路后的最终整跑（同机、同网络）：
 
 | 阶段 | 内容 | 结果 | 耗时 |
 | --- | --- | --- | --- |
-| static checks | `check-secrets.sh` 9 项 + 三份 compose 语法 | PASS | 6s |
-| unit tests | `mvn test`（23 用例） | PASS | 39s |
-| integration + gate | 隔离 MySQL 13309 / Redis 16390，23 用例 + 门禁 | PASS | 132s |
-| image build | `docker compose build app admin`（层缓存命中） | PASS | 7s |
+| static checks | `check-secrets.sh` 9 项 + 三份 compose 语法 | PASS | 5s |
+| unit tests | `mvn test`（23 用例） | PASS | 45s |
+| integration + gate | 隔离 MySQL 13309 / Redis 16390，23 用例 + 门禁 | PASS | 138s |
+| image build | `docker compose build app admin`（层缓存命中） | PASS | 9s |
 | deploy + health | `up -d` 后四容器逐个等 healthy | PASS | 7s |
 | published ports | 断言只有 `seatflow-admin` 发布宿主端口 | PASS | 1s |
-| container smoke | 四条链路（含真实等待扫描周期） | PASS | 69s |
+| container smoke | 六条链路（含真实等待扫描周期与封禁/解封） | PASS | 139s |
 | backup + restore drill | 导出 + 恢复进一次性库 + 断言 | PASS | 45s |
-| **合计** | | **RELEASE VERIFY: PASS** | **307s** |
+| **合计** | | **RELEASE VERIFY: PASS** | **390s** |
 
-（首次不含备份的整跑为 250s / 7 个阶段，当时冒烟只覆盖预约与取消。）
+（演进过程如实记录：初版 7 阶段 250s（冒烟只覆盖预约与取消）→ 加备份演练 8 阶段 307s → 冒烟扩到六条链路 390s。）
 
 `scripts/smoke-container.sh` 最新整跑的实际输出（备份前的单链路版本已被第 4 节记录的缺陷替换，此处只保留当前版本）：
 
@@ -153,7 +153,51 @@ RUN 2  SMOKE PASS (tls gateway; basic + waitlist + reminder + expire-queue)   EX
 
 **明确不覆盖**：超时自动取消的最终状态变化要等 `签到截止`（默认 15 分钟）之后才被扫描到，冒烟不等这个时间；它只断言延迟队列成员已写入，完整定时行为仍由集成测试覆盖。这条写在脚本头部注释里，不假装覆盖。
 
-## 5. 结论与遗留
+## 5. 同轮再补：签到、违约/解封、日志保留
+
+### 冒烟扩到六条链路
+
+在原有基础上加了两条：
+
+| 链路 | 断言 |
+| --- | --- |
+| 签到 | 复用提醒那条"15 分钟内开始"的预约：有效签到码通过；错误码被拒；重复签到被拒；`check_in` 行数恒为 1（`uk_check_in_reservation` 真实生效） |
+| 违约 + 解封 | 5 分钟粒度时段上做 3 次"临近取消"，逐次断言 `violation` 行落库；账号被封（`ban_until` 非空）；**换到另一日期**探针仍返回 30008（排除是每日限额在拦）；管理端解封后 `violation_count/ban_until` 归位、`violation` 历史 3 行保留；同账号随后可再次预约 |
+
+第二次连跑还顺带证明了这些状态不会跨运行泄漏：
+
+```console
+RUN1 EXIT=0  SMOKE PASS (... booking, waitlist, reminder+check-in, violation+unban, expire queue)  108s
+RUN2 EXIT=0  SMOKE PASS (... booking, waitlist, reminder+check-in, violation+unban, expire queue)  121s
+残留核对：rooms=0 violations=0 check_in=0 B账号=vc0/未封禁
+```
+
+### 又被自己的断言打一枪
+
+第一版断言写的是"封禁后 `violationCount >= 3`"，实测读回 0 而**封禁确实生效**（30008 也拿到了）。回去读 `ViolationService.record` 才确认业务语义是：**第 3 次违约触发封禁时把计数清零（滚动）**，而 `clearBanAndViolation` 只清 `ban_until/violation_count`、保留 `violation` 历史行。于是断言改成按真实语义：违约行数 ≥3、`ban_until` 非空、`violation_count=0`、解封后历史行仍在。
+
+教训很直白：**冒烟要断言"代码实际做了什么"，不是"我以为该做什么"**，否则门禁只会产出假红。
+
+### `operation_log` 保留口径落地
+
+新增 `scripts/archive-logs.sh`：默认 180 天窗口，先 `mysql --batch` 导出 TSV.gz，**核对导出行数 == 待删行数**才执行删除，对不上就一行不删并保留归档文件。
+
+实测（造 3 条 200/300/400 天前的行）：
+
+```console
+operation_log: total=62 older_than_180d=3
+archived: operation_log-before-180d-20261101-121536.tsv.gz (224 bytes gz, 3 rows)
+operation_log: 62 -> 59 rows kept
+ARCHIVE OK
+```
+
+窗口内无到期行时输出 `nothing outside the window (no-op)`；`DRY_RUN=1` 只打印前几行不写不删。中文 `detail` 在归档文件里完好。演练用的 3 行与归档文件均已清除。
+
+### 一个必须说清的限制
+
+这台机器**只有一块物理盘**（NVMe 512G，C:/D: 是同盘两个分区）。`D:/_backups` 与 MySQL 数据卷在同一块盘上，所以当前备份**不是异地备份**：盘坏了两者一起消失。真要防灾需要把副本挪到别的介质/主机，这不属于我在代码里能替你解决的事，已写进 README 与需求文档附录 C 的第一条。计划任务也未擅自建（属于你机器上的定时变更）。
+
+## 6. 结论与遗留
 
 本轮实测合计：**AOF 重启存活、恢复演练 PASS、冒烟连跑两次 PASS、四条链路真实覆盖、两个脚本级 bug（子 shell 数组、`docker exec -i` 吞 stdin）被自己的演练抓出来并修掉**。
 
