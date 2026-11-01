@@ -2,6 +2,7 @@ package com.seatflow.auth;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.seatflow.auth.security.TokenBlacklistService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,9 +18,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -59,6 +64,10 @@ class AuthFlowIT {
                 WHERE u.student_no LIKE 'IT-%'
                 """);
         jdbcTemplate.update("DELETE FROM `user` WHERE student_no LIKE 'IT-%'");
+        Set<String> revoked = redisTemplate.keys(TokenBlacklistService.KEY_PREFIX + "*");
+        if (revoked != null && !revoked.isEmpty()) {
+            redisTemplate.delete(revoked);
+        }
     }
 
     @Test
@@ -128,6 +137,53 @@ class AuthFlowIT {
                 .andExpect(jsonPath("$.code").value(10002));
 
         mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer invalid-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(10002));
+    }
+
+    @Test
+    void logoutRevokesThePresentedTokenButNotTheAccount() throws Exception {
+        String studentNo = uniqueStudentNo();
+        register(studentNo, "Password@123", "登出测试");
+        String token = login(studentNo, "Password@123");
+
+        mockMvc.perform(post("/api/auth/logout").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+
+        JsonNode claims = objectMapper.readTree(
+                new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8));
+        String jti = claims.path("jti").asText();
+        assertThat(jti).isNotBlank();
+        String denyKey = TokenBlacklistService.KEY_PREFIX + jti;
+        Long userId = jdbcTemplate.queryForObject(
+                "SELECT id FROM `user` WHERE student_no = ?", Long.class, studentNo);
+        assertThat(redisTemplate.opsForValue().get(denyKey)).isEqualTo(String.valueOf(userId));
+
+        long remainingSeconds = claims.path("exp").asLong() - Instant.now().getEpochSecond();
+        Long ttl = redisTemplate.getExpire(denyKey, TimeUnit.SECONDS);
+        assertThat(ttl).isNotNull().isGreaterThan(remainingSeconds - 60).isLessThanOrEqualTo(remainingSeconds + 1);
+
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(10002));
+        mockMvc.perform(post("/api/auth/logout").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(10002));
+
+        // A second device keeps working: the deny entry pins one jti, not the whole account.
+        String secondToken = login(studentNo, "Password@123");
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(secondToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.studentNo").value(studentNo));
+
+        // Revocation lives exactly as long as the deny entry; once it is gone the JWT is valid again
+        // until its own expiry, which is why the TTL above has to cover the remaining lifetime.
+        redisTemplate.delete(denyKey);
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/auth/logout"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(10002));
     }

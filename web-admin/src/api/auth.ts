@@ -22,3 +22,10 @@ export function adminLogin(payload: AdminLoginPayload): Promise<LoginResponse> {
     data: payload
   })
 }
+
+export function revokeSession(): Promise<void> {
+  return request<void>({
+    url: '/auth/logout',
+    method: 'post'
+  })
+}

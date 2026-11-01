@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Minimal end-to-end smoke test against a RUNNING SeatFlow Compose stack.
 #
-# Scope: proves the runtime image (jlink module set), the gateway proxy and six real paths -
+# Scope: proves the runtime image (jlink module set), the gateway proxy and seven real paths -
 # create/cancel, delay-queue wiring, waitlist promotion, reminder scan, check-in (including the
-# duplicate guard), and violation -> admin unban - then removes every row and key it created.
+# duplicate guard), violation -> admin unban, and server-side logout revocation - then removes
+# every row and key it created.
 # The 15-minute auto-cancel is deliberately NOT waited for here; that timing stays covered by
 # the integration suite, and on demand via SMOKE_WAIT_EXPIRE=1 below. See the not-covered
 # note in docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md.
@@ -48,6 +49,7 @@ API=""
 ATOK=""
 TOK_A=""
 TOK_B=""
+LOGOUT_DENY=""
 
 step() { echo "[smoke] $1"; }
 fail() {
@@ -487,6 +489,42 @@ flow_violation_unban() {
     step "unban: the same account can book again afterwards (then cancelled for free)"
 }
 
+jwt_jti() {
+    # jwt_jti <token> -> prints the "jti" claim. Base64url needs its alphabet translated and
+    # its padding restored before Git Bash's base64 will decode it.
+    local payload
+    payload="$(printf '%s' "$1" | cut -d. -f2 | tr '_-' '/+')"
+    case $(( ${#payload} % 4 )) in
+        2) payload="$payload==" ;;
+        3) payload="$payload=" ;;
+    esac
+    printf '%s' "$payload" | base64 -d 2>/dev/null | sed -n 's/.*"jti":"\([^"]*\)".*/\1/p'
+}
+
+flow_logout() {
+    # Runs last on purpose: it kills $TOK_B, and $TOK_A has to keep working afterwards to show
+    # the deny entry pins one token rather than the whole account.
+    local jti resp deny ttl me again me_a
+    jti="$(jwt_jti "$TOK_B")"
+    [ -z "$jti" ] && { fail "logout: no jti claim in the token"; return 1; }
+    resp="$($CURL -X POST "$API/auth/logout" -H "Authorization: Bearer $TOK_B")"
+    printf '%s' "$resp" | grep -q '"code":0' || { fail "logout: $(printf '%s' "$resp" | head -c 140)"; return 1; }
+    deny="seatflow:token:blacklist:$jti"
+    LOGOUT_DENY="$deny"
+    ttl="$(redis_cmd "ttl $deny" | tr -d '\r')"
+    case "$ttl" in
+        ''|*[!0-9]*) fail "logout: deny entry $deny has no TTL (got '$ttl')" ;;
+        *) [ "$ttl" -gt 0 ] || fail "logout: deny entry $deny expires immediately (ttl=$ttl)" ;;
+    esac
+    me="$($CURL "$API/users/me" -H "Authorization: Bearer $TOK_B")"
+    printf '%s' "$me" | grep -q '"code":10002' || fail "logout: revoked token still accepted: $(printf '%s' "$me" | head -c 140)"
+    again="$($CURL -X POST "$API/auth/logout" -H "Authorization: Bearer $TOK_B")"
+    printf '%s' "$again" | grep -q '"code":10002' || fail "logout: a revoked token was not refused on replay"
+    me_a="$($CURL "$API/users/me" -H "Authorization: Bearer $TOK_A")"
+    printf '%s' "$me_a" | grep -q '"code":0' || fail "logout: the other session was revoked too"
+    step "logout: deny entry $deny TTL=${ttl}s, revoked token refused, other session still valid"
+}
+
 gateway_headers() {
     local headers
     headers="$($CURL -o /dev/null -D - "$API/auth/captcha")"
@@ -526,7 +564,12 @@ cleanup_redis_counters() {
     for sid in "${SLOT_IDS[@]}"; do
         [ -n "$sid" ] && redis_cmd "del seatflow:slot:remain:$sid" >/dev/null
     done
-    step "smoke users' counters, ban state and per-slot remain keys cleared"
+    # The logout flow's deny entry is scoped to that token's jti and would expire on its own,
+    # but this script promises to leave nothing behind, so remove it explicitly.
+    if [ -n "$LOGOUT_DENY" ]; then
+        redis_cmd "del \"$LOGOUT_DENY\"" >/dev/null
+    fi
+    step "smoke users' counters, ban state, logout entry and per-slot remain keys cleared"
 }
 
 cleanup() {
@@ -578,6 +621,7 @@ if admin_token; then
         flow_waitlist
         flow_reminder
         flow_violation_unban
+        flow_logout
         if [ "$SMOKE_WAIT_EXPIRE" = "1" ]; then
             flow_expire_nightly
         else
@@ -593,4 +637,4 @@ if [ "$FAILURES" -gt 0 ]; then
     echo "SMOKE FAIL ($FAILURES step(s) failed)"
     exit 1
 fi
-echo "SMOKE PASS ($NOTES gateway; mode=$([ "$SMOKE_FAST" = "1" ] && echo fast || echo full)$([ "$SMOKE_WAIT_EXPIRE" = "1" ] && echo ' +expire' || echo ''); booking, waitlist, reminder, check-in, violation+unban, expire queue)"
+echo "SMOKE PASS ($NOTES gateway; mode=$([ "$SMOKE_FAST" = "1" ] && echo fast || echo full)$([ "$SMOKE_WAIT_EXPIRE" = "1" ] && echo ' +expire' || echo ''); booking, waitlist, reminder, check-in, violation+unban, logout revocation, expire queue)"

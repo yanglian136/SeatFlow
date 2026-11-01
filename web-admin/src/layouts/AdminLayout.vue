@@ -17,6 +17,7 @@ import {
   User
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { revokeSession } from '@/api/auth'
 
 interface MenuItem {
   path: string
@@ -65,8 +66,18 @@ async function handleCommand(command: string): Promise<void> {
   if (!confirmed) {
     return
   }
+  let revoked = true
+  try {
+    await revokeSession()
+  } catch {
+    revoked = false
+  }
   auth.logout()
-  ElMessage.success('已退出登录')
+  if (revoked) {
+    ElMessage.success('已退出登录')
+  } else {
+    ElMessage.warning('本机已退出，但服务端未能撤销令牌，该令牌会在到期前继续有效')
+  }
   await router.replace('/login')
 }
 </script>

@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 @Component
@@ -16,9 +17,11 @@ public class AuthInterceptor implements HandlerInterceptor {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtService jwtService;
+    private final TokenBlacklistService tokenBlacklistService;
 
-    public AuthInterceptor(JwtService jwtService) {
+    public AuthInterceptor(JwtService jwtService, TokenBlacklistService tokenBlacklistService) {
         this.jwtService = jwtService;
+        this.tokenBlacklistService = tokenBlacklistService;
     }
 
     @Override
@@ -37,6 +40,10 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
 
         JwtPayload payload = jwtService.parseToken(token);
+        if (!StringUtils.hasText(payload.jti()) || tokenBlacklistService.isRevoked(payload.jti())) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        request.setAttribute(TokenBlacklistService.TOKEN_ATTRIBUTE, payload);
         CurrentUser user = payload.user();
         UserContext.set(user);
 
