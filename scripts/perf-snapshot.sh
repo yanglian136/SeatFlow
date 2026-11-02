@@ -96,7 +96,13 @@ for uri in "${URIS_ARRAY[@]}"; do
     prev="$(previous_ms "$uri")"
     if [ -z "$raw" ] || [ "$raw" = "NaN" ]; then
         SKIPPED=$((SKIPPED + 1))
-        ROWS="$ROWS$uri	NaN	$budget	SKIP	no samples in ${WINDOW}"$'\n'
+        # Do not lose the regression baseline just because this window happened to be quiet:
+        # carry the last measured value forward, labelled as such.
+        if [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
+            ROWS="$ROWS$uri	$prev	$budget	SKIP	carried forward from the previous snapshot (no samples in ${WINDOW})"$'\n'
+        else
+            ROWS="$ROWS$uri	NaN	$budget	SKIP	no samples in ${WINDOW}"$'\n'
+        fi
         continue
     fi
     MEASURED=$((MEASURED + 1))
@@ -124,11 +130,14 @@ UNKNOWN="$(unknown_count)"
 UNKNOWN_NOTE="无"
 if [ -n "$UNKNOWN" ] && [ "$UNKNOWN" != "0" ] && [ "$UNKNOWN" != "NaN" ]; then
     UNKNOWN_NOTE="$(awk -v n="$UNKNOWN" 'BEGIN { printf "%.0f", n }') 次请求落到 uri=UNKNOWN（404/405 或路径/方法写错），窗口 ${WINDOW}"
+    # A frontend calling the wrong verb is invisible until someone reads the docs; UNKNOWN_STRICT=1
+    # turns it into a failing check for CI use. Off by default so a stray probe does not redden a
+    # release run.
+    if [ "${UNKNOWN_STRICT:-0}" = "1" ]; then
+        FAILURES=$((FAILURES + 1))
+        UNKNOWN_NOTE="$UNKNOWN_NOTE - UNKNOWN_STRICT=1，按失败计"
+    fi
 fi
-
-mkdir -p "$REPORT_DIR"
-printf 'uri\tp95_ms\tbudget_ms\tstatus\tnote\n' > "$TSV"
-printf '%s' "$ROWS" >> "$TSV"
 
 VERDICT="PASS"
 if [ "$MEASURED" -eq 0 ]; then
@@ -136,6 +145,19 @@ if [ "$MEASURED" -eq 0 ]; then
 elif [ "$FAILURES" -gt 0 ]; then
     VERDICT="FAIL"
 fi
+
+mkdir -p "$REPORT_DIR"
+if [ "$MEASURED" -eq 0 ]; then
+    # Nothing new was measured. Overwriting the tsv here would replace the regression baseline
+    # with NaN rows, so a quiet window would silently erase the history the next run compares to.
+    printf 'perf snapshot: NO DATA - keeping the previous baseline untouched (%s)\n' "$TSV"
+    echo "uri=UNKNOWN: $UNKNOWN_NOTE"
+    echo "run the smoke first to create traffic: bash scripts/smoke-container.sh"
+    exit 2
+fi
+
+printf 'uri\tp95_ms\tbudget_ms\tstatus\tnote\n' > "$TSV"
+printf '%s' "$ROWS" >> "$TSV"
 
 {
     printf '# 性能快照（Prometheus P95）\n\n'
@@ -149,8 +171,8 @@ fi
     done
     printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
     printf '\n机器可读副本：`docs/test-reports/perf-snapshot.tsv`（下一轮用它做回归比对）。\n'
-    printf '\n注意：`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`，这类 uri 记为 SKIP，\n'
-    printf '不算绿也不算红——先制造流量（`bash scripts/smoke-container.sh`）再跑本脚本。\n'
+    printf '\n注意：`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`，这类 uri 会沿用上一轮的\n'
+    printf '数值并标注 carried forward；整轮都没有样本时本脚本不覆盖基线，直接以退出码 2 结束。\n'
 } > "$MD"
 
 printf '%s' "$ROWS"

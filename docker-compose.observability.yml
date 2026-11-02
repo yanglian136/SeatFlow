@@ -20,6 +20,11 @@ services:
     ports:
       # Loopback only: the metrics UI is for the deploy host, not the network.
       - "127.0.0.1:9091:9090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/ready | grep -q Ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
     depends_on:
       - app
 

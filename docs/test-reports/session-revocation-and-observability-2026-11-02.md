@@ -96,7 +96,15 @@
 - **发布级复跑**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh`（完整档）→ **PASS 367s，9 个阶段全绿**：静态 8s / 单测 40s / 集成+门禁 110s / 构建 14s / 部署健康 16s / 端口 3s / 冒烟 119s / 备份+恢复演练 47s / P95 快照 9s。
 - 默认动作已在 README 首屏改为 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast`；Prometheus 不在跑时第 9 步记 SKIP，不影响红绿。
 
-## 11. 已知限制（如实记录）
+## 11. 收尾轮补充：演示栈一条命令起齐、20 并发档基线、快照不再冲掉基线
+
+- **`scripts/up-demo.sh`**：一条命令起齐"生产 Compose + TLS + Prometheus overlay"，先起 MySQL/Redis → 跑 `migrate-db.sh` → 再起其余服务并等健康，最后打印管理端/Prometheus 地址与下一步命令。实测幂等重跑 rc=0。配套给 Prometheus 加了 `/-/ready` 健康检查（镜像内 busybox `wget` 可用），并修掉 `wait_healthy` 对"无 healthcheck 容器"的判断——`{{.State.Health.Status}}` 在 nil 上取值会让 `docker inspect` 报多行错误，原逻辑既不等于 healthy 也不匹配回退分支，误报"prometheus 不健康"。现在先问"有没有 healthcheck"，再分别按 `healthy` / `running` 判定。
+- **20 并发档真机基线**：`JMETER_THREADS=20` 连跑两轮 → 1168ms（该档无历史，`SKIP`）→ 1257ms（对中位数 1168、上限 1401.6 判 `PASS`，实际 +7.6%）。同时验证分组正确：20 档不会拿 200 档的行算中位数。`perf-history.csv` 现有 4 行、两组。
+- **`uri=UNKNOWN` 升级为可选告警**：默认只提示；`UNKNOWN_STRICT=1` 计入失败。实测造 2 次 405 后：默认 rc=0 并提示"2 次请求落到 uri=UNKNOWN"，strict 下 rc=1 且判定 FAIL。
+- **修掉自己埋的数据完整性问题**：某轮压测后机器安静，快照 4 个 uri 全 `NaN`，而脚本照样把 `perf-snapshot.tsv` 覆写成 NaN 行——**回归基线被一次"没流量"抹掉了**。改为：单 uri 无样本沿用上一轮值并标注 `carried forward`；整轮无样本不写文件、退出码 2。两条路径都实测：`WINDOW=10s` 制造全 NaN → 提示 keeping baseline、tsv 逐字节未变、rc=2；正常窗口下部分无样本 → 该行显示 `carried forward from the previous snapshot`。
+- **默认动作复跑**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast` → **PASS 296s**，第 9 步实测 3 项（`/api/users/me` 15.9ms 等）、1 项 carried forward、无 breach。
+
+## 12. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
 - 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。

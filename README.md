@@ -6,7 +6,7 @@
 
 > **提交前默认动作**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 七链路冒烟 + P95 预算与回归，退出码非 0 就别 push）。
 > 发布前再跑一次完整档 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh`（多一步备份与恢复演练）。
-> 只有 Prometheus 在跑时第 9 步才有数据；没起快照会记 SKIP，不影响红绿。演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
+> 只有 Prometheus 在跑时第 9 步才有数据。**一条命令把演示栈按默认验收需要的形态起齐**（生产 Compose + TLS 网关 + Prometheus overlay，含旧卷迁移与健康等待）：`bash scripts/up-demo.sh`；不需要指标时 `NO_OBSERVABILITY=1`。演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
 
 ## 当前进度
 
@@ -294,6 +294,8 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 
 - 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% 也判红。
 - 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或全部无样本（不给结论）。
+- **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
+- `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
 - 产物：`docs/test-reports/perf-snapshot.md`（人看的表）与 `.tsv`（机器比对的基线），随仓库提交，diff 即趋势。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
 
@@ -537,6 +539,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 ```
 
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
+- **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。
 - 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
@@ -652,6 +655,8 @@ SeatFlow/
 │   ├── install-backup-task.ps1   # 每日备份计划任务安装器（需你确认后自行运行）
 │   ├── seed-demo.sh              # 演示数据（Demo 房 / demo 账号），PURGE=1 清除
 │   ├── lib-admin-auth.sh         # 冒烟/seed 共用的管理员登录（含首登强制改密轮换）
+│   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
+│   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
 │   ├── migrate-db.sh             # 旧卷幂等补列（V2.4 user.password_change_required）
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
