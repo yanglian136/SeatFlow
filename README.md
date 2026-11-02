@@ -4,9 +4,9 @@
 
 基于 **Spring Boot 3.2.5 + MyBatis-Plus 3.5.5 + MySQL 8.0 + Redis 7 + JWT** 的预约、签到、超时释放与违约管理闭环，重点展示 Redis 原子扣减、数据库条件更新兜底、延迟队列与并发一致性处理；配套 **Vue 3 + Vite + Element Plus** 管理端。
 
-> **提交前默认动作**：`bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 七链路冒烟，退出码非 0 就别 push）。
-> 发布前再跑一次完整档 `bash scripts/verify-release.sh`（多一步备份与恢复演练）。
-> 演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
+> **提交前默认动作**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast`（约 5 分钟：静态密钥门禁 + 单测 + 集成 + 构建 + 部署 + 端口断言 + 七链路冒烟 + P95 预算与回归，退出码非 0 就别 push）。
+> 发布前再跑一次完整档 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh`（多一步备份与恢复演练）。
+> 只有 Prometheus 在跑时第 9 步才有数据；没起快照会记 SKIP，不影响红绿。演示前 `bash scripts/seed-demo.sh` 造数据，`PURGE=1` 清掉。
 
 ## 当前进度
 

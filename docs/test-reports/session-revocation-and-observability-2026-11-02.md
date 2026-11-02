@@ -12,11 +12,13 @@
 | 集成测试（真实 MySQL + Redis） | `bash scripts/test-integration.sh` | 27 条全通过（新增登出 1 条、强制改密/踢下线 3 条） |
 | 密钥/端口门禁 | `bash scripts/check-secrets.sh` | 13 项通过（新增 observability overlay 只绑回环） |
 | 前端 | `npm run build`（vue-tsc + vite） | 通过，产物 1.14MB / gzip 377KB |
-| 一键交付验收 | `bash scripts/verify-release.sh --fast` | **PASS，总 274s** |
+| 一键交付验收（发布级） | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh` | **PASS，总 367s，9 个阶段全绿**（见 §10 分步耗时） |
+| 提交前档 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast` | PASS 292s（快照 3 测 1 SKIP） |
+| 压测回归 | `bash scripts/run-jmeter.sh` ×2 | 3670ms（建基线）→ 3386ms（对中位数判 PASS），零超卖 |
 | 容器冒烟（完整档） | `bash scripts/smoke-container.sh` | PASS，七条链路 + 网关头 + 指标抓取 |
 | 浏览器验收 | 管理端 8081 | 强制改密、改密后重登、登出撤销全部通过（见 §5） |
 
-`--fast` 分步耗时：静态 7s、单测 40s、集成+门禁 106s、镜像构建 12s（app/admin 拆分后命中缓存）、部署+健康 16s、端口断言 1s、容器冒烟 91s，备份演练按 fast 档跳过。
+`--fast` 分步耗时（早期一轮）：静态 7s、单测 40s、集成+门禁 106s、镜像构建 12s（app/admin 拆分后命中缓存）、部署+健康 16s、端口断言 1s、容器冒烟 91s，备份演练按 fast 档跳过。
 
 ## 2. 服务端登出撤销
 
@@ -87,7 +89,14 @@
 - **离盘介质复核（决定 ① 走哪条分支）**：`Get-PhysicalDisk` 只有 `NVMe SAMSUNG MZVL4512HBLU-00BTW` 一块 512GB（`C:`/`D:` 是同盘两卷），`net use` 无任何映射位置，所以这台机器**当前不存在可用的离盘目标**。README 与需求文档据此改为明确声明"只承诺恢复被演练过，不承诺灾备"，并写清升级只需接上任意其它介质后设 `BACKUP_COPY_TO`。
 - 顺带修掉测试脚手架自身的一个问题：验证脚本片段时必须把片段用到的**所有**变量都设齐，否则 `set -u` 会让退出码反映的是"变量未定义"而不是被测逻辑（本轮第一次测回归判定就是四个用例全返回 1，实为 `DB_COUNT` 未设）。
 
-## 10. 已知限制（如实记录）
+## 10. 收尾轮补充：真机压测历史与发布级复跑
+
+- **中位数回归判定首次在真数据上落地**：连跑两轮 `run-jmeter.sh`（200 并发/50 席位）。第一轮 `perf-history.csv` 无历史 → `regression=SKIP` 并建立基线（P95 3670ms）；第二轮实测 P95 3386ms，对中位数 3670ms、上限 4404ms 判 `PASS`。两轮业务正确性均为 `PASS`（成功 50、409 150、DB 预约 50、DB/Redis 余量 0、零超卖），归档各一份在 `docs/test-reports/archive/`。
+- **`uri=UNKNOWN` 提示**：`perf-snapshot.sh` 现在会报窗口内落到 `UNKNOWN` 的请求数。用 3 次 `GET /api/reservations`（405）实测能抓到；完整档复跑时该计数为 0，说明前端没有调用错方法。
+- **发布级复跑**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh`（完整档）→ **PASS 367s，9 个阶段全绿**：静态 8s / 单测 40s / 集成+门禁 110s / 构建 14s / 部署健康 16s / 端口 3s / 冒烟 119s / 备份+恢复演练 47s / P95 快照 9s。
+- 默认动作已在 README 首屏改为 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast`；Prometheus 不在跑时第 9 步记 SKIP，不影响红绿。
+
+## 11. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
 - 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。

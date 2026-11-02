@@ -76,6 +76,16 @@ budget_for() {
     esac
 }
 
+# Unmatched paths (404/405) are recorded by micrometer under uri="UNKNOWN". That is how a frontend
+# calling the wrong verb shows up - e.g. GET /api/reservations is not an endpoint, it is a 405.
+unknown_count() {
+    local query enc body
+    query="sum(increase(http_server_requests_seconds_count{uri=\"UNKNOWN\"}[$WINDOW]))"
+    enc="$(encode_query "$query")"
+    body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
+    printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
+}
+
 ROWS=""
 FAILURES=0
 SKIPPED=0
@@ -110,6 +120,12 @@ for uri in "${URIS_ARRAY[@]}"; do
     ROWS="$ROWS$uri	$ms	$budget	$status	$detail"$'\n'
 done
 
+UNKNOWN="$(unknown_count)"
+UNKNOWN_NOTE="无"
+if [ -n "$UNKNOWN" ] && [ "$UNKNOWN" != "0" ] && [ "$UNKNOWN" != "NaN" ]; then
+    UNKNOWN_NOTE="$(awk -v n="$UNKNOWN" 'BEGIN { printf "%.0f", n }') 次请求落到 uri=UNKNOWN（404/405 或路径/方法写错），窗口 ${WINDOW}"
+fi
+
 mkdir -p "$REPORT_DIR"
 printf 'uri\tp95_ms\tbudget_ms\tstatus\tnote\n' > "$TSV"
 printf '%s' "$ROWS" >> "$TSV"
@@ -131,6 +147,7 @@ fi
         [ -z "$uri" ] && continue
         printf '| `%s` | %s | %s | %s | %s |\n' "$uri" "$ms" "$budget" "$status" "$detail"
     done
+    printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
     printf '\n机器可读副本：`docs/test-reports/perf-snapshot.tsv`（下一轮用它做回归比对）。\n'
     printf '\n注意：`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`，这类 uri 记为 SKIP，\n'
     printf '不算绿也不算红——先制造流量（`bash scripts/smoke-container.sh`）再跑本脚本。\n'
@@ -138,6 +155,7 @@ fi
 
 printf '%s' "$ROWS"
 echo "perf snapshot: $VERDICT (measured=$MEASURED skipped=$SKIPPED breaches=$FAILURES)"
+echo "uri=UNKNOWN: $UNKNOWN_NOTE"
 echo "wrote: docs/test-reports/perf-snapshot.md and perf-snapshot.tsv"
 
 if [ "$MEASURED" -eq 0 ]; then
