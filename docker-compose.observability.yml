@@ -1,0 +1,27 @@
+# Optional observability overlay: Prometheus scraping the app's actuator endpoint.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d
+#   open http://127.0.0.1:9091
+#
+# Kept out of the base file on purpose: production does not need a metrics server, and the
+# scrape target (/actuator/prometheus) is intentionally not proxied by the admin gateway.
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: seatflow-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - seatflow-prometheus-data:/prometheus
+    ports:
+      # Loopback only: the metrics UI is for the deploy host, not the network.
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      - app
+
+volumes:
+  seatflow-prometheus-data:

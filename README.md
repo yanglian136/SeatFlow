@@ -17,7 +17,7 @@
 - P0 预约创建/取消/签到：完成（Redis Lua 预扣减、MySQL 条件更新、限约、迟到取消违约）
 - P0 超时自动取消：完成（Redis ZSet 延迟队列 + MySQL 扫描兜底）
 - P0 管理端：完成（预约筛选、手动核销、用户查询、解除限制、重置密码）
-- P0 系统支撑：完成（Swagger/OpenAPI、Actuator、缓存指标、Docker Compose 配置）
+- P0 系统支撑：完成（Swagger/OpenAPI、Actuator、缓存指标、`/actuator/prometheus` 抓取 + 可选 Prometheus overlay、Docker Compose 配置）
 - P1 接口限流与统计：完成（登录/注册/预约/签到/管理写操作限流，管理员统计看板）
 - P1 候补队列：完成（满员排队、释放事件通知队首、5 分钟确认）
 - P1 余量对账：完成（定时比对 Redis/MySQL 并修正缓存）
@@ -245,6 +245,19 @@ PURGE=1 PURGE_USERS=1 bash scripts/seed-demo.sh # 连 demo 账号一起清（注
 - 实测：`WITH_EXPIRE=1` 全流程 271s，看板变成 `checkedIn=1 cancelled=1 timeout=1 violation=2`，规则复原回 15。
 - 中文文案通过 UTF-8 文件 + `--data-binary` 发送（Git Bash 内联 `-d` 中文会被转成 GBK，服务端会当成解码失败）。
 
+## 可观测性（可选）
+
+应用暴露 `/actuator/prometheus`，但**只在容器网络内可达**：应用不发布宿主端口，Nginx 也只反代 `/api/`、`/healthz` 和前端路由，所以经 8081 访问 `/actuator/**` 拿不到指标。要看指标就叠加可选 overlay：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d
+# http://127.0.0.1:9091  （仅回环，Prometheus UI 与 API）
+```
+
+- 抓取配置在 `monitoring/prometheus.yml`（15s 一次，目标 `app:8080`），本地保留 7 天，数据在命名卷 `seatflow-prometheus-data`。
+- 容器冒烟会直接在**运行镜像内**抓取一次并断言指标族，顺带证明 198MB 的 jlink 模块集够用；这条不能用 MockMvc 断言——`@SpringBootTest` 默认关闭指标导出。
+- 没做的：Grafana 面板、告警规则、`http.server.requests` 标签裁剪。
+
 ## 备份与恢复演练
 
 AOF 只保活节点重启，**不等于备份**。卷被误删或损坏时只剩 MySQL，所以备份必须独立存在并且被演练过。
@@ -297,7 +310,9 @@ RETENTION_DAYS=90 bash scripts/archive-logs.sh  # 自定义窗口
 - 导出用 `mysql --batch`（不加 `--raw`），保证换行/制表符被转义，一行记录对应一行文件。
 - 实测：造 3 条 200/300/400 天前的行 → `total=62 due=3` → 归档 3 行（224B gz，中文完好）→ 删除后 `62 → 59`，`SELECT` 残留为 0；窗口内无到期行时明确报 no-op。
 
-## 一键交付验收```bash
+## 一键交付验收
+
+```bash
 bash scripts/verify-release.sh              # 完整档：全部 8 步 + 备份与恢复演练，约 6.5 分钟
 bash scripts/verify-release.sh --fast       # 提交前默认：跳过备份演练与等待型断言，约 5 分钟
 bash scripts/verify-release.sh --smoke-only # 只改镜像/网关/配置时：静态+构建+部署+端口+冒烟，约 1.9 分钟
@@ -481,10 +496,11 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 mvn clean test
 ```
 
-当前 20 个单元测试全部通过：
+当前 35 个单元测试全部通过：
 
-- JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验
-- 鉴权拦截器：Bearer 认证、缺失/非法令牌、管理员路径拦截、CORS 预检
+- JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验、`pwd`（待改密）声明往返
+- 鉴权拦截器：Bearer 认证、缺失/非法令牌、已登出令牌拒绝、无 `jti` 拒绝、待改密令牌的放行白名单、管理员路径拦截、CORS 预检
+- 登出拒绝名单：TTL 跟随令牌剩余有效期、下限 5 分钟、Redis 不可用时拒绝放行
 - Redis 余量缓存命中/初始化、Redis 故障降级
 - 接口限流：登录超限拒绝、禁用开关、预约按用户维度计数
 - 统一响应/错误码、schema 静态检查
@@ -495,7 +511,7 @@ mvn clean test
 bash scripts/test-integration.sh
 ```
 
-集成测试结束后脚本会自动跑一遍密钥门禁 `scripts/check-secrets.sh`（也可单独执行）：检查配置文件是否回退出非空默认口令、Compose 是否内联凭证、生产是否只发布 `admin` 端口、dev 覆盖是否只绑 loopback、`secrets/*.txt` 是否被 git 跟踪或暂存；任一失败则整体失败。
+集成测试结束后脚本会自动跑一遍密钥门禁 `scripts/check-secrets.sh`（也可单独执行）：检查配置文件是否回退出非空默认口令、Compose 是否内联凭证、生产是否只发布 `admin` 端口、dev 与 observability 覆盖是否只绑 loopback、`secrets/*.txt` 是否被 git 跟踪或暂存、`.dockerignore` 是否排除 `secrets/`、根 Dockerfile 是否整目录 COPY；任一失败则整体失败。
 
 脚本会：
 
@@ -504,7 +520,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 23 个集成用例通过，覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+当前 26 个集成用例通过，覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，**服务端登出（deny 键内容与 TTL、旧令牌 10002、重复登出、另一会话不受影响、删除 deny 键后令牌恢复）**，**首登强制改密（受限令牌只能读自己/改密/登出、原密码错误 20007、改密后旧令牌仍受限、重新登录恢复；管理员重置密码后学生被迫先改密）**，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
@@ -553,6 +569,9 @@ SeatFlow/
 ├── docker-compose.yml          # 生产：secrets + 仅暴露 8081
 ├── docker-compose.dev.yml      # 开发端口覆盖（loopback）
 ├── docker-compose.tls.yml      # 可选 HTTPS 覆盖
+├── docker-compose.observability.yml # 可选 Prometheus 抓取（UI 仅 127.0.0.1:9091）
+├── monitoring/
+│   └── prometheus.yml          # 抓取 app:8080/actuator/prometheus（容器网络内）
 ├── secrets/
 │   └── README.md               # 本地 secrets 生成说明（*.txt 不入库）
 ├── docs/
@@ -579,6 +598,8 @@ SeatFlow/
 │   ├── archive-logs.sh           # operation_log 180 天保留：先导出核对，再删除
 │   ├── install-backup-task.ps1   # 每日备份计划任务安装器（需你确认后自行运行）
 │   ├── seed-demo.sh              # 演示数据（Demo 房 / demo 账号），PURGE=1 清除
+│   ├── lib-admin-auth.sh         # 冒烟/seed 共用的管理员登录（含首登强制改密轮换）
+│   ├── migrate-db.sh             # 旧卷幂等补列（V2.4 user.password_change_required）
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets
@@ -629,7 +650,9 @@ SeatFlow/
 ## 下一步
 
 1. 如追求 NFR-01，在独立负载生成器/干净主机上复测，并实施批量落账或容量分桶。
-2. 可选增强：服务端登出黑名单、二维码签到、邮件提醒、学生端轻量页面。
+2. 备份真正离盘：给 `BACKUP_COPY_TO` 定一个其它介质上的目标并装好每日任务（本机单物理盘，现状只是快照）。
+3. 改密/重置密码不会撤销该账号此前签发的其它令牌；要做需要引入 `token_version`。
+4. 可选增强：二维码签到、邮件提醒、学生端轻量页面、依赖与镜像漏洞扫描、Redis ACL 分级、CI runner。
 
 ## 仓库
 

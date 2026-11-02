@@ -1,0 +1,13 @@
+# Minimal scrape config for the optional observability overlay.
+# The application's actuator endpoints stay on the Compose network; only Prometheus itself is
+# published, and only on 127.0.0.1 (see docker-compose.observability.yml).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+scrape_configs:
+  - job_name: seatflow-app
+    metrics_path: /actuator/prometheus
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["app:8080"]

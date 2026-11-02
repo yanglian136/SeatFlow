@@ -3,8 +3,9 @@
 #
 # Scope: proves the runtime image (jlink module set), the gateway proxy and seven real paths -
 # create/cancel, delay-queue wiring, waitlist promotion, reminder scan, check-in (including the
-# duplicate guard), violation -> admin unban, and server-side logout revocation - then removes
-# every row and key it created.
+# duplicate guard), violation -> admin unban, and server-side logout revocation - plus two
+# runtime-surface checks (gateway security headers, Prometheus scrape from inside the app
+# container). It then removes every row and key it created.
 # The 15-minute auto-cancel is deliberately NOT waited for here; that timing stays covered by
 # the integration suite, and on demand via SMOKE_WAIT_EXPIRE=1 below. See the not-covered
 # note in docs/test-reports/redis-persistence-and-release-verify-2026-11-01.md.
@@ -518,6 +519,22 @@ flow_logout() {
     step "logout: deny entry $deny TTL=${ttl}s, revoked token refused, other session still valid"
 }
 
+flow_metrics() {
+    # Proves the shipped jlink runtime (25 modules) can actually serve the Prometheus text
+    # format; a missing module would only show up here, not in the JVM test suite.
+    local body families
+    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null)" \
+        || { fail "metrics: the shipped image cannot serve /actuator/prometheus"; return 1; }
+    families="$(printf '%s' "$body" | grep -c '^# HELP' || true)"
+    if [ "${families:-0}" -le 20 ]; then
+        fail "metrics: scrape returned ${families:-0} metric families, expected a full exposition"
+        return 1
+    fi
+    printf '%s' "$body" | grep -q 'seatflow_slot_remain_cache_hits' \
+        || fail "metrics: seatflow_slot_remain_cache_hits missing from the scrape"
+    step "metrics: prometheus scrape served $families metric families from the runtime image"
+}
+
 gateway_headers() {
     local headers
     headers="$($CURL -o /dev/null -D - "$API/auth/captcha")"
@@ -622,6 +639,7 @@ if admin_token; then
         fi
     fi
     gateway_headers
+    flow_metrics
 fi
 
 cleanup
@@ -630,4 +648,4 @@ if [ "$FAILURES" -gt 0 ]; then
     echo "SMOKE FAIL ($FAILURES step(s) failed)"
     exit 1
 fi
-echo "SMOKE PASS ($NOTES gateway; mode=$([ "$SMOKE_FAST" = "1" ] && echo fast || echo full)$([ "$SMOKE_WAIT_EXPIRE" = "1" ] && echo ' +expire' || echo ''); booking, waitlist, reminder, check-in, violation+unban, logout revocation, expire queue)"
+echo "SMOKE PASS ($NOTES gateway; mode=$([ "$SMOKE_FAST" = "1" ] && echo fast || echo full)$([ "$SMOKE_WAIT_EXPIRE" = "1" ] && echo ' +expire' || echo ''); booking, waitlist, reminder, check-in, violation+unban, logout revocation, prometheus scrape, expire queue)"

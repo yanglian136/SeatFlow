@@ -108,6 +108,7 @@ static_checks() {
     mapfile -t files < <(compose_files)
     docker compose "${files[@]}" config --quiet || return 1
     docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet || return 1
+    docker compose -f docker-compose.yml -f docker-compose.observability.yml config --quiet || return 1
     echo "compose files parse cleanly"
 }
 

@@ -41,7 +41,7 @@ else
 fi
 
 # 2. Compose files must use secret files, not inline credentials.
-for compose in docker-compose.yml docker-compose.dev.yml docker-compose.tls.yml; do
+for compose in docker-compose.yml docker-compose.dev.yml docker-compose.tls.yml docker-compose.observability.yml; do
     [ -f "$compose" ] || continue
     INLINE="$(grep -nE '^[[:space:]]*(MYSQL_(ROOT_)?PASSWORD|ADMIN_PASSWORD|JWT_SECRET|SPRING_DATASOURCE_PASSWORD)[[:space:]]*:' "$compose" || true)"
     if [ -n "$INLINE" ]; then
@@ -75,6 +75,17 @@ if [ -f docker-compose.dev.yml ]; then
         echo "$NONLOOPBACK"
     else
         pass "docker-compose.dev.yml binds to 127.0.0.1 only"
+    fi
+fi
+
+# 5. Optional observability overlay: Prometheus UI is for the deploy host, never the network.
+if [ -f docker-compose.observability.yml ]; then
+    OBS_NONLOOPBACK="$(grep -nE '"[0-9]+:[0-9]+' docker-compose.observability.yml | grep -v '127.0.0.1' || true)"
+    if [ -n "$OBS_NONLOOPBACK" ]; then
+        fail "docker-compose.observability.yml binds ports beyond loopback:"
+        echo "$OBS_NONLOOPBACK"
+    else
+        pass "docker-compose.observability.yml binds to 127.0.0.1 only"
     fi
 fi
 
