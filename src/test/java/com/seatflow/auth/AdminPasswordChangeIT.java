@@ -56,6 +56,8 @@ class AdminPasswordChangeIT {
     void bootstrapPasswordMustBeReplacedBeforeAdminApisOpen() throws Exception {
         String originalHash = jdbcTemplate.queryForObject(
                 "SELECT password FROM `user` WHERE student_no = ?", String.class, adminStudentNo);
+        int originalVersion = jdbcTemplate.queryForObject(
+                "SELECT token_version FROM `user` WHERE student_no = ?", Integer.class, adminStudentNo);
         try {
             jdbcTemplate.update("UPDATE `user` SET password_change_required = 1 WHERE student_no = ?", adminStudentNo);
 
@@ -80,10 +82,11 @@ class AdminPasswordChangeIT {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(0));
 
-            // The restriction is a snapshot in the old token, so it stays closed until a new login.
+            // Changing the password bumps token_version, so the old token is now simply invalid -
+            // stricter than the "still restricted" snapshot it used to be.
             mockMvc.perform(get("/api/admin/rooms").header(HttpHeaders.AUTHORIZATION, bearer(restricted)))
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.code").value(20006));
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(10002));
 
             String fresh = adminLogin(REPLACEMENT, false);
             mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(fresh)))
@@ -92,8 +95,9 @@ class AdminPasswordChangeIT {
             mockMvc.perform(get("/api/admin/rooms").header(HttpHeaders.AUTHORIZATION, bearer(fresh)))
                     .andExpect(status().isOk());
         } finally {
-            jdbcTemplate.update("UPDATE `user` SET password = ?, password_change_required = 0 WHERE student_no = ?",
-                    originalHash, adminStudentNo);
+            jdbcTemplate.update("UPDATE `user` SET password = ?, password_change_required = 0,"
+                            + " token_version = ? WHERE student_no = ?",
+                    originalHash, originalVersion, adminStudentNo);
         }
     }
 
@@ -134,6 +138,64 @@ class AdminPasswordChangeIT {
                 .andExpect(jsonPath("$.code").value(0));
 
         jdbcTemplate.update("DELETE FROM `user` WHERE id = ?", userId);
+    }
+
+    @Test
+    void passwordChangeAndAdminResetKillEveryOtherSession() throws Exception {
+        String studentNo = "IT-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("studentNo", studentNo, "password", "Password@123", "nickname", "踢线测试"))))
+                .andExpect(status().isOk());
+        Long userId = jdbcTemplate.queryForObject(
+                "SELECT id FROM `user` WHERE student_no = ?", Long.class, studentNo);
+        try {
+            String deviceA = studentLogin(studentNo, "Password@123");
+            String deviceB = studentLogin(studentNo, "Password@123");
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(deviceB)))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(put("/api/users/me/password")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(deviceA))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(passwordJson("Password@123", "OwnChoice@123")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(0));
+
+            // Both sessions die, not only the one that submitted the change.
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(deviceA)))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(10002));
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(deviceB)))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(10002));
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT token_version FROM `user` WHERE id = ?", Integer.class, userId)).isEqualTo(1);
+
+            String relogin = studentLogin(studentNo, "OwnChoice@123");
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(relogin)))
+                    .andExpect(status().isOk());
+
+            String adminToken = adminLogin(adminPassword, false);
+            mockMvc.perform(put("/api/admin/users/" + userId + "/password")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("newPassword", "TempReset@123"))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(0));
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(relogin)))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(10002));
+            assertThat(jdbcTemplate.queryForObject(
+                    "SELECT token_version FROM `user` WHERE id = ?", Integer.class, userId)).isEqualTo(2);
+
+            String afterReset = studentLogin(studentNo, "TempReset@123");
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(afterReset)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.passwordChangeRequired").value(true));
+        } finally {
+            jdbcTemplate.update("DELETE FROM `user` WHERE id = ?", userId);
+        }
     }
 
     private String adminLogin(String password, boolean expectChange) throws Exception {

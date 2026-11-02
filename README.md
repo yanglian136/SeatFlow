@@ -76,6 +76,7 @@
 - 鉴权拦截器保护 `/api/**`，公开接口为注册、学生登录、验证码与管理端登录；`/api/admin/**` 额外校验管理员角色。
 - 服务端登出把令牌 `jti` 写入 Redis 拒绝名单，按令牌撤销；Redis 不可用时拒绝放行（`50002`）而不是当成有效。
 - 种子管理员与被管理员重置密码的用户带"首登强制改密"标记：登录令牌只放行 `GET /api/users/me`、`PUT /api/users/me/password` 与登出，其余返回 `20006`；改密后必须重新登录。
+- 改密与重置密码都会自增 `user.token_version`，拦截器逐请求比对 JWT 里的 `tv`：**该账号此前签发的所有令牌一起失效**（不只是提交改密的那一枚），因此管理员重置密码后旧会话立刻被踢；升级前签发、不带 `tv` 的令牌按 0 兼容。
 - 管理端验证码为 4 位 SVG 图形码，验证码服务端存 Redis、2 分钟过期、校验一次即失效；普通登录接口拒绝管理员账号，避免绕过验证码。
 - 用户密码不会出现在任何响应中，实体字段带 `@JsonIgnore`。
 - 管理员种子账号由 `AdminInitializer` 在启动时按环境变量创建，已存在则跳过。
@@ -256,6 +257,27 @@ docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d
 
 - 抓取配置在 `monitoring/prometheus.yml`（15s 一次，目标 `app:8080`），本地保留 7 天，数据在命名卷 `seatflow-prometheus-data`。
 - 容器冒烟会直接在**运行镜像内**抓取一次并断言指标族，顺带证明 198MB 的 jlink 模块集够用；这条不能用 MockMvc 断言——`@SpringBootTest` 默认关闭指标导出。
+
+### 用指标回答"P95 是从哪一分钟开始变差的"
+
+`http.server.requests` 已打开百分位直方图（`management.metrics.distribution.percentiles-histogram`），因此 `histogram_quantile()` 有桶可用：
+
+```promql
+# 预约接口的 P95（1m 窗口看趋势；换成 [5m] 更平滑）
+histogram_quantile(0.95,
+  sum by (le) (rate(http_server_requests_seconds_bucket{uri="/api/reservations",status="200"}[1m])))
+
+# 整体 QPS 与 5xx 占比
+sum(rate(http_server_requests_seconds_count[1m]))
+sum(rate(http_server_requests_seconds_count{status=~"5.."}[1m])) / sum(rate(http_server_requests_seconds_count[1m]))
+
+# 变慢时先排堆与 GC
+sum(jvm_memory_used_bytes{area="heap"})
+rate(jvm_gc_pause_seconds_sum[1m])
+```
+
+- 桶位是配置项，容易被顺手删掉：冒烟会断言 `http_server_requests_seconds_bucket` 存在，删掉配置门禁直接变红。
+- **这些是运行期观测，不是验收结论**：300ms P95 目标在当前"压测机与应用同机"的拓扑下仍不可验证（同机底噪实测约 1s，见 `docs/test-reports/p95-audit-2026-10-31.md`）。指标能回答"什么时候开始劣化、是不是 GC/堆引起的"，不能替你宣布达标。
 - 没做的：Grafana 面板、告警规则、`http.server.requests` 标签裁剪。
 
 ## 备份与恢复演练
@@ -651,8 +673,7 @@ SeatFlow/
 
 1. 如追求 NFR-01，在独立负载生成器/干净主机上复测，并实施批量落账或容量分桶。
 2. 备份真正离盘：给 `BACKUP_COPY_TO` 定一个其它介质上的目标并装好每日任务（本机单物理盘，现状只是快照）。
-3. 改密/重置密码不会撤销该账号此前签发的其它令牌；要做需要引入 `token_version`。
-4. 可选增强：二维码签到、邮件提醒、学生端轻量页面、依赖与镜像漏洞扫描、Redis ACL 分级、CI runner。
+3. 可选增强：二维码签到、邮件提醒、学生端轻量页面、刷新令牌与会话并发上限、依赖与镜像漏洞扫描、Redis ACL 分级、CI runner。
 
 ## 仓库
 

@@ -60,7 +60,10 @@ if ! gunzip -t "$OUT"; then
 fi
 
 for anchor in "CREATE TABLE \`reservation\`" "CREATE TABLE \`time_slot\`" "CREATE TABLE \`operation_log\`" "CREATE TABLE \`notification\`" "uk_notification_reservation_type"; do
-    if ! gzip -dc "$OUT" | grep -qF "$anchor"; then
+    # Counting instead of `grep -q`: with pipefail, `grep -q` exits at the first match and can
+    # kill gunzip with SIGPIPE, which turns a matching dump into a false FAIL as the file grows
+    # past the pipe buffer.
+    if [ "$(gzip -dc "$OUT" | grep -cF "$anchor")" -eq 0 ]; then
         echo "FAIL: dump does not contain: $anchor" >&2
         exit 1
     fi

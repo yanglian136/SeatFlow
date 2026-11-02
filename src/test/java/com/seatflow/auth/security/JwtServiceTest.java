@@ -57,6 +57,17 @@ class JwtServiceTest {
     }
 
     @Test
+    void carriesTokenVersionAndDefaultsToZero() {
+        JwtService service = newService(2);
+        User bumped = user();
+        bumped.setTokenVersion(7);
+
+        assertThat(service.parseToken(service.generateToken(bumped)).tokenVersion()).isEqualTo(7);
+        // Rows created before the column existed, and hand-built claims without "tv", stay valid.
+        assertThat(service.parseToken(service.generateToken(user())).tokenVersion()).isZero();
+    }
+
+    @Test
     void rejectsTamperedToken() {
         JwtService service = newService(2);
         String token = service.generateToken(user());

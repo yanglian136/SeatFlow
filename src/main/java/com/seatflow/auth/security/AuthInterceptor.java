@@ -18,10 +18,13 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private final JwtService jwtService;
     private final TokenBlacklistService tokenBlacklistService;
+    private final SessionVersionService sessionVersionService;
 
-    public AuthInterceptor(JwtService jwtService, TokenBlacklistService tokenBlacklistService) {
+    public AuthInterceptor(JwtService jwtService, TokenBlacklistService tokenBlacklistService,
+                           SessionVersionService sessionVersionService) {
         this.jwtService = jwtService;
         this.tokenBlacklistService = tokenBlacklistService;
+        this.sessionVersionService = sessionVersionService;
     }
 
     @Override
@@ -41,6 +44,9 @@ public class AuthInterceptor implements HandlerInterceptor {
 
         JwtPayload payload = jwtService.parseToken(token);
         if (!StringUtils.hasText(payload.jti()) || tokenBlacklistService.isRevoked(payload.jti())) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (sessionVersionService.isStale(payload)) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         request.setAttribute(TokenBlacklistService.TOKEN_ATTRIBUTE, payload);

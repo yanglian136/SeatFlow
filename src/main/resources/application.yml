@@ -59,6 +59,12 @@ management:
   metrics:
     tags:
       application: seatflow
+    distribution:
+      # Without a percentile histogram Prometheus only gets sum/count, and
+      # histogram_quantile() has nothing to work with. This is what makes "when did P95 degrade"
+      # answerable from the scrape instead of from a JMeter rerun.
+      percentiles-histogram:
+        http.server.requests: true
 
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**/*.xml

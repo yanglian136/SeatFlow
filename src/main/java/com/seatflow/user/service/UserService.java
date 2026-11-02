@@ -99,5 +99,7 @@ public class UserService {
         update.setPassword(passwordEncoder.encode(request.newPassword()));
         update.setPasswordChangeRequired(0);
         userMapper.updateById(update);
+        // Kicks every session of this account, including the one that just changed the password.
+        userMapper.bumpTokenVersion(userId);
     }
 }

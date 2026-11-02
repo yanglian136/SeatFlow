@@ -64,5 +64,7 @@ public class AdminUserService {
         // Whoever sent the reset knows this password, so it must not stay in force.
         update.setPasswordChangeRequired(1);
         userMapper.updateById(update);
+        // The reset holder must not inherit the user's existing sessions either.
+        userMapper.bumpTokenVersion(userId);
     }
 }

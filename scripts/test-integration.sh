@@ -38,11 +38,13 @@ port_in_use() {
 
 if port_in_use "$MYSQL_PORT" || port_in_use "$REDIS_PORT"; then
     echo "Waiting for temporary test ports to be released..."
-    for i in $(seq 1 15); do
+    # A previous run's mysqld can take well over 15s to let go of the port; bailing early made
+    # back-to-back verification runs fail for a reason unrelated to the code under test.
+    for i in $(seq 1 60); do
         if ! port_in_use "$MYSQL_PORT" && ! port_in_use "$REDIS_PORT"; then
             break
         fi
-        if [ "$i" = "15" ]; then
+        if [ "$i" = "60" ]; then
             echo "Ports are still in use; set TEST_MYSQL_PORT / TEST_REDIS_PORT to other ports"
             exit 1
         fi

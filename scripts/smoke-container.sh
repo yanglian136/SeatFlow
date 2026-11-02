@@ -522,16 +522,23 @@ flow_logout() {
 flow_metrics() {
     # Proves the shipped jlink runtime (25 modules) can actually serve the Prometheus text
     # format; a missing module would only show up here, not in the JVM test suite.
+    # NOTE: the searches use herestrings, not `printf | grep -q`. Under `set -o pipefail`
+    # `grep -q` exits at the first match and kills the writer with SIGPIPE, so the pipeline
+    # reports 141 and a *successful* match reads as a failure whenever the hit sits late in a
+    # large body - which a 350KB scrape always is.
     local body families
     body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null)" \
         || { fail "metrics: the shipped image cannot serve /actuator/prometheus"; return 1; }
-    families="$(printf '%s' "$body" | grep -c '^# HELP' || true)"
+    families="$(grep -c '^# HELP' <<<"$body" || true)"
     if [ "${families:-0}" -le 20 ]; then
         fail "metrics: scrape returned ${families:-0} metric families, expected a full exposition"
         return 1
     fi
-    printf '%s' "$body" | grep -q 'seatflow_slot_remain_cache_hits' \
+    grep -q 'seatflow_slot_remain_cache_hits' <<<"$body" \
         || fail "metrics: seatflow_slot_remain_cache_hits missing from the scrape"
+    # The README hands out histogram_quantile() queries; they return nothing without the buckets.
+    grep -q '^http_server_requests_seconds_bucket' <<<"$body" \
+        || fail "metrics: http_server_requests_seconds_bucket missing, so P95 cannot be computed"
     step "metrics: prometheus scrape served $families metric families from the runtime image"
 }
 

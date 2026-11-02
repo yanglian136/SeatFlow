@@ -13,6 +13,7 @@ import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -22,6 +23,7 @@ import static org.mockito.Mockito.when;
 class AuthInterceptorTest {
 
     private final TokenBlacklistService tokenBlacklistService = mock(TokenBlacklistService.class);
+    private final SessionVersionService sessionVersionService = mock(SessionVersionService.class);
 
     @AfterEach
     void clearContext() {
@@ -29,15 +31,15 @@ class AuthInterceptorTest {
     }
 
     private AuthInterceptor interceptor(JwtService jwtService) {
-        return new AuthInterceptor(jwtService, tokenBlacklistService);
+        return new AuthInterceptor(jwtService, tokenBlacklistService, sessionVersionService);
     }
 
     private JwtPayload payload(CurrentUser user, String jti) {
-        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), false);
+        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), false, 3);
     }
 
     private JwtPayload restrictedPayload(CurrentUser user, String jti) {
-        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), true);
+        return new JwtPayload(user, jti, Instant.now().plusSeconds(60), true, 3);
     }
 
     private MockHttpServletRequest request(String method, String path, String token) {
@@ -80,7 +82,7 @@ class AuthInterceptorTest {
     void rejectsTokenWithoutIdBecauseItCannotBeRevoked() {
         JwtService jwtService = mock(JwtService.class);
         when(jwtService.parseToken("nojti")).thenReturn(
-                new JwtPayload(new CurrentUser(10L, "20260010", 0), null, Instant.now().plusSeconds(600), false));
+                new JwtPayload(new CurrentUser(10L, "20260010", 0), null, Instant.now().plusSeconds(600), false, 0));
         AuthInterceptor interceptor = interceptor(jwtService);
         MockHttpServletRequest request = request("GET", "/api/users/me", "nojti");
 
@@ -88,6 +90,21 @@ class AuthInterceptorTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         exception -> assertThat(exception.getCode()).isEqualTo(10002));
         verify(tokenBlacklistService, never()).isRevoked(anyString());
+    }
+
+    @Test
+    void rejectsTokenWhoseSessionVersionIsOlder() {
+        JwtService jwtService = mock(JwtService.class);
+        CurrentUser user = new CurrentUser(11L, "20260011", 0);
+        when(jwtService.parseToken("stale")).thenReturn(payload(user, "jti-11"));
+        when(sessionVersionService.isStale(any(JwtPayload.class))).thenReturn(true);
+        AuthInterceptor interceptor = interceptor(jwtService);
+        MockHttpServletRequest request = request("GET", "/api/users/me", "stale");
+
+        assertThatThrownBy(() -> interceptor.preHandle(request, new MockHttpServletResponse(), new Object()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        exception -> assertThat(exception.getCode()).isEqualTo(10002));
+        assertThatThrownBy(UserContext::get).isInstanceOf(BusinessException.class);
     }
 
     @Test

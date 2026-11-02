@@ -38,6 +38,8 @@ public class User {
 
     private Integer passwordChangeRequired;
 
+    private Integer tokenVersion;
+
     @TableField(value = "created_at", insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
     private LocalDateTime createdAt;
 

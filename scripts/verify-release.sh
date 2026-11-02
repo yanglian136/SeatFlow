@@ -79,9 +79,52 @@ compose_files() {
     printf '%s\n' "${files[@]}"
 }
 
+# Docker Desktop's engine has twice stopped answering in the middle of an image build on this
+# machine (docker ps/version/info hang for 20+ minutes). Without a ceiling the gate just sits
+# there looking like it is still working, so every engine-bound step is timeboxed and the engine
+# is probed before and after the build.
+ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-900}"
+PROBE_TIMEOUT="${PROBE_TIMEOUT:-25}"
+
+docker_alive() {
+    timeout "$PROBE_TIMEOUT" docker version --format '{{.Server.Version}}' >/dev/null 2>&1
+}
+
+run_timeboxed() {
+    # run_timeboxed <seconds> <label> <command...>
+    local seconds="$1" label="$2"; shift 2
+    local rc
+    timeout "$seconds" "$@"
+    rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo "TIMEOUT after ${seconds}s: $label" >&2
+        if docker_alive; then
+            echo "the engine still answers, so this step is simply too slow for ${seconds}s" >&2
+        else
+            echo "the Docker engine is NOT answering: restart Docker Desktop, then re-run this script" >&2
+        fi
+        return 1
+    fi
+    [ "$rc" -eq 0 ] || echo "FAILED (${rc}): $label" >&2
+    return "$rc"
+}
+
+require_engine() {
+    docker_alive || {
+        echo "the Docker engine is not answering (docker version timed out); restart Docker Desktop" >&2
+        return 1
+    }
+}
+
 wait_healthy() {
     local name="$1" tries="${2:-60}" i state
     for i in $(seq 1 "$tries"); do
+        # Every 10th poll, re-check the engine itself: a wedged daemon would otherwise make this
+        # loop look like a slow container start.
+        if [ $((i % 10)) -eq 0 ] && ! docker_alive; then
+            echo "$name: the Docker engine stopped answering while waiting; restart Docker Desktop"
+            return 1
+        fi
         state="$(docker inspect -f '{{.State.Health.Status}}' "$name" 2>/dev/null || echo missing)"
         [ "$state" = "healthy" ] && return 0
         sleep 3
@@ -128,18 +171,25 @@ integration_tests() {
 build_images() {
     local files=()
     mapfile -t files < <(compose_files)
-    docker compose "${files[@]}" build app admin
+    require_engine || return 1
+    # One service per invocation: both engine wedges on this machine happened while a single
+    # `compose build app admin` was driving two builders at once.
+    run_timeboxed "$ENGINE_TIMEOUT" "build app" docker compose "${files[@]}" build app || return 1
+    require_engine || return 1
+    run_timeboxed "$ENGINE_TIMEOUT" "build admin" docker compose "${files[@]}" build admin || return 1
+    echo "app and admin images built"
 }
 
 deploy_stack() {
     local files=()
     mapfile -t files < <(compose_files)
+    require_engine || return 1
     # MySQL and Redis first: an existing data volume keeps its old schema, and the new image
     # would fail on a column it expects. The migration is idempotent and a no-op on fresh data.
-    docker compose "${files[@]}" up -d mysql redis
+    run_timeboxed 300 "start mysql/redis" docker compose "${files[@]}" up -d mysql redis || return 1
     wait_healthy seatflow-mysql || return 1
     bash scripts/migrate-db.sh || return 1
-    docker compose "${files[@]}" up -d
+    run_timeboxed 300 "compose up -d" docker compose "${files[@]}" up -d || return 1
     wait_healthy seatflow-mysql || return 1
     wait_healthy seatflow-redis || return 1
     wait_healthy seatflow-app || return 1
@@ -148,10 +198,12 @@ deploy_stack() {
 }
 
 run_smoke() {
+    require_engine || return 1
     bash scripts/smoke-container.sh
 }
 
 backup_and_drill() {
+    require_engine || return 1
     bash scripts/backup-mysql.sh && bash scripts/verify-backup.sh
 }
 

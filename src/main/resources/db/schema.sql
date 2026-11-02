@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS `user` (
   `violation_count` INT          NOT NULL DEFAULT 0 COMMENT '当前周期违约次数',
   `ban_until`       DATETIME     DEFAULT NULL COMMENT '封禁截止时间，NULL 表示未封禁',
   `password_change_required` TINYINT NOT NULL DEFAULT 0 COMMENT '1=下次登录必须先改密（种子管理员、被重置密码的用户）',
+  `token_version` INT NOT NULL DEFAULT 0 COMMENT '令牌版本；改密/重置后自增，旧版本令牌全部失效',
   `created_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),

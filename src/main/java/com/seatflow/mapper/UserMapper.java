@@ -17,4 +17,14 @@ public interface UserMapper extends BaseMapper<User> {
             WHERE id = #{id}
             """)
     int clearBanAndViolation(@Param("id") Long id);
+
+    @Select("SELECT token_version FROM `user` WHERE id = #{id}")
+    Integer selectTokenVersion(@Param("id") Long id);
+
+    @Update("""
+            UPDATE `user`
+            SET token_version = token_version + 1, updated_at = NOW()
+            WHERE id = #{id}
+            """)
+    int bumpTokenVersion(@Param("id") Long id);
 }

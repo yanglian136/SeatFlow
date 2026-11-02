@@ -1,0 +1,69 @@
+# 会话撤销、首登强制改密与指标抓取（V2.4）验收记录
+
+- 日期：2026-11-02
+- 环境：本机 Docker Desktop 29.9.2（Compose v2，BuildKit 开启），Spring Boot 3.2.5 / JDK 21 编译到 17，MySQL 8.0 容器，Redis 7 容器，Nginx 管理端 `8081→443`（自签 TLS）
+- 范围：服务端登出撤销（按 `jti`）、种子管理员首登强制改密、改密即踢下线（`token_version`）、`/actuator/prometheus` + 可选 Prometheus overlay，以及配套的迁移脚本与门禁健壮性改进
+
+## 1. 结果一览
+
+| 层次 | 命令 | 结果 |
+| --- | --- | --- |
+| 单元测试 | `mvn test` | 40 条全通过（含新增 12 条：黑名单 6、拦截器 3、令牌版本 3） |
+| 集成测试（真实 MySQL + Redis） | `bash scripts/test-integration.sh` | 27 条全通过（新增登出 1 条、强制改密/踢下线 3 条） |
+| 密钥/端口门禁 | `bash scripts/check-secrets.sh` | 13 项通过（新增 observability overlay 只绑回环） |
+| 前端 | `npm run build`（vue-tsc + vite） | 通过，产物 1.14MB / gzip 377KB |
+| 一键交付验收 | `bash scripts/verify-release.sh --fast` | **PASS，总 274s** |
+| 容器冒烟（完整档） | `bash scripts/smoke-container.sh` | PASS，七条链路 + 网关头 + 指标抓取 |
+| 浏览器验收 | 管理端 8081 | 强制改密、改密后重登、登出撤销全部通过（见 §5） |
+
+`--fast` 分步耗时：静态 7s、单测 40s、集成+门禁 106s、镜像构建 12s（app/admin 拆分后命中缓存）、部署+健康 16s、端口断言 1s、容器冒烟 91s，备份演练按 fast 档跳过。
+
+## 2. 服务端登出撤销
+
+`POST /api/auth/logout` 把当前令牌的 `jti` 写入 `seatflow:token:blacklist:{jti}`，值为 userId，TTL 取剩余有效期、下限 5 分钟；`AuthInterceptor` 在验签之后、写入 `UserContext` 之前查名单，命中返回 10002。没有 `jti` 的令牌直接拒绝（无法被撤销）。Redis 读不到名单时抛 50002 而不是返回 false——**拒绝放行**，代价是 Redis 故障期间已认证请求返回 503，与"Redis 挂了预约本来也做不了"的影响面一致。
+
+冒烟实测：`logout: deny entry seatflow:token:blacklist:f1396d2d-… TTL=7159s, revoked token refused, other session still valid`。集成测试额外断言"删掉 deny 键后同一令牌重新可用"，用来证明撤销只由这个键承载、而不是藏在数据库里的某个状态。
+
+## 3. 首登强制改密与改密踢下线
+
+- `user.password_change_required`：种子管理员（`ADMIN_FORCE_PASSWORD_CHANGE`，默认 true）与被管理员重置密码的用户置 1。
+- 登录仍然成功，但 JWT 带 `pwd=true` 快照；受限令牌只放行 `GET /api/users/me`、`PUT /api/users/me/password`、`POST /api/auth/logout`，其余一律 `20006`。改密后必须重新登录。
+- `user.token_version` + JWT `tv`：自助改密和管理端重置都会 `token_version + 1`，拦截器逐请求比对，**该账号此前签发的所有令牌一起失效**。这是对登出黑名单的补位——黑名单按 `jti` 只能撤销"手里这一枚"，而其它会话的 `jti` 无从得知。
+- 该比对直接读 MySQL 主键，没有加 Redis 缓存：缓存会在"自增提交前被并发读回旧值"的窗口里让旧令牌继续活到 TTL，安全语义不值一次主键读。升级前签发、不带 `tv` 的令牌按 0 处理，与默认值一致，不会误踢在线用户。
+
+集成测试 `passwordChangeAndAdminResetKillEveryOtherSession` 断言：两处登录都可用 → A 改密后 **A 与 B 一起 10002**、`token_version=1` → 新密码重登恢复 → 管理员重置后旧令牌再次 10002、`token_version=2` → 临时密码登录时 `passwordChangeRequired=true`。
+
+## 4. 指标抓取
+
+`micrometer-registry-prometheus` + `management.endpoints.web.exposure.include` 加 `prometheus`；可选 `docker-compose.observability.yml`（Prometheus 15s 抓 `app:8080`，UI 仅 `127.0.0.1:9091`，保留 7 天）。`/actuator/**` 不经 Nginx 反代，应用也不发布宿主端口，所以对外没有新增暴露面。
+
+实测运行镜像内抓取：`text/plain;version=0.0.4`，**83 个指标族 / 357KB**，含 `seatflow_slot_remain_cache_hits_total` 与 1587 行 `http_server_requests_seconds_bucket`。
+
+打开 `percentiles-histogram.http.server.requests` 是必要的：默认只导出 `sum/count/max`，`histogram_quantile()` 查不到任何东西。README 因此给出 P95/QPS/5xx 的 PromQL，并由冒烟断言桶序列存在，配置被删时门禁直接变红。
+
+## 5. 浏览器验收（管理端 8081）
+
+自签证书会拦 `https://127.0.0.1:8081`（`ERR_CERT_AUTHORITY_INVALID`），且 in-app 浏览器逐键输入 `thisisunsafe` 不可靠，因此把 `admin` 服务临时按基础（HTTP）配置重建后验收，验完恢复 TLS overlay：
+
+1. 数据库置 `password_change_required=1` → 登录成功但落到 `/change-password`，提示"首次登录或密码被重置后，必须设置自己的密码才能继续使用管理端"，并显示当前账号。
+2. 提交改密 → 会话清除并回到 `/login`；库里 `password_change_required=0`、`token_version=1`。
+3. 用新密码登录 → 直达 `/dashboard`，看板与统计口径正常。
+4. 账号下拉出现"修改密码 / 退出登录"两项 → 确认退出 → 跳回 `/login`，Redis 出现 `seatflow:token:blacklist:{jti}`（TTL 7044s，值 = 管理员 id）。
+
+工具注意：`browser-use` 的 `fill` 只改 DOM value，不触发 Element Plus 的 `input` 事件，Vue 模型仍为空，导致连续 3 次登录 400；改用原生 setter + `dispatchEvent(new Event('input',{bubbles:true}))` 后一次通过。**这是驱动方式的问题，不是应用缺陷**，但值得记下来，否则会把工具行为误判成产品 bug。
+
+## 6. 过程中抓到并修掉的四个真问题
+
+1. **`set -o pipefail` + `grep -q` 在大输入上假红**：冒烟对 357KB 抓取结果做 `printf '%s' "$body" | grep -q …`，`grep -q` 命中即退出、`printf` 被 SIGPIPE 打成 141，pipefail 把整条管道判为失败——**匹配成功却报 FAIL**。用真实抓取内容复现：`pipe|grep -q rc=141`、`herestring rc=0`。改为 herestring（`grep -q pat <<<"$body"`）。同时修掉 `backup-mysql.sh` 里同一形态的锚点检查（那里 dump 变大后会变成误报失败），改用 `grep -c` 计数。
+2. **`@SpringBootTest` 默认关闭指标导出**：`/actuator/prometheus` 在 MockMvc 里必然 404（条件报告写明 `@ConditionalOnEnabledMetricsExport … considered false`），试了两种属性也没打开。结论是这条**不该用 MockMvc 断言**，改到容器冒烟里跑真实镜像；已撤回那条 IT，没有留下一个"靠属性硬凑绿"的测试。
+3. **迁移脚本回读为 0 的矛盾**：首次真实运行时 `ALTER + UPDATE` 之后计数打印 0，而随后冒烟确实遇到强制改密。用一次性 scratch 库复跑同一段代码，UPDATE 与回读都正常，无法复现原现场；因此把脚本改成"逐列幂等补列 + 回读校验 + 必要时重放 UPDATE + 不一致就 FAIL 退出"，不再打印一个可能误导的信息性计数。
+4. **Docker 引擎在镜像构建期被打死两次**（`docker ps/version/info` 全部超时，杀残留 compose/buildx 客户端进程无效，只有客户端侧 `compose config` 能用）。门禁原本会静默挂 20 分钟：现在每个引擎动作都有超时与存活探测，`ENGINE_TIMEOUT=1` 实测 12 秒内失败并给出"引擎无响应，需重启 Docker Desktop"的正确诊断；app/admin 拆成两次构建。另外把集成测试临时端口的等待从 15s 提到 60s（连跑两次验收时 15s 会误判"端口被占用"）。
+
+## 7. 已知限制（如实记录）
+
+- 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
+- 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。
+- `secrets/admin_password.txt` 会被 `scripts/lib-admin-auth.sh` 在首次强制改密时轮换覆盖；人工在控制台改密后需同步该文件或设 `ADMIN_PASSWORD`，否则脚本以明确错误退出。
+- Prometheus 只抓不告警：无 Grafana 面板、无告警规则、未裁剪 `http.server.requests` 标签。
+- 备份离盘目标与每日计划任务仍未落地（本机单物理盘，现状是快照不是备份）。
+- 300ms P95 目标在本拓扑下依旧不可验证；本轮没有做任何性能达标声明。

@@ -44,6 +44,7 @@ public class JwtService {
         Instant issuedAt = Instant.now();
         Instant expiresAt = issuedAt.plus(properties.getExpireHours(), ChronoUnit.HOURS);
         boolean passwordChangeRequired = Integer.valueOf(1).equals(user.getPasswordChangeRequired());
+        int tokenVersion = user.getTokenVersion() == null ? 0 : user.getTokenVersion();
         return Jwts.builder()
                 .issuer(properties.getIssuer())
                 .subject(user.getId().toString())
@@ -53,6 +54,8 @@ public class JwtService {
                 // Snapshot of the flag at login: changing the password does not un-restrict this
                 // token, the client has to log in again and get a fresh one.
                 .claim("pwd", passwordChangeRequired)
+                // Bumped by password change / admin reset; the interceptor rejects older versions.
+                .claim("tv", tokenVersion)
                 .issuedAt(Date.from(issuedAt))
                 .expiration(Date.from(expiresAt))
                 .signWith(secretKey)
@@ -82,7 +85,16 @@ public class JwtService {
         }
         CurrentUser user = new CurrentUser(userId, studentNo, roleNumber.intValue());
         boolean passwordChangeRequired = Boolean.TRUE.equals(claims.get("pwd"));
-        return new JwtPayload(user, claims.getId(), claims.getExpiration().toInstant(), passwordChangeRequired);
+        return new JwtPayload(user, claims.getId(), claims.getExpiration().toInstant(),
+                passwordChangeRequired, readTokenVersion(claims.get("tv")));
+    }
+
+    /** Tokens minted before the claim existed carry no version and stay valid until they expire. */
+    private int readTokenVersion(Object claim) {
+        if (claim instanceof Number number) {
+            return number.intValue();
+        }
+        return 0;
     }
 
     public long getExpiresInSeconds() {
