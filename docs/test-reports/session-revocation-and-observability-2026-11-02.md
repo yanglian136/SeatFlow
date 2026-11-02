@@ -72,7 +72,15 @@
 
 顺带确认的两件事：Prometheus target `app:8080` 状态 `up`、单次抓取 103ms、UI 只在 `127.0.0.1:9091`（AC-37 的 target 断言补齐）；`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`（一开始误以为查询写错），已在 README 注明。
 
-## 8. 已知限制（如实记录）
+## 8. 收尾轮：白名单收口、性能红绿灯、端口断言修正
+
+- **白名单收口**：`AuthInterceptor` 的受限令牌白名单由 if 链改为常量 `SELF_SERVICE_WHITELIST`，并加漂移防护单测钉住三条内容；集成测试补"第二张待改密令牌可以登出、且不影响另一张"。
+- **性能红绿灯**：`scripts/perf-snapshot.sh` 从 Prometheus 取 per-uri P95，既比预算也比上一轮快照，产物 `docs/test-reports/perf-snapshot.{md,tsv}`。三条路径都实测过：正常 `PASS`（`/api/users/me` 19.2ms、`/api/auth/login` 222ms）→ 退出 0；`P95_BUDGET_MS=1` → `FAIL` → 退出 1；`PROM_URL` 指向不可达地址 → 退出 2。
+- **压测历史可比较**：`run-jmeter.sh` 新增时间戳归档与 `perf-history.csv` 追加。归档块用 `sed` 抽出来在真实代码上跑：预置 5 份旧档 + `JMETER_ARCHIVE_KEEP=2` → 新档写入、只保留最新 2 份、CSV 表头与数据行正确。
+- **端口断言修正**：`check_published_ports` 原来把任何非管理端发布端口都判红，Prometheus overlay 的 `127.0.0.1:9091` 被误判（第一次完整档就因此 FAIL）。改为只禁止**非回环**发布，并用一次性探针容器双向验证：`0.0.0.0:18099->80` 判红并指名容器，删掉后判绿。
+- **踩到的两个小坑**：`for uri in $URIS` 会让 `/api/rooms/{roomId}/slots` 被花括号展开啃掉字符（改成数组）；`GET /api/reservations` 其实是 405，Micrometer 把它记到 `UNKNOWN` 标签下，所以快照里那条 NaN 是正确行为而不是查询坏了。
+
+## 9. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
 - 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。

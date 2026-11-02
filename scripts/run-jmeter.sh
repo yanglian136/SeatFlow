@@ -369,6 +369,27 @@ bash scripts/run-jmeter.sh
 原始 JTL：\`docs/test-reports/${REPORT_BASE}.jtl\`。本报告为本地压测口径，不代表生产 SLA。
 EOF
 
+# The rolling report above is overwritten every run, so "did P95 regress?" could only be answered
+# by reading git history. Keep a timestamped copy plus one CSV row per run for machine comparison.
+ARCHIVE_DIR="$REPO_ROOT/docs/test-reports/archive"
+HISTORY="$REPO_ROOT/docs/test-reports/perf-history.csv"
+ARCHIVE_KEEP="${JMETER_ARCHIVE_KEEP:-10}"
+if mkdir -p "$ARCHIVE_DIR"; then
+    ARCHIVE="$ARCHIVE_DIR/${REPORT_BASE}-$(date +%Y%m%d-%H%M%S).md"
+    cp "$REPORT" "$ARCHIVE" && echo "archived: $(basename "$ARCHIVE")"
+    ls -1t "$ARCHIVE_DIR/${REPORT_BASE}"-*.md 2>/dev/null | tail -n "+$((ARCHIVE_KEEP + 1))" | while read -r old; do
+        rm -f "$old"
+        echo "pruned old archive: $(basename "$old")"
+    done
+    [ -f "$HISTORY" ] || printf 'timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf\n' > "$HISTORY"
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$THREADS" "$CAPACITY" \
+        "$TOTAL" "$C200" "$C409" "$P95" "$RESULT" "$PERF_RESULT" >> "$HISTORY"
+    echo "history row appended: docs/test-reports/perf-history.csv"
+else
+    echo "WARN: cannot create $ARCHIVE_DIR, skipping the archive (the rolling report was still written)"
+fi
+
 echo "JMeter result: $RESULT, perf=$PERF_RESULT (total=$TOTAL, 200=$C200, 409=$C409, db=$DB_COUNT, dbRemain=$DB_REMAIN, redisRemain=$REDIS_REMAIN, p95=${P95}ms)"
 if [ "$RESULT" != "PASS" ]; then
     exit 1

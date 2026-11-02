@@ -134,15 +134,25 @@ wait_healthy() {
 }
 
 check_published_ports() {
-    local offenders
-    offenders="$(docker ps --filter name=seatflow --format '{{.Names}} {{.Ports}}' \
-        | awk '$1 != "seatflow-admin" && $0 ~ /0\.0\.0\.0:|:[0-9]+->/ { print }')"
+    local offenders="" name ports remaining
+    while read -r name ports; do
+        [ -z "$name" ] && continue
+        # The admin gateway is the one intended public entry point.
+        [ "$name" = "seatflow-admin" ] && continue
+        # Loopback-bound mappings are the dev and observability overlays: they are reachable from
+        # the deploy host only, so they do not widen the production boundary. Anything left that
+        # still publishes a port (0.0.0.0, [::], or a bare :port) is a violation.
+        remaining="$(printf '%s' "$ports" | sed -e 's/127\.0\.0\.1:[0-9]\+->[0-9]\+\/[a-z]\+, *//g' -e 's/127\.0\.0\.1:[0-9]\+->[0-9]\+\/[a-z]\+//g')"
+        if printf '%s' "$remaining" | grep -q -- '->'; then
+            offenders="$offenders$name $ports"$'\n'
+        fi
+    done < <(docker ps --filter name=seatflow --format '{{.Names}} {{.Ports}}')
     if [ -n "$offenders" ]; then
         echo "unexpected host port mappings:"
-        echo "$offenders"
+        printf '%s' "$offenders"
         return 1
     fi
-    echo "only seatflow-admin publishes host ports"
+    echo "only seatflow-admin publishes non-loopback host ports"
 }
 
 static_checks() {

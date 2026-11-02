@@ -282,6 +282,30 @@ rate(jvm_gc_pause_seconds_sum[1m])
 - **这些是运行期观测，不是验收结论**：300ms P95 目标在当前"压测机与应用同机"的拓扑下仍不可验证（同机底噪实测约 1s，见 `docs/test-reports/p95-audit-2026-10-31.md`）。指标能回答"什么时候开始劣化、是不是 GC/堆引起的"，不能替你宣布达标。
 - 没做的：Grafana 面板、告警规则、`http.server.requests` 标签裁剪。
 
+### 性能回归红绿灯
+
+指标只有面板不算闭环，`bash scripts/perf-snapshot.sh` 把 P95 变成一条有退出码的命令：
+
+```bash
+bash scripts/perf-snapshot.sh                     # 默认查 4 个 uri，预算 500ms
+P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh    # 收紧预算
+WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
+```
+
+- 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% 也判红。
+- 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或全部无样本（不给结论）。
+- 产物：`docs/test-reports/perf-snapshot.md`（人看的表）与 `.tsv`（机器比对的基线），随仓库提交，diff 即趋势。
+- 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
+
+### 压测历史可比较
+
+`bash scripts/run-jmeter.sh` 除了滚动覆盖 `docs/test-reports/jmeter-<线程>-<容量>.md`，还会：
+
+- 写一份带时间戳的副本到 `docs/test-reports/archive/`，默认保留最近 10 份（`JMETER_ARCHIVE_KEEP=5` 调整）；
+- 往 `docs/test-reports/perf-history.csv` 追加一行 `timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf`。
+
+"P95 有没有回退"因此可以直接读文件比较，不必翻 git。
+
 ## 备份与恢复演练
 
 AOF 只保活节点重启，**不等于备份**。卷被误删或损坏时只剩 MySQL，所以备份必须独立存在并且被演练过。
