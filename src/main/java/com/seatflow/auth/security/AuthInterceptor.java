@@ -11,10 +11,23 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.util.Locale;
+import java.util.Set;
+
 @Component
 public class AuthInterceptor implements HandlerInterceptor {
 
     private static final String BEARER_PREFIX = "Bearer ";
+
+    /**
+     * What a token carrying the "password change pending" snapshot may still call. These are
+     * exactly the endpoints the console's forced-change screen needs; anything new that the
+     * screen must reach belongs here too, or the user gets locked out of changing their password.
+     */
+    static final Set<String> SELF_SERVICE_WHITELIST = Set.of(
+            "GET /api/users/me",
+            "PUT /api/users/me/password",
+            "POST /api/auth/logout");
 
     private final JwtService jwtService;
     private final TokenBlacklistService tokenBlacklistService;
@@ -72,13 +85,7 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     /** A token issued before the password was changed stays restricted until the client logs in again. */
     private boolean isAllowedWhilePasswordChangeRequired(String path, String method) {
-        if ("/api/auth/logout".equals(path)) {
-            return HttpMethod.POST.matches(method);
-        }
-        if ("/api/users/me".equals(path)) {
-            return HttpMethod.GET.matches(method);
-        }
-        return "/api/users/me/password".equals(path) && HttpMethod.PUT.matches(method);
+        return SELF_SERVICE_WHITELIST.contains(method.toUpperCase(Locale.ROOT) + " " + path);
     }
 
     private boolean isAdminPath(String path) {

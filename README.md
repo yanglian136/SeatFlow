@@ -277,6 +277,8 @@ rate(jvm_gc_pause_seconds_sum[1m])
 ```
 
 - 桶位是配置项，容易被顺手删掉：冒烟会断言 `http_server_requests_seconds_bucket` 存在，删掉配置门禁直接变红。
+- **`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`**，不是查询写错：空闲系统请先打几个请求再查，或把窗口拉到覆盖最近一次流量。
+- 2026-11-02 实测（容器栈，15s 抓取）：`GET /api/users/me`（含 JWT 解析 + 登出黑名单 Redis GET + `token_version` 主键读）P95 **27.3ms**；单独测得 Redis 往返 0.45ms、MySQL 主键读约 4.3ms。同拓扑 JMeter 200 并发/50 席位预约 P95 **3437ms**，与加这两次读之前的基线 3327ms（历史区间 3.3~4.3s）同档，**没有可测出的退化**，因此暂不合并这两次读；瓶颈仍是同一 `time_slot.remaining` 行的串行事务。
 - **这些是运行期观测，不是验收结论**：300ms P95 目标在当前"压测机与应用同机"的拓扑下仍不可验证（同机底噪实测约 1s，见 `docs/test-reports/p95-audit-2026-10-31.md`）。指标能回答"什么时候开始劣化、是不是 GC/堆引起的"，不能替你宣布达标。
 - 没做的：Grafana 面板、告警规则、`http.server.requests` 标签裁剪。
 

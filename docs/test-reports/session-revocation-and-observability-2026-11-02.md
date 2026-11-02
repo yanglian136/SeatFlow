@@ -59,7 +59,20 @@
 3. **迁移脚本回读为 0 的矛盾**：首次真实运行时 `ALTER + UPDATE` 之后计数打印 0，而随后冒烟确实遇到强制改密。用一次性 scratch 库复跑同一段代码，UPDATE 与回读都正常，无法复现原现场；因此把脚本改成"逐列幂等补列 + 回读校验 + 必要时重放 UPDATE + 不一致就 FAIL 退出"，不再打印一个可能误导的信息性计数。
 4. **Docker 引擎在镜像构建期被打死两次**（`docker ps/version/info` 全部超时，杀残留 compose/buildx 客户端进程无效，只有客户端侧 `compose config` 能用）。门禁原本会静默挂 20 分钟：现在每个引擎动作都有超时与存活探测，`ENGINE_TIMEOUT=1` 实测 12 秒内失败并给出"引擎无响应，需重启 Docker Desktop"的正确诊断；app/admin 拆成两次构建。另外把集成测试临时端口的等待从 15s 提到 60s（连跑两次验收时 15s 会误判"端口被占用"）。
 
-## 7. 已知限制（如实记录）
+## 7. 两次"每请求读"的开销实测（对应"近期做 ③"）
+
+| 测量 | 方法 | 结果 |
+| --- | --- | --- |
+| Redis GET（登出黑名单） | 容器内 `redis-cli --latency` 采样 95 次 | min 0 / max 1 / **avg 0.45ms** |
+| MySQL 主键读（`token_version`） | 同一 `mysql` 会话内连续 300 次 `SELECT token_version FROM user WHERE id=1` | 总 1298ms，**约 4.3ms/次**（含客户端解析打印，是上界） |
+| 已认证读接口端到端 | 打 25 次 `GET /api/users/me` 后查 Prometheus `histogram_quantile(0.95, ...{uri="/api/users/me"}[5m])` | **P95 27.3ms** |
+| 预约压测回归 | `bash scripts/run-jmeter.sh`（200 线程/50 席位，同历史拓扑） | 成功 50、`409` 150、DB 预约 50、DB/Redis 余量 0、**零超卖**，**P95 3437ms** |
+
+结论：两次读合计约 4.8ms，落在 27.3ms 的已认证读接口底噪里；预约 P95 3437ms 与加这两次读之前的基线 3327ms（历史区间 3.3~4.3s）同档，**没有可测出的退化**，因此不做"合并成一次用户态查询"的优化。真正的瓶颈仍是同一 `time_slot.remaining` 行的串行事务，与 V1.7 审计结论一致。
+
+顺带确认的两件事：Prometheus target `app:8080` 状态 `up`、单次抓取 103ms、UI 只在 `127.0.0.1:9091`（AC-37 的 target 断言补齐）；`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`（一开始误以为查询写错），已在 README 注明。
+
+## 8. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
 - 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。

@@ -69,6 +69,18 @@ class AdminPasswordChangeIT {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.passwordChangeRequired").value(true));
 
+            // A pending-change token must still be able to log itself out, and doing so must not
+            // disturb the other pending session above.
+            String secondRestricted = adminLogin(adminPassword, true);
+            mockMvc.perform(post("/api/auth/logout").header(HttpHeaders.AUTHORIZATION, bearer(secondRestricted)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(0));
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(secondRestricted)))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(10002));
+            mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, bearer(restricted)))
+                    .andExpect(status().isOk());
+
             mockMvc.perform(put("/api/users/me/password")
                             .header(HttpHeaders.AUTHORIZATION, bearer(restricted))
                             .contentType(MediaType.APPLICATION_JSON)

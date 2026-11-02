@@ -108,6 +108,17 @@ class AuthInterceptorTest {
     }
 
     @Test
+    void whitelistCoversExactlyWhatTheChangePasswordScreenNeeds() {
+        // Drift guard: the console's forced-change screen calls GET /api/users/me,
+        // PUT /api/users/me/password and POST /api/auth/logout. Dropping any of them locks the
+        // operator out of changing the password, and that failure only shows up at runtime.
+        assertThat(AuthInterceptor.SELF_SERVICE_WHITELIST).containsExactlyInAnyOrder(
+                "GET /api/users/me",
+                "PUT /api/users/me/password",
+                "POST /api/auth/logout");
+    }
+
+    @Test
     void pendingPasswordChangeOnlyAllowsSelfServicePasswordAndLogout() {
         JwtService jwtService = mock(JwtService.class);
         when(jwtService.parseToken("fresh")).thenReturn(restrictedPayload(new CurrentUser(5L, "admin", 1), "jti-5"));
