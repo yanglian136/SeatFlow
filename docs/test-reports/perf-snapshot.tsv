@@ -1,5 +1,5 @@
 uri	p95_ms	budget_ms	status	note
-/api/users/me	19.2	500	PASS	budget 500ms, previous 19.2ms (+0.0%)
+/api/users/me	15.2	500	PASS	budget 500ms, previous 19.2ms (-20.8%)
 /api/rooms/{roomId}/slots	NaN	500	SKIP	no samples in 5m
-/api/reservations	NaN	500	SKIP	no samples in 5m
-/api/auth/login	222.0	500	PASS	budget 500ms, previous 222.0ms (+0.0%)
+/api/reservations	85.0	500	PASS	budget 500ms
+/api/auth/login	222.6	500	PASS	budget 500ms, previous 222.0ms (+0.3%)

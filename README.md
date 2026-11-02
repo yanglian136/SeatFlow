@@ -302,9 +302,10 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 `bash scripts/run-jmeter.sh` 除了滚动覆盖 `docs/test-reports/jmeter-<线程>-<容量>.md`，还会：
 
 - 写一份带时间戳的副本到 `docs/test-reports/archive/`，默认保留最近 10 份（`JMETER_ARCHIVE_KEEP=5` 调整）；
-- 往 `docs/test-reports/perf-history.csv` 追加一行 `timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf`。
+- 往 `docs/test-reports/perf-history.csv` 追加一行 `timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf,regression`；
+- **回归判定与前 N 次中位数比**：本次 P95 超过 `中位数 ×(1+JMETER_REGRESSION_PCT%)`（默认 20%，窗口 `JMETER_REGRESSION_N` 默认 5 次同形状运行）即 `regression=FAIL` 并**以退出码 1 结束**；只想记录不想失败时设 `JMETER_STRICT=0`，首轮无历史时记 `SKIP`。
 
-"P95 有没有回退"因此可以直接读文件比较，不必翻 git。
+"P95 有没有回退"因此可以直接读文件比较，不必翻 git，也不用只盯 300ms 这一条绝对线。
 
 ## 备份与恢复演练
 
@@ -329,6 +330,7 @@ powershell -File scripts\install-backup-task.ps1 -Uninstall
 ```
 
 - 有 `BACKUP_COPY_TO` 时会把成品拷到目标盘的 `seatflow/` 子目录，**比对 sha256 并在目标处再跑一次 `gunzip -t`** 才算成功；不一致留 `.mismatch` 并退出非 0。没设该变量时明确告警"这不是备份，是快照"，不会假装成功。
+- **本演示机没有离盘副本**（如实声明）：2026-11-02 复核 `Get-PhysicalDisk` 只有 1 块 NVMe（`C:`/`D:` 是同盘两个卷），`net use` 无映射网络位置，因此 `D:/_backups/seatflow` 与数据卷同生共死——**这台机器只承诺"可恢复性被演练过"，不承诺灾备**。要升级成真正的备份只需两步：接上任意其它介质，然后 `BACKUP_COPY_TO=<该介质路径> bash scripts/backup-mysql.sh`（机制已在不可写目标上验证过会明确 FAIL）。
 
 ## 停止与卸载
 
@@ -364,9 +366,12 @@ RETENTION_DAYS=90 bash scripts/archive-logs.sh  # 自定义窗口
 bash scripts/verify-release.sh              # 完整档：全部 8 步 + 备份与恢复演练，约 6.5 分钟
 bash scripts/verify-release.sh --fast       # 提交前默认：跳过备份演练与等待型断言，约 5 分钟
 bash scripts/verify-release.sh --smoke-only # 只改镜像/网关/配置时：静态+构建+部署+端口+冒烟，约 1.9 分钟
+PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast  # 追加第 9 步：P95 预算与回归判定（需 Prometheus 在跑）
 SMOKE_FAST=1 bash scripts/smoke-container.sh         # 只跑冒烟快档
 SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh  # 夜间档，含真实超时取消
 ```
+
+- `PERF_SNAPSHOT=1` 默认**不开**：快照依赖近期流量，空闲系统上只会得到 `SKIP`（噪声大于价值）。开启后 `perf-snapshot.sh` 返回 1（超预算/回退）会让整条门禁变红，返回 2（无数据）记 `SKIP` 不判失败。
 
 - 三档的取舍：越短的档跳过的越多，`--smoke-only` 不跑任何 JVM 测试，只适合镜像/网关/配置类改动；改到业务代码请用 `--fast`，发布前跑完整档。
 

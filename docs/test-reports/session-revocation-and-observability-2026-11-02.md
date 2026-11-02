@@ -80,7 +80,14 @@
 - **端口断言修正**：`check_published_ports` 原来把任何非管理端发布端口都判红，Prometheus overlay 的 `127.0.0.1:9091` 被误判（第一次完整档就因此 FAIL）。改为只禁止**非回环**发布，并用一次性探针容器双向验证：`0.0.0.0:18099->80` 判红并指名容器，删掉后判绿。
 - **踩到的两个小坑**：`for uri in $URIS` 会让 `/api/rooms/{roomId}/slots` 被花括号展开啃掉字符（改成数组）；`GET /api/reservations` 其实是 405，Micrometer 把它记到 `UNKNOWN` 标签下，所以快照里那条 NaN 是正确行为而不是查询坏了。
 
-## 9. 已知限制（如实记录）
+## 9. 收尾轮补充：快照进门禁、压测中位数回归、离盘介质复核
+
+- **快照作为第 9 步**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast` 端到端跑通，**PASS 292s**，快照阶段实测 `/api/users/me` 15.2ms、`/api/reservations` 85.0ms、`/api/auth/login` 222.6ms 全部在 500ms 预算内，`/api/rooms/{roomId}/slots` 因窗口内无样本记 SKIP（不判失败）。默认不开，`run_step` 新增 rc=99 → SKIP 的约定来区分"没数据"与"失败"。
+- **压测回归判定统一到中位数**：`run-jmeter.sh` 现在把本次 P95 与前 `JMETER_REGRESSION_N`（默认 5）次同形状运行的中位数比，超过 `×(1+JMETER_REGRESSION_PCT%)`（默认 20%）即 `regression=FAIL` 并退出 1。归档+回归块用 `sed` 抽出后在临时仓库跑四种情形：无历史 → `SKIP`/0；中位数 3380、本次 3437（上限 4056）→ `PASS`/0；本次 6000 → `FAIL`/1；`JMETER_STRICT=0` → 记录但不失败/0。
+- **离盘介质复核（决定 ① 走哪条分支）**：`Get-PhysicalDisk` 只有 `NVMe SAMSUNG MZVL4512HBLU-00BTW` 一块 512GB（`C:`/`D:` 是同盘两卷），`net use` 无任何映射位置，所以这台机器**当前不存在可用的离盘目标**。README 与需求文档据此改为明确声明"只承诺恢复被演练过，不承诺灾备"，并写清升级只需接上任意其它介质后设 `BACKUP_COPY_TO`。
+- 顺带修掉测试脚手架自身的一个问题：验证脚本片段时必须把片段用到的**所有**变量都设齐，否则 `set -u` 会让退出码反映的是"变量未定义"而不是被测逻辑（本轮第一次测回归判定就是四个用例全返回 1，实为 `DB_COUNT` 未设）。
+
+## 10. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。
 - 改密会把自己也踢下线（需要重新登录），这是设计而非缺陷；但没有"其它设备保持登录"的选项。

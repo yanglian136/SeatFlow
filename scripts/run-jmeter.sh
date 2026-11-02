@@ -381,16 +381,51 @@ if mkdir -p "$ARCHIVE_DIR"; then
         rm -f "$old"
         echo "pruned old archive: $(basename "$old")"
     done
-    [ -f "$HISTORY" ] || printf 'timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf\n' > "$HISTORY"
-    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+
+    # Compare against the median of the previous runs of the same shape, so a slow drift turns
+    # red instead of only the absolute 300ms line. Read the history before appending this run.
+    REGRESSION="SKIP"
+    REGRESSION_NOTE="no history"
+    HISTORY_N="${JMETER_REGRESSION_N:-5}"
+    HISTORY_PCT="${JMETER_REGRESSION_PCT:-20}"
+    if [ -f "$HISTORY" ]; then
+        PREV=$(awk -F, -v t="$THREADS" -v c="$CAPACITY" 'NR>1 && $2==t && $3==c { print $7 }' "$HISTORY" | tail -n "$HISTORY_N")
+        if [ -n "$PREV" ]; then
+            MEDIAN=$(printf '%s\n' "$PREV" | awk '
+                { a[NR] = $1 + 0 }
+                END {
+                    if (NR == 0) { print ""; exit }
+                    for (i = 1; i <= NR; i++)
+                        for (j = i + 1; j <= NR; j++)
+                            if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
+                    if (NR % 2) print a[(NR + 1) / 2]
+                    else print (a[NR / 2] + a[NR / 2 + 1]) / 2
+                }')
+            LIMIT=$(awk -v m="${MEDIAN:-0}" -v p="$HISTORY_PCT" 'BEGIN { printf "%.1f", m * (1 + p / 100) }')
+            REGRESSION_NOTE="median ${MEDIAN}ms of $(printf '%s\n' "$PREV" | wc -l | tr -d ' ') run(s), limit ${LIMIT}ms"
+            if [ -n "${MEDIAN:-}" ] && awk -v a="$P95" -v l="$LIMIT" 'BEGIN { exit !(a > l) }'; then
+                REGRESSION="FAIL"
+            elif [ -n "${MEDIAN:-}" ]; then
+                REGRESSION="PASS"
+            fi
+        fi
+    fi
+
+    [ -f "$HISTORY" ] || printf 'timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf,regression\n' > "$HISTORY"
+    printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$THREADS" "$CAPACITY" \
-        "$TOTAL" "$C200" "$C409" "$P95" "$RESULT" "$PERF_RESULT" >> "$HISTORY"
+        "$TOTAL" "$C200" "$C409" "$P95" "$RESULT" "$PERF_RESULT" "$REGRESSION" >> "$HISTORY"
     echo "history row appended: docs/test-reports/perf-history.csv"
+    echo "regression vs history: $REGRESSION ($REGRESSION_NOTE)"
 else
     echo "WARN: cannot create $ARCHIVE_DIR, skipping the archive (the rolling report was still written)"
 fi
 
 echo "JMeter result: $RESULT, perf=$PERF_RESULT (total=$TOTAL, 200=$C200, 409=$C409, db=$DB_COUNT, dbRemain=$DB_REMAIN, redisRemain=$REDIS_REMAIN, p95=${P95}ms)"
 if [ "$RESULT" != "PASS" ]; then
+    exit 1
+fi
+if [ "${JMETER_STRICT:-1}" = "1" ] && [ "$REGRESSION" = "FAIL" ]; then
+    echo "JMeter regression: P95 ${P95}ms exceeds ${REGRESSION_NOTE} (JMETER_STRICT=0 to record without failing)"
     exit 1
 fi

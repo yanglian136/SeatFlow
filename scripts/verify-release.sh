@@ -10,6 +10,7 @@ cd "$ROOT"
 
 SECRETS="$ROOT/secrets"
 SKIP_TESTS="${SKIP_TESTS:-0}"
+PERF_SNAPSHOT="${PERF_SNAPSHOT:-0}"
 JAVA_HOME="${JAVA_HOME:-}"
 MODE="full"
 case "${1:-}" in
@@ -26,7 +27,7 @@ case "${1:-}" in
         export SMOKE_FAST=1
         ;;
     --full|"") ;;
-    *) echo "usage: bash scripts/verify-release.sh [--fast | --smoke-only]" >&2; exit 2 ;;
+    *) echo "usage: [PERF_SNAPSHOT=1] bash scripts/verify-release.sh [--fast | --smoke-only]" >&2; exit 2 ;;
 esac
 START_MS="$(date +%s)"
 
@@ -47,6 +48,9 @@ run_step() {
     end="$(date +%s)"
     if [ $rc -eq 0 ]; then
         add_result "$name" "PASS" "$((end - start))s"
+    elif [ $rc -eq 99 ]; then
+        # Convention for "this step could not judge anything" (e.g. no traffic to measure).
+        add_result "$name" "SKIP" "$((end - start))s"
     else
         add_result "$name" "FAIL" "$((end - start))s"
         finish 1 "$name"
@@ -217,6 +221,20 @@ backup_and_drill() {
     bash scripts/backup-mysql.sh && bash scripts/verify-backup.sh
 }
 
+# Opt-in: PERF_SNAPSHOT=1 bash scripts/verify-release.sh
+# Off by default on purpose - the snapshot needs recent traffic, so on an idle stack it can only
+# report SKIP. Enabling it turns latency regressions into a failing release step.
+perf_snapshot_stage() {
+    local rc
+    bash scripts/perf-snapshot.sh
+    rc=$?
+    if [ "$rc" -eq 2 ]; then
+        echo "no Prometheus or no samples in the window; nothing to judge"
+        return 99
+    fi
+    return "$rc"
+}
+
 run_step "static checks (secrets + compose)" static_checks
 if [ "$MODE" = "smoke-only" ]; then
     add_result "unit tests" "SKIP" "-"
@@ -233,6 +251,11 @@ if [ "$MODE" = "full" ]; then
     run_step "backup + restore drill" backup_and_drill
 else
     add_result "backup + restore drill" "SKIP" "-"
+fi
+if [ "$PERF_SNAPSHOT" = "1" ]; then
+    run_step "perf snapshot (P95 budgets)" perf_snapshot_stage
+else
+    add_result "perf snapshot (P95 budgets)" "SKIP" "set PERF_SNAPSHOT=1"
 fi
 
 echo "mode: $MODE"
