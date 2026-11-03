@@ -53,8 +53,12 @@ _lib_login_once() {
         echo "admin-auth: captcha code missing in Redis for $cid" >&2
         return 1
     fi
-    $CURL -X POST "$API/auth/admin/login" -H 'Content-Type: application/json' \
-        -d "{\"studentNo\":\"$ADMIN_STUDENT_NO\",\"password\":\"$1\",\"captchaId\":\"$cid\",\"captchaCode\":\"$code\"}"
+    # The JSON arrives on stdin: `-d '{"password":…}'` leaves the admin password in curl's own
+    # argv on the host, which any local process can read - the same class as the docker exec
+    # `-e MP="$(cat …)"` sites fixed in the other scripts.
+    printf '{"studentNo":"%s","password":"%s","captchaId":"%s","captchaCode":"%s"}' \
+        "$ADMIN_STUDENT_NO" "$1" "$cid" "$code" |
+        $CURL -X POST "$API/auth/admin/login" -H 'Content-Type: application/json' --data-binary @-
 }
 
 _lib_login_body() {
@@ -96,9 +100,9 @@ lib_admin_login() {
 
     if printf '%s' "$body" | grep -q '"passwordChangeRequired":true'; then
         newpw="Admin@$(printf '%s' "$pw" | sha256sum | cut -c1-16)"
-        body="$($CURL -X PUT "$API/users/me/password" -H "Authorization: Bearer $token" \
-            -H 'Content-Type: application/json' \
-            -d "{\"oldPassword\":\"$pw\",\"newPassword\":\"$newpw\"}")"
+        body="$(printf '{"oldPassword":"%s","newPassword":"%s"}' "$pw" "$newpw" |
+            $CURL -X PUT "$API/users/me/password" -H "Authorization: Bearer $token" \
+                -H 'Content-Type: application/json' --data-binary @-)"
         if ! printf '%s' "$body" | grep -q '"code":0'; then
             echo "admin-auth: forced password change failed: $(printf '%s' "$body" | head -c 200)" >&2
             return 1
