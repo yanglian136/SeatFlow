@@ -12,7 +12,8 @@
 | 集成测试（真实 MySQL + Redis） | `bash scripts/test-integration.sh` | 27 条全通过（新增登出 1 条、强制改密/踢下线 3 条） |
 | 密钥/端口门禁 | `bash scripts/check-secrets.sh` | 13 项通过（新增 observability overlay 只绑回环） |
 | 前端 | `npm run build`（vue-tsc + vite） | 通过，产物 1.14MB / gzip 377KB |
-| 一键交付验收（发布级） | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh` | **PASS，总 367s，9 个阶段全绿**（见 §10 分步耗时） |
+| 一键交付验收（发布级） | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh` | **最新一轮 PASS 470s，9 个阶段全绿**（见 §14 分步耗时；更早一轮为 367s） |
+| 时刻矩阵（纯 bash） | `bash scripts/test-slot-window.sh` | PASS 1792 例 / 5.7s；`SWEEP=fast` 220 例 / 1.3s，已挂进门禁静态阶段 |
 | 提交前档 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast` | PASS 292s（快照 3 测 1 SKIP） |
 | 压测回归 | `bash scripts/run-jmeter.sh` ×2 | 3670ms（建基线）→ 3386ms（对中位数判 PASS），零超卖 |
 | 容器冒烟（完整档） | `bash scripts/smoke-container.sh` | PASS，七条链路 + 网关头 + 指标抓取 |
@@ -118,6 +119,19 @@
 - **修法**：新增 `future_grid <step> <count>`，把"栅格、日期、可容纳槽位数"收在一处：窗口头取"至少领先 120s 的下一个整点栅格"，当天放不下 `count` 个就按当天剩余时间裁剪槽位数，连一个都放不下时整体挪到次日 `00:00` 之后再保持 120s 领先——因此窗口永远落在同一天，且窗口头永远在 1~12 分钟内（提醒链路要求 `<= 30` 分钟内命中 `reminder.beforeMinutes`）。违约链路原先靠"时段恰好在 10~25 分钟后开始"来满足"临近取消算违约"，跨零点挪到次日就不成立了，改为在该链路内临时把 `freeCancelBeforeMinutes` 提到 1440、三次取消后立即恢复并断言恢复成功（与超时链路临时借 `checkinAfterMinutes` 的既有做法一致）。
 - **验证状态（如实）**：`future_grid` 的边界数学用脚本里同一份实现做了 8 个时点的逐一核对（14:07 / 22:58 / 23:12 / 23:31 / 23:48 / 23:58 / 23:59:30 / 00:00:30），所有输出都满足"同一天、领先 ≥120s、槽位数够用"；`bash -n` 通过。**跨天场景的端到端冒烟与完整档还没跑**——复跑时本机 Docker Desktop 已被关闭（引擎 socket 不存在），需要引擎起来后由 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh` 补齐发布级结论。
 - 退出码语义不变：`0` 全绿、`1` 超预算或真回退、`2` 不可达或整轮无样本；`P95_BUDGET_MS=1` 仍稳定判红（rc=1，4 项 breach），安静窗口仍逐字节不动 tsv。
+
+## 14. 收尾轮补充：把"时刻"变成可测维度，阈值改为有据可依
+
+§13 的跨零点缺陷只靠 8 个手工时点验证过，这轮把它做成有回归测试的东西。
+
+- **抽成纯函数**：`future_grid` 从冒烟脚本移入 `scripts/lib-slot-window.sh`，签名 `future_grid <步长> <想要点数> <至少几个点> [伪造 now]`。第三个参数是关键——原语只有"想要 10 个点"，无法区分"当天只剩 6 个也够用"和"必须顺延到次日"，因为三条链路各自消费的栅格点数不同（提醒 1 个、超时 2 个、违约 4 个）。这个参数是被一次真失败逼出来的：第一版只做"整窗顺延到次日"，完整档跑到提醒链路就报 `no in-site notification row after 100s`——当时窗口被顺延到次日 00:10，比"现在"晚了约 40 分钟，而扫描只看开始前 30 分钟，断言对象直接落到了扫描窗口之外。
+- **时刻矩阵**：`scripts/test-slot-window.sh` 对 22:40~00:40 逐分钟、23:55~00:05 逐 5 秒，再把同一批时刻按"昨天"跑一遍（覆盖不同星期几的日期长度），四种窗口形状共 **1792 例，5.7s 跑完**。五条不变量：头节点与 `endTime` 同一天、至少领先 120s、`head % step == 0`、`slots >=` 该链路消费数（提醒 1 / 超时 2 / 违约 4）、领先不超过**实测上限**（两天、13 秒步长扫出的最坏值：reminder 1320s@23:38、violation 1620s@23:33、expire 1020s@23:43、single 720s@23:48；上限取整档，且 reminder 的 1800s 还受产品侧 `reminder.beforeMinutes=30` 约束）。
+- **反向验证（用例会红）**：两次。① 把 `slots=$(( (room - 1) / step ))` 改成 `slots=$(( room / step ))`（去掉"endTime 不能正好落在午夜"那道保护），矩阵立刻 `FAIL` 42 例并打印出错窗口，例如 `window="2026-11-03 23:10 00:00 ... 10"`——正是当初 `30014` 的形状；恢复后 `PASS`。② 我自己先写了一条"领先 ≤ `count*step+120`"的推理性断言，矩阵在 23:50 的 `single-slot-head` 上判红（实测 600s > 推出的 420s），因为跨零点顺延那支本来就会把头部推到次日零点——于是把这条换成上面实测出来的上限。**这条红的价值在于：它约束的是真实行为，不是我以为的行为。**
+- **为速度重写实现**：初版矩阵 220 例要 2 分钟——瓶颈不是算法而是 fork：`date` 在本机约 200ms/次，`$(...)` 也 fork。改为 `printf %()T`（bash 内置 strftime）+ `read` 拆字段 + 参数展开取列，并在测试里用 `__future_grid_into` 直接赋值。**等价性核对**：与改写前的 `date` 版实现做 39 个午夜边界 epoch 的逐字段对比，0 差异；另实测 bash 内置 strftime 与 GNU `date` 在本机同zone同值（`+0800`），排除了时区口径漂移。
+- **深夜分支不必等深夜**：冒烟违约链路新增"伪造时钟打真接口"的断言——用模拟 23:20 与 23:50 生成的两种窗口（当天裁剪、次日顺延）真调批量接口，实测 `created:6` 与 `created:10` 均通过；同一脚本另证旧形状 `23:50 -> 00:40` 返回 `{"code":30014,...}`。矩阵已挂进 `verify-release.sh` 静态阶段（`SWEEP=fast`，220 例约 1.5s），三档验收都覆盖。
+- **`calibrate-perf-thresholds.sh`**：按 `threads×capacity` 分组算"偏离中位数"与"两两相差"上界，并列出快照各 uri 的实测样本数。当前读数：`20x50` 两两 ≤8.1% / 偏离中位数 ≤4.0%，`200x50` 同量级（每组仅 2 行，n=2 看不见离群值，只能当下界）；Prometheus 侧 15m 窗口实测 `/api/reservations` 15 笔、`/api/users/me` 2 笔、`/api/auth/login` 2 笔。**结论写清楚**：20% 约为实测两两噪声带的 2.5 倍、`MIN_SAMPLES=20` 在冒烟档位必然跳过回归比对——两个数从"拍的"变成"有实测但样本薄"，等每组 ≥5 行再重算；脚本只报告不判红，否则历史短的时候只会教会别人把它关掉。
+- **完整档复跑（覆盖本轮全部改动）**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh` → **PASS 470s，9 个阶段全绿**：静态 31s（含 `SWEEP=fast` 时刻矩阵 220 例）/ 单测 50s / 集成+门禁 124s / 构建 22s / 部署健康 17s / 端口 3s / 冒烟 153s / 备份+恢复演练 52s / P95 快照 16s。第 9 步这次**四个 uri 全部实测到值**（`/api/users/me` 12.5ms、`/api/rooms/{id}/slots` 33.3ms、`/api/reservations` 102.9ms、`/api/auth/login` 201.0ms，`quiet=0`），都在 500ms 预算内，四项都标注 `regression check skipped (< 20 samples)`——冒烟级流量下不做回归比对，这是设计而不是遗漏；`uri=UNKNOWN` 为 0。`perf-snapshot.tsv` 已转为 6 列新格式（含 `samples` 列）。
+- **发布级结论覆盖范围**：这次 470s 覆盖到 `61ef22c` 之后的三次改动（快照判定加固 + 时刻矩阵与阈值校准 + Dockerfile 去掉 syntax 指令与静态阶段矩阵接入）。上一轮 367s 的结论对应的提交已不再是他；把它当历史基线看，不要当当前发布结论。
 
 ## 12. 已知限制（如实记录）
 

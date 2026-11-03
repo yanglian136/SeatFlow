@@ -167,6 +167,10 @@ static_checks() {
     docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet || return 1
     docker compose -f docker-compose.yml -f docker-compose.observability.yml config --quiet || return 1
     echo "compose files parse cleanly"
+    # Fork-free and ~1.5s, so every tier pays for it. The smoke's time-of-day arithmetic otherwise
+    # only gets exercised at whatever minute the run happens to start - which is how a window
+    # straddling midnight stayed invisible until someone verified a release at 23:1x.
+    SWEEP=fast bash scripts/test-slot-window.sh || return 1
 }
 
 unit_tests() {

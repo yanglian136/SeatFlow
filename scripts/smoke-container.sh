@@ -21,6 +21,8 @@ SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
 # shellcheck source=scripts/lib-admin-auth.sh
 . "$ROOT/scripts/lib-admin-auth.sh"
+# shellcheck source=scripts/lib-slot-window.sh
+. "$ROOT/scripts/lib-slot-window.sh"
 KEEP_DATA="${KEEP_DATA:-0}"
 # SMOKE_FAST=1  - skip assertions that only prove a scheduler eventually fires (reminder scan).
 #                 State assertions (booking, counters, waitlist promotion, check-in) all stay.
@@ -280,9 +282,9 @@ flow_reminder() {
     local window wdate start_hhmm rid slots_json slot resp rows waited created body checkin_code
     # reminder.beforeMinutes is 30 and the scan runs every 60s, so the slot has to start within the
     # next half hour: the first grid point of future_grid is at most one step (10 min) ahead.
-    window="$(future_grid 600 4)"
+    window="$(future_grid 600 4 1)"
     wdate="$(window_date "$window")"
-    start_hhmm="$(printf '%s' "$window" | cut -d' ' -f2)"
+    start_hhmm="$(window_start_hhmm "$window")"
     rid="$(make_room "$ROOM_REMIND" "SMOKE-R-$TAG" "00:00" "23:59")" || return 1
     created="$(make_slots_on "$rid" "$window" 10 3)"
     [ "${created:-0}" -ge 1 ] || { fail "reminder room: no slots created (window: $window)"; return 1; }
@@ -351,47 +353,14 @@ flow_reminder() {
     SLOT_IDS+=("$slot")
 }
 
-future_grid() {
-    # future_grid <step_seconds> <count> -> "<date> <start HH:MM> <end HH:MM> <start_epoch> <slots>"
-    # The batch endpoint rejects a window whose endTime is not after its startTime (30014), so the
-    # grid points a flow uses must all sit on ONE date. Late in the evening the window that starts
-    # on the next grid point no longer fits before midnight, so the count is trimmed to what does
-    # fit; when even one slot does not fit, the head moves just past midnight. Either way the head
-    # stays within one step of "now", which the reminder and expire flows depend on.
-    local step="$1" count="${2:-1}" now head midnight room slots end
-    now="$(date +%s)"
-    # 120s of slack: a grid point only a second or two ahead can start while the booking request is
-    # still in flight, and the app refuses a reservation for a slot that has already begun.
-    head=$(( (now + 120) / step * step + step ))
-    midnight="$(date -d "$(date -d "$(date -d "@$now" +%F) + 1 day" +%F) 00:00" +%s)"
-    room=$(( midnight - head ))
-    # minus one second: slots == room/step exactly would put endTime on midnight, i.e. on the next
-    # date, which is the very thing this helper exists to avoid (and past the room's 23:59 close).
-    slots=$(( (room - 1) / step ))
-    [ "$slots" -gt "$count" ] && slots="$count"
-    if [ "$slots" -lt 1 ]; then
-        head="$midnight"
-        slots="$count"
-        # One minute before midnight would land the head only 60s ahead, inside the booking latency,
-        # so keep stepping until the same 120s slack the in-date branch gets is restored.
-        while [ $(( head - now )) -lt 120 ]; do head=$(( head + step )); done
-    fi
-    end=$(( head + slots * step ))
-    printf '%s %s %s %s %s' "$(date -d "@$head" +%F)" "$(date -d "@$head" +%H:%M)" "$(date -d "@$end" +%H:%M)" "$head" "$slots"
-}
-
 make_slots_on() {
     # make_slots_on <roomId> <window> <duration_minutes> <capacity> -> prints the created count.
-    # The date comes from the window (future_grid), not from $TODAY, so the batch call cannot ask
-    # for a window that ends on the next date.
+    # The date comes from the window (future_grid in lib-slot-window.sh), never from $TODAY, so the
+    # batch call cannot be handed a window that ends on the next date.
     local resp
     resp="$($CURL -X POST "$API/admin/slots/batch" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' \
-        -d "{\"roomId\":$1,\"startDate\":\"$(printf '%s' "$2" | cut -d' ' -f1)\",\"endDate\":\"$(printf '%s' "$2" | cut -d' ' -f1)\",\"weekdays\":[1,2,3,4,5,6,7],\"startTime\":\"$(printf '%s' "$2" | cut -d' ' -f2)\",\"endTime\":\"$(printf '%s' "$2" | cut -d' ' -f3)\",\"durationMinutes\":$3,\"capacity\":$4}")"
+        -d "{\"roomId\":$1,\"startDate\":\"$(window_date "$2")\",\"endDate\":\"$(window_date "$2")\",\"weekdays\":[1,2,3,4,5,6,7],\"startTime\":\"$(window_start_hhmm "$2")\",\"endTime\":\"$(window_end_hhmm "$2")\",\"durationMinutes\":$3,\"capacity\":$4}")"
     json_field created "$resp"
-}
-
-window_date() {
-    printf '%s' "$1" | cut -d' ' -f1
 }
 
 slot_date_at() {
@@ -399,7 +368,7 @@ slot_date_at() {
     # window head + point*step. The list is flattened one field per line first so the id can be
     # read from the neighbouring field, which is how the other slot lookups here work.
     local want
-    want="$(date -d "@$(( $(printf '%s' "$2" | cut -d' ' -f4) + $3 * $4 ))" +%H:%M)"
+    want="$(grid_hhmm_at "$2" "$3" "$4")"
     printf '%s' "$1" | tr ',' '\n' | grep -B1 "\"startTime\":\"$want\"" | grep '"slotId"' | head -1 \
         | sed -n 's/.*"slotId":\([0-9]*\).*/\1/p'
 }
@@ -422,7 +391,7 @@ flow_expire_nightly() {
         $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
         return 1
     }
-    window="$(future_grid 300 6)"
+    window="$(future_grid 300 6 2)"
     created="$(make_slots_on "$rid" "$window" 5 1)"
     [ "${created:-0}" -ge 2 ] || {
         fail "expire: expected >=2 five-minute slots, got '${created:-0}' (window: $window)"
@@ -434,7 +403,7 @@ flow_expire_nightly() {
     # request lands.
     s="$(slot_date_at "$slots_json" "$window" 1 300)"
     [ -z "$s" ] && {
-        fail "expire: no slot at the first grid point after $(printf '%s' "$window" | cut -d' ' -f2) (window: $window)"
+        fail "expire: no slot at the first grid point after $(window_start_hhmm "$window") (window: $window)"
         $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"checkinAfterMinutes\":$before}" >/dev/null
         return 1
     }
@@ -473,10 +442,11 @@ flow_expire_nightly() {
 
 flow_violation_unban() {
     local rid created window slots_json s res_i vrow n banned refused probe after unban uname cfg before_free restored_free off
+    local shift_rid sim_hhmm sim_now sim_window sim_created
     [ -n "$ROOM_WAIT_ID" ] || { fail "violation: waitlist room id unavailable for the post-unban probe"; return 1; }
     [ -n "$USER_B_ID" ] || { fail "violation: student B id unavailable"; return 1; }
     rid="$(make_room "SmokeBan$TAG" "SMOKE-B-$TAG" "00:00" "23:59")" || return 1
-    window="$(future_grid 300 10)"
+    window="$(future_grid 300 10 4)"
     # A cancel is late when it lands inside freeCancelBeforeMinutes of the slot start. The default
     # of 30 only holds while the slots sit 10-25 minutes ahead, and past ~23:10 the grid has to move
     # a whole day forward to stay on one date - so the window is borrowed for the length of this
@@ -496,6 +466,28 @@ flow_violation_unban() {
         return 1
     fi
     slots_json="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/slots?roomId=$rid&date=$(window_date "$window")")"
+
+    # The two shapes that used to break, asserted against the real endpoint because 30014 only ever
+    # shows up in its response: a window trimmed to fit what is left of today, and one pushed past
+    # midnight. The clock is faked because a release run cannot wait until 23:50 to find out.
+    shift_rid="$(make_room "SmokeShift$TAG" "SMOKE-SH-$TAG" "00:00" "23:59")" || {
+        $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"freeCancelBeforeMinutes\":$before_free}" >/dev/null
+        return 1
+    }
+    for sim_hhmm in "23:20" "23:50"; do
+        sim_now="$(date -d "$(date +%F) $sim_hhmm" +%s)"
+        # Keep the simulated clock in the future: once the real run itself happens after 23:20,
+        # "late tonight" would otherwise mean this morning.
+        [ "$sim_now" -le "$(printf '%(%s)T' -1)" ] && sim_now=$(( sim_now + 86400 ))
+        sim_window="$(future_grid 300 10 4 "$sim_now")"
+        sim_created="$(make_slots_on "$shift_rid" "$sim_window" 5 1)"
+        if [ "${sim_created:-0}" -lt 4 ]; then
+            fail "violation: the window a simulated $sim_hhmm clock produces was rejected (created='${sim_created:-0}', window: $sim_window)"
+            $CURL -X PUT "$API/admin/config" -H "Authorization: Bearer $ATOK" -H 'Content-Type: application/json' -d "{\"freeCancelBeforeMinutes\":$before_free}" >/dev/null
+            return 1
+        fi
+        step "violation: simulated $sim_hhmm window accepted: $(window_date "$sim_window") $(window_start_hhmm "$sim_window")..$(window_end_hhmm "$sim_window"), $sim_created slots"
+    done
 
     # Three late cancels hit the violation threshold and ban the account - this ban state is
     # precisely what leaked between runs earlier.

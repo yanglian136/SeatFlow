@@ -317,6 +317,21 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 
 "P95 有没有回退"因此可以直接读文件比较，不必翻 git，也不用只盯 300ms 这一条绝对线。
 
+### 阈值与时间窗口也要被测
+
+两个 20（`JMETER_REGRESSION_PCT=20%`、`MIN_SAMPLES=20`）和一个"从现在起 n 个栅格点"的算法，都是会在夜里或压测后悄悄出错的代码，所以都有对应的检查：
+
+```bash
+SWEEP=full bash scripts/test-slot-window.sh        # 时刻矩阵，约 5s / 1792 例
+bash scripts/calibrate-perf-thresholds.sh          # 用实测噪声带回答阈值该是多少
+```
+
+- `scripts/lib-slot-window.sh` 把时段窗口算成纯函数（`future_grid <步长> <想要点数> <至少几个点> [伪造 now]`），冒烟三条"相对现在"的链路都用它；批量接口拒绝 `endTime <= startTime`（`30014`），跨零点的窗口就是这么炸的。
+- `scripts/test-slot-window.sh` 对 22:40~00:40 逐分钟、23:55~00:05 逐 5 秒、并额外跑一遍"昨天同一刻"，断言五条不变量：① 窗口头与 `endTime` 同一天；② 至少领先 120s；③ `head % step == 0`（栅格对齐）；④ 点数够该链路消费（提醒 1、超时 2、违约 4）；⑤ 领先不超过**实测上限**（全量扫描两天、13 秒步长得 reminder 1320s、violation 1620s、expire 1020s、single 720s，断言值各留一档余量）。已反向验证两次会红：去掉 `(room - 1) / step` 的 `-1` → 42 例判红并打印出错窗口；把上限写成我自推的 `count*step+120` → 立刻在 23:50 的 `single-slot-head` 上判红（实测 600s > 420s），说明矩阵卡的是真实行为而不是我的推测。
+- 这个矩阵跑在 `verify-release.sh` 的**静态阶段**（`SWEEP=fast`，约 1.5s），三档验收都覆盖；纯 bash 不碰 Docker 与网络。
+- 冒烟本身还会用**伪造时钟**打一次真接口：把模拟 23:20 / 23:50 得到的两种窗口（当天裁剪、次日顺延）交给批量接口，断言各自建成（实测 `created:6` 与 `created:10`），而旧代码那种 `23:50 -> 00:40` 直接返回 `30014`。深夜那条分支不再只能等真到深夜才被发现。
+- `calibrate-perf-thresholds.sh` 按 `threads×capacity` 分组算"偏离中位数"与"两两相差"，再列出 Prometheus 各 uri 在窗口内的真实样本数。当前实测：压测两两相差 ≤8.1%、偏离中位数 ≤4.0%（每组仅 2 行，只能当下界）；快照侧一轮冒烟每 uri 只有 1~15 笔。所以 20% 约为实测噪声带的 2.5 倍、`MIN_SAMPLES=20` 在冒烟档位会跳过回归比对——**这两个数现在是"有数据但样本薄"，不是拍脑袋，也不是已校准定论**；等每组攒到 ≥5 行再按同一脚本重算。
+
 ## 备份与恢复演练
 
 AOF 只保活节点重启，**不等于备份**。卷被误删或损坏时只剩 MySQL，所以备份必须独立存在并且被演练过。
@@ -665,8 +680,11 @@ SeatFlow/
 │   ├── install-backup-task.ps1   # 每日备份计划任务安装器（需你确认后自行运行）
 │   ├── seed-demo.sh              # 演示数据（Demo 房 / demo 账号），PURGE=1 清除
 │   ├── lib-admin-auth.sh         # 冒烟/seed 共用的管理员登录（含首登强制改密轮换）
+│   ├── lib-slot-window.sh        # 纯函数：把"从现在起 n 个栅格点"算成同一天的时段窗口
+│   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
 │   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
 │   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
+│   ├── calibrate-perf-thresholds.sh  # 用实测噪声带回答"20% / MIN_SAMPLES=20 该是多少"
 │   ├── migrate-db.sh             # 旧卷幂等补列（V2.4 user.password_change_required）
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
