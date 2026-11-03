@@ -19,6 +19,39 @@ cd "$ROOT"
 SECRETS="$ROOT/secrets"
 NO_OBSERVABILITY="${NO_OBSERVABILITY:-0}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT:-25}"
+# The engine has wedged repeatedly on this machine during image work, and `docker compose up` then
+# hangs forever instead of failing. Every engine-bound call is timeboxed.
+COMPOSE_TIMEOUT="${COMPOSE_TIMEOUT:-600}"
+
+compose_up() {
+    local label="$1"; shift
+    local rc
+    timeout "$COMPOSE_TIMEOUT" docker compose "$@"
+    rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo "up-demo: TIMEOUT after ${COMPOSE_TIMEOUT}s: $label" >&2
+        if ! timeout "$PROBE_TIMEOUT" docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+            echo "up-demo: the Docker engine stopped answering during '$label'; restart Docker Desktop" >&2
+        fi
+        return 1
+    fi
+    [ "$rc" -eq 0 ] || echo "up-demo: FAILED ($rc): $label" >&2
+    return "$rc"
+}
+
+wait_scraped() {
+    # wait_scraped <url> -> success once Prometheus reports the smoke scale label. Two reasons it
+    # may not answer yet: the recreated container still has to load its config, and the label only
+    # becomes queryable after the first successful scrape of the app. Matching on the *value* (not
+    # the word "scale") is deliberate - /api/v1/label/scale/values returns values, not key names.
+    local url="$1" i body
+    for i in $(seq 1 "${SCRAPE_WAIT_TRIES:-20}"); do
+        body="$(timeout 10 curl -s "$url" 2>/dev/null || true)"
+        case "$body" in *'"smoke"'*) return 0 ;; esac
+        sleep 3
+    done
+    return 1
+}
 
 if ! timeout "$PROBE_TIMEOUT" docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
     echo "up-demo: the Docker engine is not answering; start/restart Docker Desktop and try again" >&2
@@ -66,10 +99,10 @@ wait_healthy() {
 
 echo "up-demo: compose ${FILES[*]}"
 # MySQL first: an existing volume can predate the columns the current image expects.
-docker compose "${FILES[@]}" up -d mysql redis || exit 1
+compose_up "start mysql/redis" "${FILES[@]}" up -d mysql redis || exit 1
 wait_healthy seatflow-mysql || exit 1
 bash scripts/migrate-db.sh || exit 1
-docker compose "${FILES[@]}" up -d || exit 1
+compose_up "up -d (all services)" "${FILES[@]}" up -d || exit 1
 
 for c in seatflow-mysql seatflow-redis seatflow-app seatflow-admin; do
     wait_healthy "$c" || exit 1
@@ -79,8 +112,20 @@ if [ "$NO_OBSERVABILITY" != "1" ]; then
     # editing monitoring/prometheus.yml leaves a running Prometheus serving the old scrape targets.
     # perf-snapshot.sh reads only scale="smoke" series, which is exactly the kind of change that
     # would then idle in step 9 - recreate the container so the file on disk is the file in use.
-    docker compose "${FILES[@]}" up -d --force-recreate prometheus || exit 1
+    compose_up "recreate prometheus" "${FILES[@]}" up -d --force-recreate prometheus || exit 1
     wait_healthy seatflow-prometheus || echo "up-demo: prometheus is not healthy; step 9 will report SKIP"
+    # This script exists so step 9 has data. Finish by proving it: the recreated Prometheus must
+    # actually expose the scale-labelled series that perf-snapshot.sh filters on. Anything less and
+    # the gate reports SKIP for a reason nobody looks for again.
+    PROM_URL="${PROM_URL:-http://127.0.0.1:9091}"
+    if wait_scraped "$PROM_URL/api/v1/label/scale/values"; then
+        echo "up-demo: Prometheus exposes the scale labels - step 9 has a data source"
+    else
+        echo "up-demo: WARNING - Prometheus answers but exposes no scale labels." >&2
+        echo "           step 9 will idle on an empty window. Check:" >&2
+        echo "             curl -s $PROM_URL/api/v1/targets | grep -o '\"instance\":\"[^\"]*\"'" >&2
+        echo "             docker logs --tail 30 seatflow-prometheus" >&2
+    fi
 fi
 
 echo
