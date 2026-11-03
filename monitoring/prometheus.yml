@@ -11,3 +11,26 @@ scrape_configs:
     scrape_timeout: 10s
     static_configs:
       - targets: ["app:8080"]
+        labels:
+          scale: smoke
+
+  # The load harness (scripts/run-jmeter.sh) runs a second, isolated JVM on the host so the stress
+  # traffic does not touch the demo stack or its data. That JVM's counters are what a P95 comparison
+  # after a load run has to read, so they are scraped here and labelled apart - without this the
+  # snapshot would either see no load samples at all or mix them with the container's own traffic.
+  #
+  # The target is DOWN whenever no load run is in progress; that is expected and costs nothing but a
+  # stale `up` metric. host.docker.internal resolves to the host from inside the Compose network
+  # (verified on this machine: a probe served on 0.0.0.0:18099 was reachable as
+  # http://host.docker.internal:18099/).
+  - job_name: seatflow-app-load
+    metrics_path: /actuator/prometheus
+    scrape_interval: 5s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ["host.docker.internal:18082"]
+        labels:
+          # Overriding `instance` keeps the two scales addressable by one stable label even if the
+          # host port moves; perf-snapshot.sh filters on exactly this value.
+          instance: "load:18082"
+          scale: load

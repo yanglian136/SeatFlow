@@ -133,6 +133,22 @@
 - **完整档复跑（覆盖本轮全部改动）**：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh` → **PASS 470s，9 个阶段全绿**：静态 31s（含 `SWEEP=fast` 时刻矩阵 220 例）/ 单测 50s / 集成+门禁 124s / 构建 22s / 部署健康 17s / 端口 3s / 冒烟 153s / 备份+恢复演练 52s / P95 快照 16s。第 9 步这次**四个 uri 全部实测到值**（`/api/users/me` 12.5ms、`/api/rooms/{id}/slots` 33.3ms、`/api/reservations` 102.9ms、`/api/auth/login` 201.0ms，`quiet=0`），都在 500ms 预算内，四项都标注 `regression check skipped (< 20 samples)`——冒烟级流量下不做回归比对，这是设计而不是遗漏；`uri=UNKNOWN` 为 0。`perf-snapshot.tsv` 已转为 6 列新格式（含 `samples` 列）。
 - **发布级结论覆盖范围**：这次 470s 覆盖到 `61ef22c` 之后的三次改动（快照判定加固 + 时刻矩阵与阈值校准 + Dockerfile 去掉 syntax 指令与静态阶段矩阵接入）。上一轮 367s 的结论对应的提交已不再是他；把它当历史基线看，不要当当前发布结论。
 
+## 15. 收尾轮补充：矩阵进门禁、尺度分开、压测后真的比对上了
+
+- **调用点同步断言（立即做①）**：`test-slot-window.sh` 现在自己 `grep` 冒烟脚本里的 `future_grid <步长> <点数> <最少点数>` 字面量，与 `SHAPES` 双向比对：冒烟调了而矩阵没有 → 判红；矩阵标了 `source=smoke` 但已无人调用 → 判红；另外还拦住"用变量当参数"这种会悄悄绕过检查的写法。反向验证：把违约链路改成 `future_grid 300 12 6` → `FAIL the smoke calls future_grid 300 12 6, and no matrix shape covers it`；两处调用全改 → 同时报 `FAIL matrix shape "violation-late-cancel" (300 10 4) is no longer called by the smoke`；恢复后 `call-site sync: ok (3 distinct window shape(s) used by the smoke, all covered)`，`SWEEP=fast` 220 例随门禁静态阶段每档执行（本轮 `--fast` 日志可见该行；14:12 的完整档 470s 那次跑在这条断言之前，只有矩阵 220 例）。
+- **压测的样本原来根本读不到（近期做②的前置）**：`run-jmeter.sh` 跑的是**宿主机上的独立 JVM**（隔离 MySQL/Redis，避免污染演示数据），而 Prometheus 只抓容器 `app:8080`——所以"压测后立刻快照"这条路径即使写了也只会 `NO DATA`。改法：`monitoring/prometheus.yml` 增加 `seatflow-app-load` 采集任务（`host.docker.internal:18082`，5s 一次），给两条序列打上 `scale=smoke / scale=load` 标签；`perf-snapshot.sh` 按 `PROM_SCALE` 过滤（默认 `smoke`），基线文件也按尺度分开（`perf-snapshot-load.tsv` vs `perf-snapshot.tsv`），**避免拿 100ms 的冒烟行去和 4000ms 的压测行互相当基线**。配置改动需重启 Prometheus 才生效（实测：未重启时 `count(...{scale="smoke"})` 为空，重启后立刻有值）。
+- **我自己引入的两个坑（都靠实测暴露）**：① 拼接 selector 时漏了逗号，`{uri="/api/x"scale="smoke"}` 是不合法 PromQL，于是所有查询静默返回空 → 快照永远 `NO DATA`；手敲一条带逗号的查询拿到 `77.9 笔 / 0.42ms` 才定位到。② `set -euo pipefail` 下，未加 `|| SNAP_RC=$?` 的快照调用把它自己的退出码 2 直接变成了整条压测脚本的退出码。同类问题还有三处：MySQL 就绪检查只发 `SELECT 1`，被上一轮遗留的实例应答（改为核对 `@@port` + `@@datadir`，并处理 MySQL 回报的双反斜杠路径）；schema 导入失败被静默忽略（改为显式失败）；负载跑完之后任何一个客户端读失败会连整轮结果一起丢掉（改为标记"未能读取"并判 FAIL，绝不补 0）。另外把失败日志留在 `D:/_tools/seatflow-jmeter-failure`——正是这条改动当场抓出 `C409` 为空：20 线程 / 50 席位没有 409，属于合法值，不该当"不可用"。
+- **两条尺度都真的执行过回归比对了**（此前从未发生过）：
+  - 冒烟尺度：造两轮分散流量 → 快照#1 `110 笔 / 973.8ms，no comparable baseline` → 快照#2 `146 笔 / 920.1ms，previous 973.8ms (-5.5%)`，两侧样本均 ≥ `MIN_SAMPLES=20`，比对分支第一次在真实数据上跑通。
+  - 压测尺度：加入 4 轮 settle（含 409 预约尝试，使热写路径的序列至少被采到两次）后，200 线程那一轮输出 `snapshot (load scale): exit 0`，`/api/users/me 35.2ms，previous 33.2ms (+6.0%)`、`50 笔`。
+- **压测历史由 4 行增至 9 行，中位数门限第一次显形**：`200/50` 组现有 3670 / 3386 / 4617 / 4376 四条，median 3933.5ms、20% 上限 4720.2ms；其中 `4617ms` 那一轮被自己判了 `regression=FAIL`（对中位数 +30.9%），下一轮 `4376ms` 判 `PASS`。这既证明中位数判定在起作用，也说明 §14 里"实测噪声带 ≤8.1%"确实只是 n=2 的下界——本机单轮之间的波动可以到 30%，`JMETER_REGRESSION_PCT=20` 还需要按这几条新数据重算（脚本已就绪）。
+- **冒烟/门禁的一个真实脆弱点**：`/api/auth/captcha` 有按 IP 的限流（实测连打 40 次出现 `HTTP 429`，响应体没有 `captchaId`），而 `lib-admin-auth.sh` 原来只对 `10005` 重试，于是把限流报成"你是不是在控制台改过密码"。现在 `_lib_captcha_id` 对空 id/限流退避重试（最多 4 次、间隔 15s）并打印真实响应片段；学生侧登录本来就不走验证码，不受影响。
+
+- **本轮发布级结论仍未覆盖最后这批改动（如实说明）**：18:00 那次 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast` 跑完前三档全绿（静态 12s 含矩阵+同步断言 / 单测 55s / 集成 156s），**停在 `image build`：Docker 引擎无响应，门禁的存活探测 26 秒内就报 `the Docker engine is not answering ... restart Docker Desktop`**（这正是该探测存在的意义——不再静默挂 20 分钟）。因此部署/端口/冒烟/第 9 步这四档对本批改动的验证要等引擎重启后补跑；已单独验证的部分：`count(http_server_requests_seconds_count{scale="smoke"})` 返回 31 条序列 ✓、快照默认尺度过滤生效 ✓、`run-jmeter.sh` 两轮真实跑通 ✓。
+- **阈值不再靠直觉，但也别拿日历当基线**：把历史攒到 9 行后用 `calibrate-perf-thresholds.sh` 按天分桶重算，结论和 §14 当时的估计不一样——同形状**当天**两跑相差 ≤10.0%，**跨天**能到 36.4%（`200x50` 从昨天的 3386ms 走到今天的 4617ms，中间代码没动）。所以 `run-jmeter.sh` 的中位数基线改为**只取当天**同形状最近 N 行，20% 阈值保持不动（脚本打印出它正好是当天噪声带的 2.0 倍），当天不足两行就 `SKIP` 并写明理由。这一改动同时消掉一类假红：本轮就出现过一次 `regression vs history: FAIL (median 3528ms of 2 run(s), limit 4233.6ms)`，比对对象是昨天的两台机器状态。
+- **验证码限流退避（尚未在干净环境复验）**：`/api/auth/captcha` 确实按 IP 限流（实测连打出现 `HTTP 429`、响应无 `captchaId`），`lib-admin-auth.sh` 已加退避重试；但改完后第一次手工验证正赶上引擎卡死，`docker exec` 读 Redis 超时，登录返回 `20005 验证码错误或已过期`——这条既没证明重试有效也没证明它有问题，需在引擎稳定时重跑"先打到 429、再调 `lib_admin_login`"的确认。
+- **本轮一次"自己抓自己"**：`bash -n` 直接报 `syntax error near unexpected token '('`——原因是在单引号包住的 awk 程序里写了注释 `awk's hash order`，那个撇号提前闭合了字符串。同类问题这轮还抓到两个，都是"跑起来才知道"的那种：拼接 PromQL 时漏逗号（`{uri="x"scale="smoke"}` 静默返回空）、以及在 `set -e` 里用 `cmd; RC=$?` 之外的写法收集退出码（快照的 2 直接变成压测脚本的 2）。
+
 ## 12. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。

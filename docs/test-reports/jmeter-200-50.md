@@ -1,11 +1,11 @@
 # SeatFlow JMeter 验收报告（200 并发 / 50 席位）
 
-- 日期：2026-11-02 20:50:29 +0800
+- 日期：2026-11-03 17:56:54 +0800
 - 业务正确性：**PASS**
-- NFR-01 性能目标（预约 P95 ≤300ms）：**FAIL**，本次 3386ms
+- NFR-01 性能目标（预约 P95 ≤300ms）：**FAIL**，本次 4376ms
 - 场景：200 个独立 JWT 用户同时预约同一容量 50 的时段
 - 环境：本地单实例应用，隔离 MySQL 8.0、Redis 3.2.100（managed，timeout=2s）、JMeter 5.6.3
-- 应用端口：18082；MySQL：13409；Redis：16479
+- 应用端口：18082；MySQL：13609；Redis：16609
 - 时段：明天 08:00-10:00，容量 50
 
 ## 结果
@@ -18,7 +18,7 @@
 | 数据库预约记录 | 50 |
 | MySQL remaining | 0 |
 | Redis remaining | 0 |
-| 请求耗时 P95 | 3386 ms |
+| 请求耗时 P95 | 4376 ms |
 
 ## 校验
 
@@ -39,3 +39,17 @@ bash scripts/run-jmeter.sh
 ```
 
 原始 JTL：`docs/test-reports/jmeter-200-50.jtl`。本报告为本地压测口径，不代表生产 SLA。
+
+## 压测尺度快照（Prometheus P95，与上一次压测比对）
+
+- 基线文件：`docs/test-reports/perf-snapshot-load.tsv`（不与冒烟尺度的 `perf-snapshot.tsv` 互相当基线）
+- 快照退出码：0（0 绿 / 1 超预算或回退 / 2 无数据 / 99 没起 Prometheus）
+
+```
+/api/users/me	35.2	500	PASS	50	budget 500ms, 50 samples, previous 33.2ms (+6.0%)
+/api/rooms/{id}/slots	44.4	500	SKIP	0	carried forward from the previous snapshot (no samples in 15m)
+/api/reservations	4268.1	500	SKIP	0	carried forward from the previous snapshot (no samples in 15m)
+/api/auth/login	NaN	500	SKIP	0	no samples in 15m
+uri=UNKNOWN: 无
+wrote: docs/test-reports/perf-snapshot-load.md and docs/test-reports/perf-snapshot-load.tsv
+```

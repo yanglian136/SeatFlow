@@ -58,6 +58,23 @@ APP_PID=""
 MYSQL_STARTED=0
 REDIS_STARTED=0
 
+summarize_value() {
+    # summarize_value <key> [sub-key] -> the value jmeter_summarize.py wrote, empty if it cannot be
+    # read. A missing top-level key means the summary is broken (callers score that as unavailable);
+    # a missing sub-key under `codes` just means that status code never occurred, which is 0.
+    py -3 - "$WORK_ROOT/summary.json" "$1" "${2:-}" <<'PY' 2>/dev/null || true
+import json, sys
+path, key, sub = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, encoding="utf-8") as fh:
+    data = json.load(fh)
+value = data.get(key)
+if sub:
+    print((value or {}).get(sub, 0))
+elif value is not None:
+    print(value)
+PY
+}
+
 cleanup() {
     local exit_code=$?
     trap - EXIT INT TERM
@@ -76,6 +93,20 @@ cleanup() {
     [ -n "$REDIS_PID" ] && kill "$REDIS_PID" 2>/dev/null || true
     wait "$MYSQL_PID" 2>/dev/null || true
     wait "$REDIS_PID" 2>/dev/null || true
+    # WORK_ROOT is scratch and gets deleted below - but when a run *fails*, that deletion destroys
+    # the only evidence of why. Keep the diagnostics for the last failure instead.
+    if [ "$exit_code" -ne 0 ]; then
+        FAIL_DIR="${JMETER_FAILURE_LOG_DIR:-D:/_tools/seatflow-jmeter-failure}"
+        if mkdir -p "$FAIL_DIR" 2>/dev/null; then
+            for f in mysqld.log redis.log app.log jmeter.out jmeter.log summary.json results.jtl mysql-init.log snapshot.out; do
+                [ -f "$WORK_ROOT/$f" ] && cp "$WORK_ROOT/$f" "$FAIL_DIR/" 2>/dev/null || true
+            done
+            printf 'exit=%s at=%s\nwork_root=%s\nthreads=%s capacity=%s\nmysql_port=%s redis_port=%s app_port=%s\n' \
+                "$exit_code" "$(date -u +%FT%TZ)" "$WORK_ROOT" "$THREADS" "$CAPACITY" \
+                "$MYSQL_PORT" "$REDIS_PORT" "$APP_PORT" > "$FAIL_DIR/failure.txt" 2>/dev/null || true
+            echo "failed run: diagnostics kept in $FAIL_DIR"
+        fi
+    fi
     rm -rf "$WORK_ROOT" 2>/dev/null || true
     exit "$exit_code"
 }
@@ -140,10 +171,31 @@ MYSQL_PID=$!
 MYSQL_STARTED=1
 
 MYSQL_READY=0
+canon_dir() {
+    # canon_dir <path> -> lowercase, forward slashes, collapsed separators, no trailing slash.
+    # MySQL answers @@datadir with platform separators and its tab-separated output escapes each
+    # backslash, so our own server reports D:\\_tools\\...\\mysql-data\\ for the D:/_tools/.../
+    # mysql-data we passed in. Comparing the raw strings would call our own instance a foreign one.
+    printf '%s' "$1" | tr 'A-Z\\' 'a-z/' | sed -e 's://*:/:g' -e 's:/*$::'
+}
+# Identity, not liveness: a server left behind by an interrupted earlier run answers "SELECT 1" on
+# the same port, the run then proceeds against someone else's datadir and fails later with a
+# connection error that points nowhere near the cause.
+want_dir="$(canon_dir "$MYSQL_DATA")"
 for i in $(seq 1 60); do
-    if "$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot -Nse "SELECT 1" 2>/dev/null | grep -qx "1"; then
-        MYSQL_READY=1
-        break
+    got_port="$("$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot -Nse "SELECT @@port" 2>/dev/null || true)"
+    if [ "$got_port" = "$MYSQL_PORT" ]; then
+        got_dir="$("$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot -Nse "SELECT @@datadir" 2>/dev/null || true)"
+        if [ "$(canon_dir "$got_dir")" = "$want_dir" ]; then
+            MYSQL_READY=1
+            break
+        fi
+        echo "port $MYSQL_PORT is held by a MySQL that is not this run's instance"
+        echo "  answering datadir: $got_dir"
+        echo "  this run's datadir: $MYSQL_DATA"
+        echo "An isolated server from an interrupted run is still up. Either stop it, or move this"
+        echo "run to free ports: JMETER_MYSQL_PORT=<port> JMETER_REDIS_PORT=<port> bash scripts/run-jmeter.sh"
+        exit 1
     fi
     sleep 1
 done
@@ -153,7 +205,10 @@ if [ "$MYSQL_READY" != "1" ]; then
     exit 1
 fi
 
-"$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot --default-character-set=utf8mb4 < "$SCHEMA"
+if ! "$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot --default-character-set=utf8mb4 < "$SCHEMA"; then
+    echo "schema import into the isolated MySQL failed (port $MYSQL_PORT)"
+    exit 1
+fi
 
 printf 'port %s\nbind 127.0.0.1\nappendonly no\nsave ""\ndir "%s"\n' \
     "$REDIS_PORT" "$REDIS_DATA" > "$REDIS_CONF"
@@ -301,25 +356,38 @@ curl -s "http://127.0.0.1:$APP_PORT/actuator/metrics/seatflow.perf.db_persist" |
 echo
 echo "--- dependency/error logs ---"
 grep -E "ERROR|HikariPool|Connection is not available|DEADLOCK|Database failure|Redis" "$APP_LOG" 2>/dev/null | tail -20 || true
-TOTAL=$(py -3 -c "import json;print(json.load(open('$WORK_ROOT/summary.json'))['total'])")
-C200=$(py -3 -c "import json;print(json.load(open('$WORK_ROOT/summary.json'))['codes'].get('200',0))")
-C409=$(py -3 -c "import json;print(json.load(open('$WORK_ROOT/summary.json'))['codes'].get('409',0))")
-P95=$(py -3 -c "import json;print(json.load(open('$WORK_ROOT/summary.json'))['p95_ms'])")
+TOTAL="$(summarize_value total)"
+C200="$(summarize_value codes 200)"
+C409="$(summarize_value codes 409)"
+P95="$(summarize_value p95_ms)"
 
 DB_COUNT=$("$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot --database=seatflow -Nse \
-    "SELECT COUNT(*) FROM reservation WHERE slot_id = $SLOT_ID")
+    "SELECT COUNT(*) FROM reservation WHERE slot_id = $SLOT_ID" 2>/dev/null || true)
 DB_REMAIN=$("$MYSQL" --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot --database=seatflow -Nse \
-    "SELECT remaining FROM time_slot WHERE id = $SLOT_ID")
-REDIS_REMAIN=$("$REDIS_CLI" -h 127.0.0.1 -p "$REDIS_PORT" get "seatflow:slot:remain:$SLOT_ID")
+    "SELECT remaining FROM time_slot WHERE id = $SLOT_ID" 2>/dev/null || true)
+REDIS_REMAIN=$("$REDIS_CLI" -h 127.0.0.1 -p "$REDIS_PORT" get "seatflow:slot:remain:$SLOT_ID" 2>/dev/null || true)
 
 RESULT="PASS"
+# The load has already happened by this point. Under `set -e` a single transient client error used
+# to abort the whole run - throwing away a finished measurement and its report. Missing values stay
+# missing (never silently zeroed) and are scored FAIL, because "we could not read it" must not be
+# allowed to look like "it passed".
+missing=""
+for v in TOTAL C200 C409 P95 DB_COUNT DB_REMAIN REDIS_REMAIN; do
+    [ -n "${!v}" ] || missing="$missing $v"
+done
+if [ -n "$missing" ]; then
+    echo "WARN: measurement(s) unavailable after the load:$missing"
+    echo "      scored FAIL rather than guessed; diagnostics in ${JMETER_FAILURE_LOG_DIR:-D:/_tools/seatflow-jmeter-failure}"
+    RESULT="FAIL"
+fi
 if [ "$TOTAL" != "$THREADS" ] || [ "$C200" != "$EXPECTED_SUCCESS" ] || [ "$C409" != "$EXPECTED_REJECT" ] \
     || [ "$DB_COUNT" != "$EXPECTED_SUCCESS" ] || [ "$DB_REMAIN" != "$((CAPACITY - EXPECTED_SUCCESS))" ] \
     || [ "$REDIS_REMAIN" != "$((CAPACITY - EXPECTED_SUCCESS))" ]; then
     RESULT="FAIL"
 fi
 PERF_RESULT="FAIL"
-if [ "$P95" -le 300 ]; then
+if [ -n "$P95" ] && [ "$P95" -le 300 ]; then
     PERF_RESULT="PASS"
 fi
 
@@ -330,7 +398,7 @@ cat > "$REPORT" <<EOF
 
 - 日期：$(date '+%Y-%m-%d %H:%M:%S %z')
 - 业务正确性：**$RESULT**
-- NFR-01 性能目标（预约 P95 ≤300ms）：**$PERF_RESULT**，本次 ${P95}ms
+- NFR-01 性能目标（预约 P95 ≤300ms）：**$PERF_RESULT**，本次 ${P95:-未能读取}ms
 - 场景：${THREADS} 个独立 JWT 用户同时预约同一容量 ${CAPACITY} 的时段
 - 环境：本地单实例应用，隔离 MySQL 8.0、Redis $REDIS_VERSION（$REDIS_MODE，timeout=${JMETER_REDIS_TIMEOUT:-2s}）、JMeter 5.6.3
 - 应用端口：$APP_PORT；MySQL：$MYSQL_PORT；Redis：$REDIS_PORT
@@ -369,6 +437,56 @@ bash scripts/run-jmeter.sh
 原始 JTL：\`docs/test-reports/${REPORT_BASE}.jtl\`。本报告为本地压测口径，不代表生产 SLA。
 EOF
 
+# A Prometheus window only holds enough requests to trust a P95 comparison right after a load run,
+# so this is where the snapshot's regression path gets to actually execute - at gate time the smoke
+# leaves single-digit samples per uri and the comparison is honestly skipped.
+#
+# It writes its own baseline file (perf-snapshot-load.*) on purpose: load-scale and smoke-scale rows
+# measure different experiments, and comparing a 100ms smoke row against a 3400ms load row would be
+# a number, not a finding.
+SNAP_LOG="$WORK_ROOT/snapshot.out"
+SNAP_URL="${PROM_URL:-http://127.0.0.1:9091}"
+if ! timeout 10 curl -s -o /dev/null "$SNAP_URL/-/ready"; then
+    echo "snapshot: SKIP (no Prometheus at $SNAP_URL; start it with bash scripts/up-demo.sh)"
+    printf 'snapshot: SKIP (no Prometheus at %s)\n' "$SNAP_URL" > "$SNAP_LOG"
+    SNAP_RC=99
+else
+    SNAP_RC=0
+    # Prometheus needs at least two scrapes of a series before rate()/increase() can say anything.
+    # The load JVM lives for well under a minute after the test finishes, so without this the
+    # snapshot reads one lonely sample per series and reports NO DATA. The app is still up here, so
+    # poke the tracked endpoints across a couple of scrape intervals first.
+    for settle_round in 1 2 3 4; do
+        curl -sf -o /dev/null -H "Authorization: Bearer $WARM_TOKEN" \
+            "http://127.0.0.1:$APP_PORT/api/users/me" 2>/dev/null || true
+        curl -sf -o /dev/null -H "Authorization: Bearer $WARM_TOKEN" \
+            "http://127.0.0.1:$APP_PORT/api/rooms/$ROOM_ID/slots?date=$SLOT_DATE" 2>/dev/null || true
+        # A booking attempt on the sold-out slot answers 409, and micrometer counts it under the same
+        # uri. That is what gives the hot write path a second scrape to diff against.
+        curl -s -o /dev/null -X POST -H "Authorization: Bearer $WARM_TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"slotId\":$SLOT_ID}" "http://127.0.0.1:$APP_PORT/api/reservations" 2>/dev/null || true
+        sleep 6
+    done
+    SNAPSHOT_TSV="$REPO_ROOT/docs/test-reports/perf-snapshot-load.tsv" \
+    SNAPSHOT_MD="$REPO_ROOT/docs/test-reports/perf-snapshot-load.md" \
+    PROM_URL="$SNAP_URL" WINDOW="${SNAPSHOT_WINDOW:-15m}" \
+    PROM_SCALE=load \
+        bash "$REPO_ROOT/scripts/perf-snapshot.sh" > "$SNAP_LOG" 2>&1 || SNAP_RC=$?
+    cat "$SNAP_LOG"
+fi
+
+# The snapshot's budget verdict is deliberately not merged into this script's exit code: under 200
+# concurrent bookings the absolute P95 legitimately sits above the smoke-scale budget, and that gap
+# is the already-documented 300ms finding. The load-side regression judgement comes from the history
+# medians below. Set SNAPSHOT_STRICT=1 to also fail on a snapshot breach or regression.
+{
+    printf '\n## 压测尺度快照（Prometheus P95，与上一次压测比对）\n\n'
+    printf -- '- 基线文件：`docs/test-reports/perf-snapshot-load.tsv`（不与冒烟尺度的 `perf-snapshot.tsv` 互相当基线）\n'
+    printf -- '- 快照退出码：%s（0 绿 / 1 超预算或回退 / 2 无数据 / 99 没起 Prometheus）\n\n' "$SNAP_RC"
+    printf '```\n%s\n```\n' "$(cat "$SNAP_LOG")"
+} >> "$REPORT"
+rm -f "$SNAP_LOG"
+
 # The rolling report above is overwritten every run, so "did P95 regress?" could only be answered
 # by reading git history. Keep a timestamped copy plus one CSV row per run for machine comparison.
 ARCHIVE_DIR="$REPO_ROOT/docs/test-reports/archive"
@@ -389,7 +507,14 @@ if mkdir -p "$ARCHIVE_DIR"; then
     HISTORY_N="${JMETER_REGRESSION_N:-5}"
     HISTORY_PCT="${JMETER_REGRESSION_PCT:-20}"
     if [ -f "$HISTORY" ]; then
-        PREV=$(awk -F, -v t="$THREADS" -v c="$CAPACITY" 'NR>1 && $2==t && $3==c { print $7 }' "$HISTORY" | tail -n "$HISTORY_N")
+        # Same-day rows only. Measured here with scripts/calibrate-perf-thresholds.sh: two runs of
+        # the same shape on the same day differ by <=10%, the same shape across days by up to 36%.
+        # That wider band is the machine's state, not the build's - comparing against a cross-day
+        # median made the gate flag the calendar.
+        TODAY_UTC="$(date -u +%Y-%m-%d)"
+        PREV=$(awk -F, -v t="$THREADS" -v c="$CAPACITY" -v d="$TODAY_UTC" \
+            'NR>1 && $2==t && $3==c && substr($1,1,10)==d { print $7 }' "$HISTORY" | tail -n "$HISTORY_N")
+        [ -n "$PREV" ] || REGRESSION_NOTE="no same-day ${THREADS}x${CAPACITY} history yet (cross-day runs differ up to 36% here, so they are not a baseline)"
         if [ -n "$PREV" ]; then
             MEDIAN=$(printf '%s\n' "$PREV" | awk '
                 { a[NR] = $1 + 0 }
@@ -402,7 +527,7 @@ if mkdir -p "$ARCHIVE_DIR"; then
                     else print (a[NR / 2] + a[NR / 2 + 1]) / 2
                 }')
             LIMIT=$(awk -v m="${MEDIAN:-0}" -v p="$HISTORY_PCT" 'BEGIN { printf "%.1f", m * (1 + p / 100) }')
-            REGRESSION_NOTE="median ${MEDIAN}ms of $(printf '%s\n' "$PREV" | wc -l | tr -d ' ') run(s), limit ${LIMIT}ms"
+            REGRESSION_NOTE="same-day median ${MEDIAN}ms of $(printf '%s\n' "$PREV" | wc -l | tr -d ' ') run(s), limit ${LIMIT}ms"
             if [ -n "${MEDIAN:-}" ] && awk -v a="$P95" -v l="$LIMIT" 'BEGIN { exit !(a > l) }'; then
                 REGRESSION="FAIL"
             elif [ -n "${MEDIAN:-}" ]; then
@@ -429,3 +554,8 @@ if [ "${JMETER_STRICT:-1}" = "1" ] && [ "$REGRESSION" = "FAIL" ]; then
     echo "JMeter regression: P95 ${P95}ms exceeds ${REGRESSION_NOTE} (JMETER_STRICT=0 to record without failing)"
     exit 1
 fi
+if [ "${SNAPSHOT_STRICT:-0}" = "1" ] && [ "$SNAP_RC" -eq 1 ]; then
+    echo "snapshot strict: the Prometheus-scale check reported a breach (see docs/test-reports/perf-snapshot-load.md)"
+    exit 1
+fi
+echo "snapshot (load scale): exit $SNAP_RC - docs/test-reports/perf-snapshot-load.tsv is the baseline for the next run"

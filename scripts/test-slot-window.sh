@@ -93,18 +93,85 @@ check_one() {
     return 0
 }
 
-# step  count  min_points  max_ahead_seconds  label
+# step  count  min_points  max_ahead_seconds  label  source
 # max_ahead is a measured ceiling, not a guess: swept over two full days at 13s granularity, the
 # worst lead times were reminder 1320s (at 23:38), violation 1620s (at 23:33), expire 1020s (23:43)
 # and single 720s (23:48). The reminder limit also has to stay under reminder.beforeMinutes=30, or
 # the scan window passes without the reservation ever being reminded - which is exactly what a
 # window pushed too far ahead would do.
+#
+# source=smoke means scripts/smoke-container.sh really calls future_grid with these three numbers,
+# and check_call_sites() below enforces that in both directions. Hand-copying the call sites here
+# would leave the matrix quietly testing shapes nobody uses any more.
 SHAPES=(
-    "300 10 4 1800 violation-late-cancel"
-    "300 6 2 1200 expire-auto-cancel"
-    "600 4 1 1800 reminder-scan"
-    "300 1 1 900 single-slot-head"
+    "300 10 4 1800 violation-late-cancel smoke"
+    "300 6 2 1200 expire-auto-cancel smoke"
+    "600 4 1 1800 reminder-scan smoke"
+    "300 1 1 900 single-slot-head synthetic"
 )
+
+check_call_sites() {
+    # Every future_grid call site in the smoke must have a shape here, and every smoke-tagged shape
+    # here must still be called. A flow that changes its window without touching the matrix, or a
+    # flow that disappears, both fail the gate instead of silently narrowing coverage.
+    local smoke="$ROOT/scripts/smoke-container.sh" line triple used declared misses=0 stale=0
+    local -A seen=() covered=()
+    if [ ! -f "$smoke" ]; then
+        printf 'FAIL cannot read %s to compare call sites\n' "$smoke"
+        FAILURES=$((FAILURES + 1))
+        return 0
+    fi
+    while IFS= read -r line; do
+        case "$line" in
+            [[:space:]]*\#*) continue ;;   # comments may name future_grid without calling it
+        esac
+        case "$line" in
+            *future_grid*) : ;;
+            *) continue ;;
+        esac
+        # The three numbers are step, count and min_points. A call that passes variables instead of
+        # literals would match nothing here and the matrix would quietly stop covering that flow.
+        if [[ $line =~ future_grid[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+) ]]; then
+            triple="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
+            seen["$triple"]=1
+        else
+            printf 'FAIL the smoke calls future_grid with non-literal arguments, the matrix cannot bind it:\n     %s\n' "${line#"${line%%[![:space:]]*}"}"
+            FAILURES=$((FAILURES + 1))
+        fi
+    done < "$smoke"
+
+    for triple in "${!seen[@]}"; do
+        covered["$triple"]=0
+    done
+
+    for shape in "${SHAPES[@]}"; do
+        set -- $shape
+        declared="$1 $2 $3"
+        if [ "$6" = "smoke" ]; then
+            if [ -z "${seen[$declared]+set}" ]; then
+                printf 'FAIL matrix shape "%s" (%s) is no longer called by the smoke\n' "$5" "$declared"
+                stale=$((stale + 1))
+            else
+                covered["$declared"]=1
+            fi
+        fi
+    done
+
+    for triple in "${!covered[@]}"; do
+        if [ "${covered[$triple]}" != "1" ]; then
+            printf 'FAIL the smoke calls future_grid %s, and no matrix shape covers it\n' "$triple"
+            misses=$((misses + 1))
+        fi
+    done
+
+    if [ "$misses" -gt 0 ] || [ "$stale" -gt 0 ]; then
+        printf '     keep SHAPES and the smoke call sites in step, then re-run\n'
+        FAILURES=$((FAILURES + misses + stale))
+        return 0
+    fi
+    CALL_SITE_COUNT="${#seen[@]}"
+    printf 'call-site sync: ok (%d distinct window shape(s) used by the smoke, all covered)\n' "$CALL_SITE_COUNT"
+}
 
 if [ "$SWEEP" = "fast" ]; then
     minute_from=$(( 22 * 60 + 40 )); minute_to=$(( 24 * 60 + 20 )); minute_by=5
@@ -113,6 +180,8 @@ else
     minute_from=$(( 22 * 60 )); minute_to=$(( 24 * 60 + 40 )); minute_by=1
     sec_from=$(( 23 * 3600 + 55 * 60 )); sec_to=$(( 24 * 3600 + 5 * 60 )); sec_by=5
 fi
+
+check_call_sites
 
 for shape in "${SHAPES[@]}"; do
     set -- $shape

@@ -303,6 +303,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
 - **沿用值不当回归基线**：只有上一轮那行本身是 `PASS`/`FAIL` 且样本达标，本轮才和它比；`SKIP`、样本不足的薄行、以及旧格式/损坏行一律显示 `no comparable baseline`。tsv 的第 5 列 `samples` 就是为此存在的。
 - uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
+- **两条流量尺度分开存基线**：`PROM_SCALE`（默认 `smoke`）决定读哪一路序列，基线文件也跟着分开——门禁读 `docs/test-reports/perf-snapshot.tsv`，压测读 `perf-snapshot-load.tsv`。拿 100ms 的冒烟行去和 4000ms 的压测行互相当基线不是"回退"，是两个实验。序列上的 `scale` 标签由 `monitoring/prometheus.yml` 打（`app:8080 → smoke`，压测 JVM `host.docker.internal:18082 → load`）。
 - `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
 - 产物：`docs/test-reports/perf-snapshot.md`（人看的表）与 `.tsv`（机器比对的基线），随仓库提交，diff 即趋势。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
@@ -313,7 +314,11 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 
 - 写一份带时间戳的副本到 `docs/test-reports/archive/`，默认保留最近 10 份（`JMETER_ARCHIVE_KEEP=5` 调整）；
 - 往 `docs/test-reports/perf-history.csv` 追加一行 `timestamp,threads,capacity,total,code200,code409,p95_ms,correctness,perf,regression`；
-- **回归判定与前 N 次中位数比**：本次 P95 超过 `中位数 ×(1+JMETER_REGRESSION_PCT%)`（默认 20%，窗口 `JMETER_REGRESSION_N` 默认 5 次同形状运行）即 `regression=FAIL` 并**以退出码 1 结束**；只想记录不想失败时设 `JMETER_STRICT=0`，首轮无历史时记 `SKIP`。
+- **回归判定与同日 N 次中位数比**：本次 P95 超过 `中位数 ×(1+JMETER_REGRESSION_PCT%)`（默认 20%，窗口 `JMETER_REGRESSION_N` 默认 5 次**同一天**同形状运行）即 `regression=FAIL` 并**以退出码 1 结束**；只想记录不想失败时设 `JMETER_STRICT=0`，当天还没有第二行历史时记 `SKIP`（不会拿昨天的数当基线）。
+  - 为什么限定"同日"：`bash scripts/calibrate-perf-thresholds.sh` 实测本机同一形状**当天两次运行**相差 ≤10%，**跨天**能差到 36%（3386ms→4617ms）。跨天那条带是机器状态，不是被测改动；此前用跨天中位数做过基线，结果把日历判成了回退。
+- **末尾自动跑一次压测尺度的 P95 快照**（`perf-snapshot-load.tsv`）：只有刚跑完压测，Prometheus 的窗口里才有几十笔样本，回归比对才不是空话。为此压测 JVM 结束后还会做 4 轮 settle（含一次 409 预约尝试）让热路径序列被采到两次以上。快照的**预算**结论不并入压测退出码（满载时绝对 P95 超预算是已知的 300ms 差距，压测侧的回退判定以中位数为准），要一起失败就设 `SNAPSHOT_STRICT=1`。
+- 压测跑在**宿主机独立 JVM + 隔离 MySQL/Redis** 上（不污染演示数据），所以 `monitoring/prometheus.yml` 里专门有一条 `seatflow-app-load` 采集任务（`host.docker.internal:18082`，5s），并按 `scale=load` 打标签；没有这条任务时"压测后快照"只能读到空窗口。改配置后要重启 Prometheus 才生效。
+- 失败时不再自我销毁证据：`D:/_tools/seatflow-jmeter-failure/` 保留最近一次失败的 mysqld/redis/app/jmeter 日志与 `failure.txt`（`JMETER_FAILURE_LOG_DIR` 改路径）。同时 MySQL 就绪检查改为核对 `@@port` + `@@datadir`，防止上一轮遗留实例应答后把整轮跑歪；负载跑完后的读数失败标成"未能读取"并判 FAIL，不会补 0。
 
 "P95 有没有回退"因此可以直接读文件比较，不必翻 git，也不用只盯 300ms 这一条绝对线。
 
@@ -466,6 +471,7 @@ mvn spring-boot:run
 | `RATE_LIMIT_CAPTCHA_PER_MINUTE` | `30` | 验证码获取每 IP 每分钟上限 |
 
 > 管理员密码以 `secrets/admin_password.txt` 为准；首次启动会用它创建管理员，已存在账号不会被自动覆盖。种子管理员**首次登录必须改密**（`ADMIN_FORCE_PASSWORD_CHANGE=true` 时）；`scripts/smoke-container.sh` 与 `scripts/seed-demo.sh` 会自动完成这次改密并把新口令写回该文件，人工改过密码后请同步更新文件或改用 `ADMIN_PASSWORD`。
+> `/api/auth/captcha` 有按 IP 的限流（连打几十次会返回 `HTTP 429`，响应里没有 `captchaId`），共享登录库对这种情况退避重试；早期版本会把限流误报成"你是不是在控制台改过密码"。
 
 ### IDE / JDK 兼容性
 

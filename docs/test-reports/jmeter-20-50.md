@@ -1,11 +1,11 @@
 # SeatFlow JMeter 验收报告（20 并发 / 50 席位）
 
-- 日期：2026-11-02 21:39:14 +0800
+- 日期：2026-11-03 17:39:20 +0800
 - 业务正确性：**PASS**
-- NFR-01 性能目标（预约 P95 ≤300ms）：**FAIL**，本次 1257ms
+- NFR-01 性能目标（预约 P95 ≤300ms）：**FAIL**，本次 1347ms
 - 场景：20 个独立 JWT 用户同时预约同一容量 50 的时段
 - 环境：本地单实例应用，隔离 MySQL 8.0、Redis 3.2.100（managed，timeout=2s）、JMeter 5.6.3
-- 应用端口：18082；MySQL：13409；Redis：16479
+- 应用端口：18082；MySQL：13579；Redis：16579
 - 时段：明天 08:00-10:00，容量 50
 
 ## 结果
@@ -18,7 +18,7 @@
 | 数据库预约记录 | 20 |
 | MySQL remaining | 30 |
 | Redis remaining | 30 |
-| 请求耗时 P95 | 1257 ms |
+| 请求耗时 P95 | 1347 ms |
 
 ## 校验
 
@@ -39,3 +39,14 @@ bash scripts/run-jmeter.sh
 ```
 
 原始 JTL：`docs/test-reports/jmeter-20-50.jtl`。本报告为本地压测口径，不代表生产 SLA。
+
+## 压测尺度快照（Prometheus P95，与上一次压测比对）
+
+- 基线文件：`docs/test-reports/perf-snapshot-load.tsv`（不与冒烟尺度的 `perf-snapshot.tsv` 互相当基线）
+- 快照退出码：2（0 绿 / 1 超预算或回退 / 2 无数据 / 99 没起 Prometheus）
+
+```
+perf snapshot: NO DATA - keeping the previous baseline untouched (/d/Java项目/SeatFlow/docs/test-reports/perf-snapshot-load.tsv)
+uri=UNKNOWN: 无
+run the smoke first to create traffic: bash scripts/smoke-container.sh
+```

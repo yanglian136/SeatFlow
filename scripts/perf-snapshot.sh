@@ -44,8 +44,21 @@ else
     URIS_ARRAY=("${URIS_DEFAULT[@]}")
 fi
 REPORT_DIR="$ROOT/docs/test-reports"
-TSV="$REPORT_DIR/perf-snapshot.tsv"
-MD="$REPORT_DIR/perf-snapshot.md"
+# Overridable because two traffic scales share this script and must not poison each other's
+# baseline: the gate runs it on smoke-scale traffic (single-digit samples), run-jmeter.sh runs it
+# right after a load run (tens of samples). Comparing a 100ms smoke row with a 3400ms load row is
+# not a regression, it is a different experiment.
+TSV="${SNAPSHOT_TSV:-$REPORT_DIR/perf-snapshot.tsv}"
+MD="${SNAPSHOT_MD:-$REPORT_DIR/perf-snapshot.md}"
+# Which traffic scale to read. Every series carries a `scale` label added by monitoring/prometheus.yml
+# ("smoke" for the Compose container, "load" for the JVM run-jmeter.sh drives). PROM_SCALE="" reads
+# every instance, which mixes the scales - only use that when it is what you want.
+PROM_SCALE="${PROM_SCALE-smoke}"
+if [ -n "$PROM_SCALE" ]; then
+    SCALE_SEL=",scale=\"$PROM_SCALE\""
+else
+    SCALE_SEL=""
+fi
 
 if ! timeout 20 curl -s -o /dev/null "$PROM/-/ready"; then
     echo "perf: Prometheus is not reachable at $PROM" >&2
@@ -62,7 +75,7 @@ encode_query() {
 p95_seconds() {
     # p95_seconds <uri> -> the raw instant-vector value, which may be NaN
     local query enc body
-    query="histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"$1\"}[$WINDOW])))"
+    query="histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"$1\"$SCALE_SEL}[$WINDOW])))"
     enc="$(encode_query "$query")"
     body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
@@ -71,7 +84,7 @@ p95_seconds() {
 samples_in_window() {
     # samples_in_window <uri> -> request count in the window, as a float (increase() extrapolates)
     local query enc body
-    query="sum(increase(http_server_requests_seconds_count{uri=\"$1\"}[$WINDOW]))"
+    query="sum(increase(http_server_requests_seconds_count{uri=\"$1\"$SCALE_SEL}[$WINDOW]))"
     enc="$(encode_query "$query")"
     body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
@@ -113,7 +126,7 @@ budget_for() {
 # calling the wrong verb shows up - e.g. GET /api/reservations is not an endpoint, it is a 405.
 unknown_count() {
     local query enc body
-    query="sum(increase(http_server_requests_seconds_count{uri=\"UNKNOWN\"}[$WINDOW]))"
+    query="sum(increase(http_server_requests_seconds_count{uri=\"UNKNOWN\"$SCALE_SEL}[$WINDOW]))"
     enc="$(encode_query "$query")"
     body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
@@ -224,6 +237,7 @@ printf '%s' "$ROWS" >> "$TSV"
     printf '# 性能快照（Prometheus P95）\n\n'
     printf -- '- 生成时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
     printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`，回归最少样本 `%s`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT" "$MIN_SAMPLES"
+    printf -- '- 流量尺度：`scale=%s`（基线文件 `%s`，只与同一尺度的上一轮比对）\n' "${PROM_SCALE:-<all>}" "${TSV#"$ROOT"/}"
     printf -- '- 判定：**%s**（超预算或回退 %d 项，无样本 %d 项，样本过少未做回归比对 %d 项）\n\n' "$VERDICT" "$FAILURES" "$SKIPPED" "$THIN"
     printf '| uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n'
     printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status count detail; do
@@ -231,7 +245,7 @@ printf '%s' "$ROWS" >> "$TSV"
         printf '| `%s` | %s | %s | %s | %s | %s |\n' "$uri" "$ms" "$budget" "$status" "$count" "$detail"
     done
     printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
-    printf '\n机器可读副本：`docs/test-reports/perf-snapshot.tsv`（下一轮用它做回归比对）。\n'
+    printf '\n机器可读副本：`%s`（同尺度下一轮用它做回归比对）。\n' "${TSV#"$ROOT"/}"
     printf '\n判定规则（两条检查对样本量的要求不同，都是本机实测出来的）：\n\n'
     printf '1. **绝对预算**：窗口里有样本就判定。冒烟级流量每个 uri 只有 2~8 笔，此时 P95 实际接近最慢一笔，\n'
     printf '   仍然能抓到"接口本身变慢"，这也是本项目平时能判定的主要依据。\n'
@@ -241,13 +255,12 @@ printf '%s' "$ROWS" >> "$TSV"
     printf '   `carried forward`。\n'
     printf '4. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'
     printf '   `no comparable baseline`。\n'
-    printf '5. 整轮都没有样本时不覆盖 `perf-snapshot.tsv`，直接以退出码 2 结束。\n'
+    printf '5. 整轮都没有样本时不覆盖基线文件 `%s`，直接以退出码 2 结束。\n' "${TSV#"$ROOT"/}"
 } > "$MD"
 
 printf '%s' "$ROWS"
-echo "perf snapshot: $VERDICT (measured=$MEASURED quiet=$SKIPPED thin=$THIN breaches=$FAILURES)"
 echo "uri=UNKNOWN: $UNKNOWN_NOTE"
-echo "wrote: docs/test-reports/perf-snapshot.md and perf-snapshot.tsv"
+echo "wrote: ${MD#"$ROOT"/} and ${TSV#"$ROOT"/}"
 
 if [ "$MEASURED" -eq 0 ]; then
     exit 2

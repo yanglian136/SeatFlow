@@ -1,0 +1,5 @@
+uri	p95_ms	budget_ms	status	samples	note
+/api/users/me	35.2	500	PASS	50	budget 500ms, 50 samples, previous 33.2ms (+6.0%)
+/api/rooms/{id}/slots	44.4	500	SKIP	0	carried forward from the previous snapshot (no samples in 15m)
+/api/reservations	4268.1	500	SKIP	0	carried forward from the previous snapshot (no samples in 15m)
+/api/auth/login	NaN	500	SKIP	0	no samples in 15m

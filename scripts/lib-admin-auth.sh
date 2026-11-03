@@ -20,15 +20,32 @@ _lib_redis_get() {
         sh -c 'redis-cli -a "$RPID" --no-auth-warning get '"$1" </dev/null | tr -d '\r'
 }
 
+_lib_captcha_id() {
+    # _lib_captcha_id -> a captchaId, retried. /api/auth/captcha is rate-limited per IP (HTTP 429
+    # with a code-only body), and a burst of verification attempts - a retrying login, several
+    # scripts in a row - can land on it. Without the retry the caller blames the password file.
+    local attempt cap cid
+    for attempt in 1 2 3 4; do
+        cap="$($CURL "$API/auth/captcha")"
+        cid="$(printf '%s' "$cap" | sed -n 's/.*"captchaId":"\([^"]*\)".*/\1/p')"
+        if [ -n "$cid" ]; then
+            printf '%s' "$cid"
+            return 0
+        fi
+        if [ "$attempt" = "4" ]; then
+            echo "admin-auth: no captchaId in the response ($(printf '%s' "$cap" | head -c 120))" >&2
+            return 1
+        fi
+        echo "admin-auth: captcha request throttled or empty, retrying in 15s (attempt $attempt)" >&2
+        sleep 15
+    done
+    return 1
+}
+
 _lib_login_once() {
     # _lib_login_once <password> -> raw login response body on stdout
-    local cap cid code
-    cap="$($CURL "$API/auth/captcha")"
-    cid="$(printf '%s' "$cap" | sed -n 's/.*"captchaId":"\([^"]*\)".*/\1/p')"
-    if [ -z "$cid" ]; then
-        echo "admin-auth: captcha returned no id" >&2
-        return 1
-    fi
+    local cid code
+    cid="$(_lib_captcha_id)" || return 1
     code="$(_lib_redis_get "seatflow:captcha:$cid")"
     if [ -z "$code" ]; then
         echo "admin-auth: captcha code missing in Redis for $cid" >&2
