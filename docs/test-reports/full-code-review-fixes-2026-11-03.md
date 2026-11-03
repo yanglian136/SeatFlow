@@ -67,6 +67,24 @@
 - 端口回环：只证明了 `compose config` 渲染正确与所有脚本走 `127.0.0.1:8081`，没证明容器实际监听。
 - 限流修复在本机**看不出差别**：所有请求仍来自 `127.0.0.1`，共享桶现象不变。要真证需要多客户端，或注入 `X-Forwarded-For` 断言桶已分裂——这条留给引擎可用时补。`lib-admin-auth.sh` 的 429 退避因此不能删。
 - `idea-env.sh` 会把口令打到 stdout，仅适用于本机开发。
+- 补记：`Start-Service com.docker.service` 在本会话（非管理员）下被系统拒绝，引擎侧仍未跑；不弹 UAC、不强杀 Docker Desktop 进程。
+
+## 9. 旧卷会不会真的拒掉候补站内信——离线实测
+
+引擎不可用，但"CHECK 约束在旧卷上仍是 `IN (1)`"这件事不需要容器也能证。用 `scripts/test-integration.sh` 同一套隔离方式（本机 mysqld、独立 datadir、`127.0.0.1:13311`、跑完删除，不接触 3306 上那台实例）脚本 `D:/_tools/seatflow-migrate-proof.sh` 做了五步，ALTER 文本是从 `scripts/migrate-db.sh` 里**机械抽取**的，不是手抄：
+
+| 步骤 | 实测输出 |
+| --- | --- |
+| 载入真实 `schema.sql`（新卷形态） | 存储的子句为 ``(`type` in (1,2))`` |
+| 回退成旧卷子句 `CHECK (type IN (1))` | MySQL 存成 ``(`type` = 1)`` |
+| 插入 `type=2` | `ERROR 3819 (HY000): Check constraint 'chk_notification_type' is violated.` → **旧卷确实会拒** |
+| 跑抽取出的两条 ALTER | 无报错，子句变为 ``(`type` in (1,2))`` |
+| 再插 `type=2` | 成功，`rows with type=2: 1` |
+| 脚本的判断分支 | 改前 `needs-widening`、改后 `already-allows-2`，与预期一致；迁移后的子句文本与新卷逐字符相等 |
+
+这条实测关掉的是"SQL 语义"那一半风险；`docker exec` 到容器内读 `/run/secrets` 这半仍要等引擎。
+
+**这个实测脚本自己翻了两次车，都记在这里**，因为它正是本轮反复出现的那类错误：第一版把库名写成 `seatflow_proof`，而 `schema.sql` 创建的是 `seatflow`，于是每一步都在"Unknown database"上继续跑并打印 `PROOF DONE`——**假绿**；第二版最后一步用 `grep -qE "IN \(1,2\)"` 比 MySQL 回显的小写 `in`，判成 PROOF INVALID。现在的版本每一步都自检前提（表必须存在、必须看到 3819 才算"旧卷形态"成立、抽取必须恰好 2 条语句），任何一条不满足直接 `PROOF INVALID` 退出。教训与 §8 同源：**不响亮失败的验证，等于没有验证**。
 
 ## 8. 收尾追加（同日第二轮）：把"改 DDL 要同批改迁移"变成门禁
 
