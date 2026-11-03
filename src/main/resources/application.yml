@@ -1,6 +1,10 @@
 server:
   port: 8080
   shutdown: graceful
+  # Behind the nginx gateway getRemoteAddr() is the container IP, which would collapse the
+  # per-IP login/captcha buckets into one shared limit. XFF is written only by nginx, and 8080
+  # is never published to the host.
+  forward-headers-strategy: native
   tomcat:
     accept-count: 500
     max-connections: 4096

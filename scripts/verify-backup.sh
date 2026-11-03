@@ -27,20 +27,21 @@ fail() { FAILURES=$((FAILURES + 1)); echo "[drill] FAIL: $1"; }
 
 ROOT_PW_FILE="$SECRETS_DIR/mysql_root_password.txt"
 [ -f "$ROOT_PW_FILE" ] || { echo "missing $ROOT_PW_FILE" >&2; exit 1; }
-ROOT_PW="$(cat "$ROOT_PW_FILE")"
 
+# The password is read from the secret mounted inside the container: `-e MP="$(cat file)"` would
+# leave it in the host docker process' argv, readable by any local process.
 sql() {
     # </dev/null matters: `docker exec -i` otherwise inherits the caller's stdin, and when sql()
     # is called inside a `while read` loop it silently swallows the remaining lines.
-    docker exec -i -e MP="$ROOT_PW" "$MYSQL_CONTAINER" \
-        sh -c 'mysql -uroot -p"$MP" -Nse "'"$1"'"' 2>/dev/null </dev/null
+    docker exec -i "$MYSQL_CONTAINER" \
+        sh -c 'mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" -Nse "'"$1"'"' 2>/dev/null </dev/null
 }
 
 sqlfile() {
     # mysqldump emits unqualified CREATE TABLE statements, so the target schema must be
     # selected on the client; otherwise the restore fails with "No database selected".
-    docker exec -i -e MP="$ROOT_PW" "$MYSQL_CONTAINER" \
-        sh -c 'mysql -uroot -p"$MP" '"$DRILL_DB" 2>/dev/null
+    docker exec -i "$MYSQL_CONTAINER" \
+        sh -c 'mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" '"$DRILL_DB" 2>/dev/null
 }
 
 DUMP="${FILE:-}"
@@ -119,6 +120,7 @@ EOF
 # Row counts: reported, and compared with the live schema so a silently empty restore is caught.
 COUNT_TABLES="user room time_slot reservation notification operation_log waitlist violation check_in sys_config"
 diff_rows=""
+empty_rows=""
 for t in $COUNT_TABLES; do
     live="$(sql "SELECT COUNT(*) FROM $LIVE_DB.$t")"
     drill="$(sql "SELECT COUNT(*) FROM $DRILL_DB.$t")"
@@ -128,8 +130,14 @@ for t in $COUNT_TABLES; do
     if [ "$live" != "$drill" ]; then
         diff_rows="$diff_rows $t($live/$drill)"
     fi
+    # A schema-only dump restores an empty database, which passes every structural check above.
+    if [ "$drill" = "0" ] && [ "$live" != "0" ]; then
+        empty_rows="$empty_rows $t(live=$live)"
+    fi
 done
-if [ -n "$diff_rows" ]; then
+if [ -n "$empty_rows" ]; then
+    fail "restored tables are empty while the live database had rows:$empty_rows - the dump lost its data section"
+elif [ -n "$diff_rows" ]; then
     step "row counts differ (expected if data changed after the dump):$diff_rows"
 else
     step "row counts match the live schema"

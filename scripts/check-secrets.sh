@@ -52,7 +52,17 @@ for compose in docker-compose.yml docker-compose.dev.yml docker-compose.tls.yml 
     fi
 done
 
-# 3. Production Compose must publish only the admin port.
+# 3. Production Compose must publish only the admin port, bound to loopback.
+for prod in docker-compose.yml docker-compose.tls.yml; do
+    [ -f "$prod" ] || continue
+    PROD_NONLOOPBACK="$(grep -nE '"[0-9]{2,5}:[0-9]{2,5}' "$prod" | grep -v '127\.0\.0\.1:' || true)"
+    if [ -n "$PROD_NONLOOPBACK" ]; then
+        fail "$prod binds ports beyond loopback:"
+        echo "$PROD_NONLOOPBACK"
+    else
+        pass "$prod binds published ports to 127.0.0.1 only"
+    fi
+done
 if [ -f docker-compose.yml ]; then
     PUBLISHED="$(awk '
         /^  [a-z][a-z]*:/     { service = $1; sub(/:/, "", service) }

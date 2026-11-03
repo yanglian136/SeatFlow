@@ -32,7 +32,9 @@ public class JwtService {
         String secret = properties.getSecret();
         byte[] keyBytes = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < MIN_SECRET_BYTES) {
-            throw new IllegalStateException("seatflow.jwt.secret must be at least 32 bytes");
+            throw new IllegalStateException("seatflow.jwt.secret must be at least 32 bytes. Containers get it from"
+                    + " configtree:/run/secrets/seatflow.jwt.secret; an IDE run needs the JWT_SECRET environment"
+                    + " variable (bash scripts/idea-env.sh prints all four credentials to paste).");
         }
         this.secretKey = Keys.hmacShaKeyFor(keyBytes);
     }

@@ -16,8 +16,10 @@
 : "${ADMIN_STUDENT_NO:=admin}"
 
 _lib_redis_get() {
-    docker exec -i -e RPID="$(cat "$SECRETS/redis_password.txt")" seatflow-redis \
-        sh -c 'redis-cli -a "$RPID" --no-auth-warning get '"$1" </dev/null | tr -d '\r'
+    # The password is read inside the container: `-e RPID="$(cat file)"` would leave it in the
+    # host docker process' argv, readable by any local process.
+    docker exec -i seatflow-redis \
+        sh -c 'redis-cli -a "$(cat /run/secrets/redis_password)" --no-auth-warning get '"$1" </dev/null | tr -d '\r'
 }
 
 _lib_captcha_id() {

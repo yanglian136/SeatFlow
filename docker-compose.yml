@@ -90,8 +90,10 @@ services:
       dockerfile: Dockerfile
     container_name: seatflow-admin
     restart: unless-stopped
+    # Published as the only host port, and the base config serves it over plain HTTP, so it is
+    # bound to loopback: on 0.0.0.0 anyone on the same network could sniff the admin login.
     ports:
-      - "8081:80"
+      - "127.0.0.1:8081:80"
     depends_on:
       app:
         condition: service_healthy

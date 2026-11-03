@@ -1,6 +1,6 @@
 services:
   admin:
-    ports: !override ["8081:443"]
+    ports: !override ["127.0.0.1:8081:443"]
     volumes:
       - ./secrets/tls/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
       - ./secrets/tls/privkey.pem:/etc/nginx/certs/privkey.pem:ro

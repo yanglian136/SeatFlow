@@ -38,10 +38,11 @@ OUT="$BACKUP_DIR/seatflow-$STAMP.sql.gz"
 TMP="$BACKUP_DIR/.seatflow-$STAMP.sql.gz.part"
 
 echo "Dumping $DB_NAME from $MYSQL_CONTAINER ..."
-# --single-transaction keeps InnoDB consistent without locking; the password is passed via the
-# container environment so it never appears on the host command line.
-docker exec -i -e MP="$(cat "$ROOT_PW_FILE")" "$MYSQL_CONTAINER" \
-    sh -c 'mysqldump -uroot -p"$MP" --single-transaction --routines --triggers --set-gtid-purged=OFF --no-tablespaces '"$DB_NAME"' 2>/dev/null' \
+# --single-transaction keeps InnoDB consistent without locking. The password is read from the
+# secret mounted inside the container: `-e MP="$(cat file)"` would put the literal into the host
+# docker process' argv, where any local process can read it.
+docker exec -i "$MYSQL_CONTAINER" \
+    sh -c 'mysqldump -uroot -p"$(cat /run/secrets/mysql_root_password)" --single-transaction --routines --triggers --set-gtid-purged=OFF --no-tablespaces '"$DB_NAME"' 2>/dev/null' \
     | gzip -9 > "$TMP"
 
 mv "$TMP" "$OUT"

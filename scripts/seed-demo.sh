@@ -47,11 +47,11 @@ fail() { FAILURES=$((FAILURES + 1)); echo "[seed] FAIL: $1"; }
 json_field() { printf '%s' "$2" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" | head -1; }
 
 mysql_sql() {
-    local mp
-    mp="$(cat "$SECRETS/mysql_root_password.txt" 2>/dev/null || true)"
-    [ -z "$mp" ] && { echo "missing secrets/mysql_root_password.txt" >&2; return 1; }
-    docker exec -i -e MP="$mp" seatflow-mysql \
-        sh -c "mysql -uroot -p\"\$MP\" seatflow -Nse \"$1\"" 2>/dev/null </dev/null
+    [ -f "$SECRETS/mysql_root_password.txt" ] || { echo "missing secrets/mysql_root_password.txt" >&2; return 1; }
+    # Read the secret inside the container; `-e MP="$(cat file)"` would leave the root password in
+    # the host docker process' argv.
+    docker exec -i seatflow-mysql \
+        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" seatflow -Nse \"$1\"" 2>/dev/null </dev/null
 }
 
 pick_base() {

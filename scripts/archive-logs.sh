@@ -28,17 +28,18 @@ esac
 
 ROOT_PW_FILE="$SECRETS_DIR/mysql_root_password.txt"
 [ -f "$ROOT_PW_FILE" ] || { echo "missing $ROOT_PW_FILE (run: bash scripts/init-secrets.sh)" >&2; exit 1; }
-ROOT_PW="$(cat "$ROOT_PW_FILE")"
 
+# The password is read from the secret mounted inside the container: `-e MP="$(cat file)"` would
+# leave it in the host docker process' argv, readable by any local process.
 sql() {
-    docker exec -i -e MP="$ROOT_PW" "$MYSQL_CONTAINER" \
-        sh -c 'mysql -uroot -p"$MP" seatflow -Nse "'"$1"'"' 2>/dev/null </dev/null
+    docker exec -i "$MYSQL_CONTAINER" \
+        sh -c 'mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" seatflow -Nse "'"$1"'"' 2>/dev/null </dev/null
 }
 
 # --batch (not --raw) keeps tabs/newlines escaped, so one row is exactly one line.
 dump_batch() {
-    docker exec -i -e MP="$ROOT_PW" "$MYSQL_CONTAINER" \
-        sh -c 'mysql -uroot -p"$MP" --batch seatflow -e "'"$1"'"' 2>/dev/null </dev/null
+    docker exec -i "$MYSQL_CONTAINER" \
+        sh -c 'mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" --batch seatflow -e "'"$1"'"' 2>/dev/null </dev/null
 }
 
 CUTOFF="DATE_SUB(NOW(), INTERVAL $RETENTION_DAYS DAY)"

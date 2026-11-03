@@ -67,6 +67,9 @@ async function submit(): Promise<void> {
     })
     if (result.user.role !== 1) {
       ElMessage.error('该账号不是管理员，请使用管理员账号登录')
+      // The login attempt consumed this captcha on the server, so the next click would fail as
+      // "captcha error" and read like a wrong password.
+      await loadCaptcha()
       return
     }
     auth.setLogin(result)
