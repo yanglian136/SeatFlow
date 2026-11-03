@@ -39,8 +39,12 @@ ROOM_REMIND="SmokeRemind$TAG"
 # not mint new students every time. Their reservations are deleted below, the accounts stay.
 USER_A="SMOKEUSERA"
 USER_B="SMOKEUSERB"
+USER_C="SMOKEUSERC"
 USER_PW="Smoke@123456"
 TOMORROW="$(date -d '+1 day' +%F 2>/dev/null || date -v+1d +%F)"
+# The waitlist queue probe lives on its own date: the daily limit counts every reservation row for
+# a slot date, so borrowing tomorrow's budget would make unrelated flows fail with 30006.
+DAY_AFTER="$(date -d '+2 days' +%F 2>/dev/null || date -v+2d +%F)"
 
 FAILURES=0
 NOTES=""
@@ -53,6 +57,7 @@ API=""
 ATOK=""
 TOK_A=""
 TOK_B=""
+TOK_C=""
 LOGOUT_DENY=""
 
 step() { echo "[smoke] $1"; }
@@ -142,6 +147,17 @@ first_slot_id() {
     local body
     body="$($CURL -H "Authorization: Bearer $ATOK" "$API/admin/slots?roomId=$1&date=$2")"
     printf '%s' "$body" | grep -o '"slotId":[0-9]*' | head -1 | sed 's/[^0-9]//g'
+}
+
+waitlist_status() {
+    # waitlist_status <waitlistId> -> status column, or empty when the row is gone
+    mysql_sql "SELECT status FROM waitlist WHERE id=$1"
+}
+
+promoted_messages() {
+    # promoted_messages <studentNo> -> how many in-site messages this account received for a
+    # released seat. Type 2 carries no reservation, so the room-scoped cleanup cannot reach it.
+    mysql_sql "SELECT COUNT(*) FROM notification WHERE type=2 AND user_id=(SELECT id FROM user WHERE student_no='$1')"
 }
 
 login_with() {
@@ -284,6 +300,50 @@ flow_waitlist() {
     fi
     step "waitlist: B confirmed into reservation $rid2"
     cancel_reservation "$TOK_B" "$rid2"
+
+    # Prove the rule that keeps a failed confirm from walking the queue: nobody may be promised a
+    # seat that does not exist. Its own date keeps the daily limit of the other flows untouched.
+    local s2 hold wid2 wid3 steal back
+    [ "$(make_slots "$rid" "$DAY_AFTER" "09:00" "21:00" 120 1)" = "6" ] \
+        || { fail "waitlist probe: expected 6 slots on the probe date"; return 1; }
+    s2="$(first_slot_id "$rid" "$DAY_AFTER")"
+    SLOT_IDS+=("$s2")
+    hold="$(reserve "$TOK_A" "$s2")"
+    [ -z "$hold" ] && { fail "waitlist probe: A could not take the seat"; return 1; }
+    wid2="$(json_field id "$($CURL -X POST "$API/waitlist" -H "Authorization: Bearer $TOK_B" -H 'Content-Type: application/json' -d "{\"slotId\":$s2}")")"
+    wid3="$(json_field id "$($CURL -X POST "$API/waitlist" -H "Authorization: Bearer $TOK_C" -H 'Content-Type: application/json' -d "{\"slotId\":$s2}")")"
+    if [ -z "$wid2" ] || [ -z "$wid3" ]; then
+        fail "waitlist probe: B and C could not both queue (B=$wid2 C=$wid3)"
+        return 1
+    fi
+    cancel_reservation "$TOK_A" "$hold"
+    [ "$(waitlist_status "$wid2")" = "1" ] \
+        || { fail "waitlist probe: B was not promoted while a seat was free"; return 1; }
+
+    # C takes the seat before B confirms, so B must lose it - and C must not be promoted into an
+    # empty slot, which is the cascade that used to burn the whole queue one person at a time.
+    steal="$(reserve "$TOK_C" "$s2")"
+    [ -z "$steal" ] && { fail "waitlist probe: C could not take the seat before B confirmed"; return 1; }
+    back="$($CURL -X POST "$API/waitlist/$wid2/confirm" -H "Authorization: Bearer $TOK_B" -H 'Content-Type: application/json')"
+    printf '%s' "$back" | grep -q '"code":30004' \
+        || { fail "waitlist probe: B's confirm should fail with 30004: $(printf '%s' "$back" | head -c 160)"; return 1; }
+    [ "$(waitlist_status "$wid2")" = "3" ] \
+        || { fail "waitlist probe: B should be expired after losing the seat"; return 1; }
+    if [ "$(waitlist_status "$wid3")" != "0" ] || [ "$(promoted_messages "$USER_C")" != "0" ]; then
+        fail "waitlist probe: C was promoted for an empty slot (status=$(waitlist_status "$wid3") messages=$(promoted_messages "$USER_C"))"
+        return 1
+    fi
+    step "waitlist probe: an empty slot promotes nobody - C stays queued with no message"
+
+    cancel_reservation "$TOK_C" "$steal"
+    [ "$(waitlist_status "$wid3")" = "1" ] \
+        || { fail "waitlist probe: C was not promoted once the seat came back"; return 1; }
+    [ "$(promoted_messages "$USER_C")" = "1" ] \
+        || { fail "waitlist probe: C's promotion produced no message (run scripts/migrate-db.sh): $(promoted_messages "$USER_C")"; return 1; }
+    step "waitlist probe: C promoted when the seat returned, with its own message"
+    # C's promotion message has no reservation to hang from, so the room-scoped cleanup below
+    # cannot reach it; delete it here so the next run's counts start at zero.
+    mysql_sql "DELETE FROM notification WHERE type=2 AND user_id=(SELECT id FROM user WHERE student_no='$USER_C');" >/dev/null
 }
 
 flow_reminder() {
@@ -645,7 +705,7 @@ cleanup_redis_counters() {
     # reservation does NOT return those counts. Remove the smoke accounts' own counters so the
     # next run starts from the same state, otherwise the gate would fail only on a re-run.
     local uids uid
-    uids="$(mysql_sql "SELECT id FROM user WHERE student_no IN ('$USER_A','$USER_B')")"
+    uids="$(mysql_sql "SELECT id FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C')")"
     [ -z "$uids" ] && return 0
     for uid in $uids; do
         redis_cmd "--scan --pattern \"seatflow:user:daily:$uid:*\"" | tr -d '\r' | while read -r k; do
@@ -665,7 +725,7 @@ cleanup_redis_counters() {
     # A late cancel inside the free-cancel window records a violation, and three violations ban
     # the account for 7 days. Clearing the violation rows alone left `ban_until` set, which made
     # the very next run fail with 30008 - reset the account state, not just the audit rows.
-    mysql_sql "UPDATE user SET violation_count=0, ban_until=NULL WHERE student_no IN ('$USER_A','$USER_B');" >/dev/null
+    mysql_sql "UPDATE user SET violation_count=0, ban_until=NULL WHERE student_no IN ('$USER_A','$USER_B','$USER_C');" >/dev/null
     # Drop the per-slot remain counters for slots this run deleted, so no dead keys accumulate.
     local sid
     for sid in "${SLOT_IDS[@]}"; do
@@ -693,20 +753,28 @@ DELETE w FROM waitlist w JOIN time_slot s ON s.id=w.slot_id JOIN room rm ON rm.i
 DELETE r FROM reservation r JOIN time_slot s ON s.id=r.slot_id JOIN room rm ON rm.id=s.room_id WHERE rm.name LIKE 'Smoke%';
 DELETE s FROM time_slot s JOIN room rm ON rm.id=s.room_id WHERE rm.name LIKE 'Smoke%';
 DELETE FROM room WHERE name LIKE 'Smoke%';" >/dev/null
+    # Promotion messages carry no reservation, so the join above can never reach them. Delete the
+    # smoke accounts' own copies, otherwise a run that aborted mid-flow leaves messages behind and
+    # the next run's "exactly one message" assertion fails for a reason unrelated to the code.
+    mysql_sql "DELETE n FROM notification n JOIN user u ON u.id=n.user_id WHERE u.student_no IN ('$USER_A','$USER_B','$USER_C') AND n.reservation_id IS NULL;" >/dev/null
     cleanup_redis_counters
 
     # Verify instead of asserting: a cleanup that silently no-ops is worse than no cleanup.
     # Orphan counts are used so legitimate demo data elsewhere is never flagged.
-    local left_rooms left_slots left_res left_wl left_noti left_banned
+    local left_rooms left_slots left_res left_wl left_noti left_banned left_promo
     left_rooms="$(mysql_sql "SELECT COUNT(*) FROM room WHERE name LIKE 'Smoke%'")"
     left_slots="$(mysql_sql "SELECT COUNT(*) FROM time_slot WHERE room_id NOT IN (SELECT id FROM room)")"
     left_res="$(mysql_sql "SELECT COUNT(*) FROM reservation WHERE slot_id NOT IN (SELECT id FROM time_slot)")"
     left_wl="$(mysql_sql "SELECT COUNT(*) FROM waitlist WHERE slot_id NOT IN (SELECT id FROM time_slot)")"
     left_noti="$(mysql_sql "SELECT COUNT(*) FROM notification WHERE reservation_id NOT IN (SELECT id FROM reservation)")"
-    left_banned="$(mysql_sql "SELECT COUNT(*) FROM user WHERE student_no IN ('$USER_A','$USER_B') AND (ban_until IS NOT NULL OR violation_count>0)")"
+    # The orphan query above cannot see promotion messages: their reservation_id is NULL, and
+    # NULL NOT IN (...) is never true. Count them per account instead.
+    left_promo="$(mysql_sql "SELECT COUNT(*) FROM notification n JOIN user u ON u.id=n.user_id WHERE u.student_no IN ('$USER_A','$USER_B','$USER_C') AND n.reservation_id IS NULL")"
+    left_banned="$(mysql_sql "SELECT COUNT(*) FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C') AND (ban_until IS NOT NULL OR violation_count>0)")"
     if [ "${left_rooms:-?}" != "0" ] || [ "${left_slots:-?}" != "0" ] || [ "${left_res:-?}" != "0" ] \
-       || [ "${left_wl:-?}" != "0" ] || [ "${left_noti:-?}" != "0" ] || [ "${left_banned:-?}" != "0" ]; then
-        fail "cleanup left residue: rooms=$left_rooms orphan_slots=$left_slots orphan_reservations=$left_res orphan_waitlist=$left_wl orphan_notifications=$left_noti banned_or_flagged_users=$left_banned"
+       || [ "${left_wl:-?}" != "0" ] || [ "${left_noti:-?}" != "0" ] || [ "${left_promo:-?}" != "0" ] \
+       || [ "${left_banned:-?}" != "0" ]; then
+        fail "cleanup left residue: rooms=$left_rooms orphan_slots=$left_slots orphan_reservations=$left_res orphan_waitlist=$left_wl orphan_notifications=$left_noti promotion_messages=$left_promo banned_or_flagged_users=$left_banned"
         return 1
     fi
     step "smoke data removed and verified (0 Smoke rooms, no orphan rows, smoke accounts unrestricted)"
@@ -720,7 +788,8 @@ done
 if admin_token; then
     TOK_A="$(register_and_login "$USER_A")" || TOK_A=""
     TOK_B="$(register_and_login "$USER_B")" || TOK_B=""
-    if [ ${#TOK_A} -lt 40 ] || [ ${#TOK_B} -lt 40 ]; then
+    TOK_C="$(register_and_login "$USER_C")" || TOK_C=""
+    if [ ${#TOK_A} -lt 40 ] || [ ${#TOK_B} -lt 40 ] || [ ${#TOK_C} -lt 40 ]; then
         fail "student tokens unavailable; skipping flows"
     else
         USER_B_ID="$(mysql_sql "SELECT id FROM user WHERE student_no='$USER_B'")"

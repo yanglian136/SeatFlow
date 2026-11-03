@@ -67,6 +67,8 @@
 - 端口回环：只证明了 `compose config` 渲染正确与所有脚本走 `127.0.0.1:8081`，没证明容器实际监听。
 - 限流修复在本机**看不出差别**：所有请求仍来自 `127.0.0.1`，共享桶现象不变。要真证需要多客户端，或注入 `X-Forwarded-For` 断言桶已分裂——这条留给引擎可用时补。`lib-admin-auth.sh` 的 429 退避因此不能删。
 - `idea-env.sh` 会把口令打到 stdout，仅适用于本机开发。
+- 补记：`Start-Service com.docker.service` 在提权后成功（服务 `Running`），但 200 秒轮询内 `docker version` 仍无响应——Linux 引擎/backend 还卡着，仅启服务不够。未 `Stop-Process` Docker Desktop 进程、未弹第二次 UAC。
+- 补记：`flow_waitlist` 新增"0 余位不晋级"探针（第三个学生 `SMOKEUSERC`，独立日期 `+2 days` 以免挤占 A/B 的每日额度）。它断言的是 IT 覆盖不到、冒烟此前也没覆盖的一段：座位被抢走后，B 过期、**C 必须保持排队且收不到信**；座位再次释放后 C 才被晋级并收到自己那条信。同时补了清理缺口——晋级信没有 `reservation_id`，原来按房间名 JOIN 的清理永远删不到它，残留会让下一轮的"恰好一条"断言无故判红；孤儿通知的核查也补了独立计数（`NULL NOT IN (...)` 恒为 NULL，原查询看不见这类行）。**该探针目前只有 `bash -n` 与静态阶段证据，尚未在任何容器上跑过。**
 - 补记：`Start-Service com.docker.service` 在本会话（非管理员）下被系统拒绝，引擎侧仍未跑；不弹 UAC、不强杀 Docker Desktop 进程。
 
 ## 9. 旧卷会不会真的拒掉候补站内信——离线实测
