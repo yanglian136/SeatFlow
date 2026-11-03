@@ -201,7 +201,7 @@
 
 - 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
 - 端口：生产 Compose 只发布管理端 `8081` 且绑定 `127.0.0.1`（基础 HTTP 与 TLS 覆盖一致），MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑 `127.0.0.1`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
-- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；每个大类收尾跑一次。
+- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；两者都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
 - TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
@@ -328,6 +328,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 
 ```bash
 SWEEP=full bash scripts/test-slot-window.sh        # 时刻矩阵，约 5s / 1792 例
+bash scripts/test-schema-migration.sh              # schema.sql 改了哪条约束、迁移脚本跟没跟上
 bash scripts/calibrate-perf-thresholds.sh          # 用实测噪声带回答阈值该是多少
 ```
 
@@ -696,6 +697,8 @@ SeatFlow/
 │   ├── lib-admin-auth.sh         # 冒烟/seed 共用的管理员登录（含首登强制改密轮换）
 │   ├── lib-slot-window.sh        # 纯函数：把"从现在起 n 个栅格点"算成同一天的时段窗口
 │   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
+│   ├── test-schema-migration.sh  # schema.sql 的约束/索引改动必须有对应迁移步骤（门禁静态阶段跑）
+│   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）
 │   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
 │   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
 │   ├── calibrate-perf-thresholds.sh  # 用实测噪声带回答"20% / MIN_SAMPLES=20 该是多少"

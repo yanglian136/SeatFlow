@@ -11,6 +11,7 @@
 | 单元测试 | `mvn -o test` | **41 条全通过**（含本轮新增的 `schema.sql ↔ migrate-db.sh` 同步断言） |
 | 集成测试（真实 MySQL + Redis） | `bash scripts/test-integration.sh` | **29 条全通过**（新增候补用例 2 条） |
 | 密钥/端口门禁 | `bash scripts/check-secrets.sh` | 通过，**新增 2 项**："生产 Compose 与 TLS 覆盖只绑 127.0.0.1"；负向对照用 `- "8081:80"` 验证该正则会命中 |
+| DDL/迁移一致性门禁 | `bash scripts/test-schema-migration.sh` | ok（46 条具名约束/索引与基线一致）；四类漂移实测各判红一次，已挂进 `verify-release.sh` 静态阶段（见 §8） |
 | Compose 渲染 | `docker compose -f … config` | 基础档与 TLS 档的 `admin` 均渲染为 `host_ip: 127.0.0.1`（`!override` 也生效） |
 | 前端类型检查 | `./node_modules/.bin/vue-tsc --noEmit` | 退出 0（只改 `LoginView.vue` 一行，未产出 dist） |
 | IDE 启动路径 | `java -jar target/…jar`（注入 `idea-env.sh` 的四个变量） | `Started SeatFlowApplication in 30.382 seconds`，日志中**不再出现** `at least 32 bytes`；随后按预期卡在 `Connection refused`（13308 的 dev MySQL 需要引擎） |
@@ -67,6 +68,23 @@
 - 限流修复在本机**看不出差别**：所有请求仍来自 `127.0.0.1`，共享桶现象不变。要真证需要多客户端，或注入 `X-Forwarded-For` 断言桶已分裂——这条留给引擎可用时补。`lib-admin-auth.sh` 的 429 退避因此不能删。
 - `idea-env.sh` 会把口令打到 stdout，仅适用于本机开发。
 
-## 8. 本轮新发现（只报未动）
+## 8. 收尾追加（同日第二轮）：把"改 DDL 要同批改迁移"变成门禁
 
-`scripts/lib-admin-auth.sh:56` 把管理员口令拼进 `curl -d '{"password":…}'`，宿主机 `curl` 进程的 argv 里可见——与 §2.6 修掉的是同一类泄漏，只是对象从数据库 root 换成应用管理员。改法是把 JSON 改走 stdin（`printf '%s' "$json" | $CURL --data-binary @- …`）。
+`scripts/test-schema-migration.sh` + 基线文件 `src/main/resources/db/migration-baseline.txt`（46 条具名约束/索引，格式 `<表>.<标识符>\t<规范化子句>`）。任何新增、改文、删除都要求同批在 `scripts/migrate-db.sh` 里出现该标识符，并要求 `REFRESH=1` 重生成基线；只满足前者也判红（基线一旦说谎，下次改动就不会再被提醒）。已挂进 `verify-release.sh` 的静态阶段。
+
+四类漂移分别实测判红，且**每条都先用 sha1 证明文件确实被改坏**（第一版没这步，`perl -pi` 的替换串在文件里不存在，门禁报 ok 是假绿）：
+
+| 改坏方式 | 门禁输出 |
+| --- | --- |
+| 改 `time_slot.chk_slot_capacity` 子句，迁移脚本无步骤 | `FAIL changed clause "time_slot.chk_slot_capacity" is not mentioned` |
+| 给 `room` 新增 `UNIQUE KEY uk_room_gateprobe` | `FAIL new DDL "room.uk_room_gateprobe" is not mentioned` |
+| 改 `notification.chk_notification_type`（迁移脚本已有步骤）但不刷基线 | `changed clause … has a step …, but the baseline was not refreshed` → FAIL |
+| 删除 `room.idx_room_status` | `FAIL dropped "room.idx_room_status" is gone from schema.sql` |
+
+四轮跑完后 `schema.sql` 与改坏前 `cmp` 逐字节一致，`bash scripts/test-schema-migration.sh` 回到 ok。性能：单遍 awk 比较 46 条约 **3.0s**（先前逐条 fork `awk`+`grep` 的版本单轮 30s+，Git Bash 的 fork 成本 ≈200ms，不能挂进门禁）。
+
+开发这门禁自身踩到的两个坑已写进脚本注释：awk 的 `sub(/[^`].*$/, "")` 是最左最长匹配，用它从 `` CONSTRAINT `x` `` 取标识符会把名字清成空串（46 条全部 name 为空）——靠脚本自带的"抽取条数 < 15 就拒绝运行"守卫暴露；以及 `chk_notification_type` 与 `chk_violation_type` 子句文本相同，按内容全局替换会误伤另一张表。
+
+同轮修掉 §8 原先"只报未动"的那条：`lib-admin-auth.sh` 的登录与强制改密两处不再把管理员口令放进 `curl` 的 argv，JSON 改走 stdin（`--data-binary @-`）。离线用本地回显服务实测：请求体与改前逐字节一致（`{"studentNo":"admin","password":"…","captchaId":"CID-9F2","captchaCode":"7KQM"}`），`lib_admin_login` 全流程仍能取到 token。真实容器链路的复验仍待引擎。
+
+单元测试在这之后重跑一次：41/41（`SchemaSqlTest` 的 `schema.sql ↔ migrate-db.sh` 字面量断言确实在这个通道里执行，集成阶段 surefire 是 skip 的）。

@@ -1,0 +1,46 @@
+check_in.chk_check_in_operator_type	CONSTRAINT `chk_check_in_operator_type` CHECK (`operator_type` IN (0, 1))
+check_in.fk_check_in_reservation	CONSTRAINT `fk_check_in_reservation` FOREIGN KEY (`reservation_id`) REFERENCES `reservation` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+check_in.idx_check_in_time	KEY `idx_check_in_time` (`checkin_time`)
+check_in.uk_check_in_reservation	UNIQUE KEY `uk_check_in_reservation` (`reservation_id`)
+notification.chk_notification_read	CONSTRAINT `chk_notification_read` CHECK (`is_read` IN (0, 1))
+notification.chk_notification_type	CONSTRAINT `chk_notification_type` CHECK (`type` IN (1, 2))
+notification.fk_notification_reservation	CONSTRAINT `fk_notification_reservation` FOREIGN KEY (`reservation_id`) REFERENCES `reservation` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+notification.fk_notification_user	CONSTRAINT `fk_notification_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+notification.idx_notification_user_read_created	KEY `idx_notification_user_read_created` (`user_id`, `is_read`, `created_at`)
+notification.uk_notification_reservation_type	UNIQUE KEY `uk_notification_reservation_type` (`reservation_id`, `type`)
+operation_log.chk_operation_log_result	CONSTRAINT `chk_operation_log_result` CHECK (`result` IN (0, 1))
+operation_log.idx_operation_log_action	KEY `idx_operation_log_action` (`action`, `created_at`)
+operation_log.idx_operation_log_created	KEY `idx_operation_log_created` (`created_at`)
+operation_log.idx_operation_log_operator	KEY `idx_operation_log_operator` (`operator_id`, `created_at`)
+operation_log.idx_operation_log_target	KEY `idx_operation_log_target` (`target_type`, `target_id`)
+reservation.chk_reservation_status	CONSTRAINT `chk_reservation_status` CHECK (`status` IN (0, 1, 2, 3))
+reservation.fk_reservation_slot	CONSTRAINT `fk_reservation_slot` FOREIGN KEY (`slot_id`) REFERENCES `time_slot` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+reservation.fk_reservation_user	CONSTRAINT `fk_reservation_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+reservation.idx_reservation_slot_status	KEY `idx_reservation_slot_status` (`slot_id`, `status`)
+reservation.idx_reservation_status_expire	KEY `idx_reservation_status_expire` (`status`, `expire_at`)
+reservation.idx_reservation_user_status_created	KEY `idx_reservation_user_status_created` (`user_id`, `status`, `created_at`)
+reservation.uk_reservation_checkin_code	UNIQUE KEY `uk_reservation_checkin_code` (`checkin_code`)
+reservation.uk_reservation_user_slot_active	UNIQUE KEY `uk_reservation_user_slot_active` (`user_id`, `slot_id`, `active_flag`)
+room.chk_room_status	CONSTRAINT `chk_room_status` CHECK (`status` IN (0, 1))
+room.chk_room_time	CONSTRAINT `chk_room_time` CHECK (`open_time` < `close_time`)
+room.idx_room_status	KEY `idx_room_status` (`status`)
+time_slot.chk_slot_capacity	CONSTRAINT `chk_slot_capacity` CHECK (`capacity` > 0 AND `remaining` >= 0 AND `remaining` <= `capacity`)
+time_slot.chk_slot_time	CONSTRAINT `chk_slot_time` CHECK (`start_time` < `end_time`)
+time_slot.fk_slot_room	CONSTRAINT `fk_slot_room` FOREIGN KEY (`room_id`) REFERENCES `room` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+time_slot.idx_slot_date_room	KEY `idx_slot_date_room` (`slot_date`, `room_id`)
+time_slot.uk_slot_room_date_start	UNIQUE KEY `uk_slot_room_date_start` (`room_id`, `slot_date`, `start_time`)
+user.chk_user_role	CONSTRAINT `chk_user_role` CHECK (`role` IN (0, 1))
+user.chk_user_violation_count	CONSTRAINT `chk_user_violation_count` CHECK (`violation_count` >= 0)
+user.idx_user_ban_until	KEY `idx_user_ban_until` (`ban_until`)
+user.uk_user_student_no	UNIQUE KEY `uk_user_student_no` (`student_no`)
+violation.chk_violation_type	CONSTRAINT `chk_violation_type` CHECK (`type` IN (1, 2))
+violation.fk_violation_reservation	CONSTRAINT `fk_violation_reservation` FOREIGN KEY (`reservation_id`) REFERENCES `reservation` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+violation.fk_violation_user	CONSTRAINT `fk_violation_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+violation.idx_violation_user_created	KEY `idx_violation_user_created` (`user_id`, `created_at`)
+violation.uk_violation_reservation	UNIQUE KEY `uk_violation_reservation` (`reservation_id`)
+waitlist.chk_waitlist_status	CONSTRAINT `chk_waitlist_status` CHECK (`status` IN (0, 1, 2, 3))
+waitlist.fk_waitlist_slot	CONSTRAINT `fk_waitlist_slot` FOREIGN KEY (`slot_id`) REFERENCES `time_slot` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+waitlist.fk_waitlist_user	CONSTRAINT `fk_waitlist_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+waitlist.idx_waitlist_slot_status_joined	KEY `idx_waitlist_slot_status_joined` (`slot_id`, `status`, `joined_at`)
+waitlist.idx_waitlist_user_status	KEY `idx_waitlist_user_status` (`user_id`, `status`)
+waitlist.uk_waitlist_user_slot_active	UNIQUE KEY `uk_waitlist_user_slot_active` (`user_id`, `slot_id`, `active_flag`)

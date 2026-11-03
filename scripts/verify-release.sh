@@ -174,6 +174,10 @@ static_checks() {
     # only gets exercised at whatever minute the run happens to start - which is how a window
     # straddling midnight stayed invisible until someone verified a release at 23:1x.
     SWEEP=fast bash scripts/test-slot-window.sh || return 1
+    # ~3s. schema.sql only runs on an empty data directory, so a constraint added after the first
+    # release silently does not exist on the volume the stack is actually serving - a fresh-volume
+    # integration test stays green while the deployed system keeps the old rule.
+    bash scripts/test-schema-migration.sh || return 1
 }
 
 unit_tests() {
