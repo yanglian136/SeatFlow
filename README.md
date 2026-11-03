@@ -405,6 +405,8 @@ SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh  # 夜间档，含真实超�
 - 既然要红绿灯，就不允许它静默失效：`PERF_SNAPSHOT=1` 但探测不到 Prometheus 时，门禁**开头**就会打印"step 9 将 SKIP + 跑 `bash scripts/up-demo.sh`"，而不是最后悄悄给一行 SKIP。
 
 - 三档的取舍：越短的档跳过的越多，`--smoke-only` 不跑任何 JVM 测试，只适合镜像/网关/配置类改动；改到业务代码请用 `--fast`，发布前跑完整档。
+- **`--smoke-only` 也是引擎被打死后的补跑档**。这台机器的 Docker 引擎在 `image build` 阶段已经卡死多次（`docker version` 都不应答），`--fast` 于是只能证明前三档。重启 Docker Desktop 后不需要重跑 JVM 测试，两分钟就能把"构建→部署→端口→冒烟→P95 快照"这半条链路补齐：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only`。门禁在引擎类失败处会直接把这条命令打出来。
+- **第 9 步不再依赖"你记得重启过 Prometheus"**：`perf-snapshot.sh` 默认只读 `scale="smoke"` 的序列（压测跑在另一个尺度上），而配置里加标签之后必须让 Prometheus 重新加载才生效——`up -d` 只比服务定义、不看挂载文件的内容，所以 `scripts/up-demo.sh` 现在对 prometheus 用 `--force-recreate`。门禁开头还会探测三种情况并分别说话：连不上（提示 `bash scripts/up-demo.sh`）、连得上但读不到 `scale` 标签（提示 `docker restart seatflow-prometheus`）、连得上却读不回可解析响应（引擎卡死的典型症状，明说"这条我判断不了原因"）。第三个分支是必需的：第一版只有前两种，实测在引擎卡死时被触发成"提示你重启 Prometheus"——那时 `/-/ready` 仍返回 200 而查询接口为空，等于把引擎故障诊断成了配置过旧。四个分支（含标签齐全时不打印）都用桩服务实测。
 
 - 冒烟覆盖七条真实链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、签到（有效码通过、错误码与重复签到被拒、`check_in` 恒为一行）、违约与解封（3 次临近取消触发封禁 + 跨日期探针返回 30008 + 管理端解封保留历史违约）、服务端登出（拒绝名单键与 TTL、旧令牌 10002、另一会话不受影响）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
 - 冒烟里"从现在开始几分钟内"的时段窗口统一走 `future_grid`：窗口头至少领先 120s、槽位数按当天剩余时间裁剪、当天连一个都放不下时整体挪到次日零点之后。**这样批量接口永远不会收到跨零点的 `endTime`**（此前 23:10 之后跑完整档必红：违约链路报 `expected >=10 five-minute slots, got '0'`，真实响应是 `30014 时长、容量或起止时间不合法`）。违约链路对"临近取消"的判定不再依赖"时段恰好 10~25 分钟后开始"，改为在该链路内临时把 `freeCancelBeforeMinutes` 提到 1440、取消三次后立即恢复并断言恢复成功。

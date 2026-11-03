@@ -75,6 +75,11 @@ for c in seatflow-mysql seatflow-redis seatflow-app seatflow-admin; do
     wait_healthy "$c" || exit 1
 done
 if [ "$NO_OBSERVABILITY" != "1" ]; then
+    # `up -d` compares the service definition, not the contents of a bind-mounted config file, so
+    # editing monitoring/prometheus.yml leaves a running Prometheus serving the old scrape targets.
+    # perf-snapshot.sh reads only scale="smoke" series, which is exactly the kind of change that
+    # would then idle in step 9 - recreate the container so the file on disk is the file in use.
+    docker compose "${FILES[@]}" up -d --force-recreate prometheus || exit 1
     wait_healthy seatflow-prometheus || echo "up-demo: prometheus is not healthy; step 9 will report SKIP"
 fi
 

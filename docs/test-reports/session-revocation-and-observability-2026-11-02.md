@@ -149,6 +149,13 @@
 - **验证码限流退避（尚未在干净环境复验）**：`/api/auth/captcha` 确实按 IP 限流（实测连打出现 `HTTP 429`、响应无 `captchaId`），`lib-admin-auth.sh` 已加退避重试；但改完后第一次手工验证正赶上引擎卡死，`docker exec` 读 Redis 超时，登录返回 `20005 验证码错误或已过期`——这条既没证明重试有效也没证明它有问题，需在引擎稳定时重跑"先打到 429、再调 `lib_admin_login`"的确认。
 - **本轮一次"自己抓自己"**：`bash -n` 直接报 `syntax error near unexpected token '('`——原因是在单引号包住的 awk 程序里写了注释 `awk's hash order`，那个撇号提前闭合了字符串。同类问题这轮还抓到两个，都是"跑起来才知道"的那种：拼接 PromQL 时漏逗号（`{uri="x"scale="smoke"}` 静默返回空）、以及在 `set -e` 里用 `cmd; RC=$?` 之外的写法收集退出码（快照的 2 直接变成压测脚本的 2）。
 
+## 16. 收尾轮补充：新依赖自己发声，以及一条没加的档
+
+- **第 9 步的隐藏前提被写成了显式提示**：`perf-snapshot.sh` 默认只读 `scale="smoke"` 的序列，而 `scale` 标签是这轮才加进 `monitoring/prometheus.yml` 的——已经在跑的 Prometheus 不会热加载，标签为空时第 9 步会以"没数据"的名义空转。根因还有一层：`docker compose up -d` 只比对服务定义、**不看 bind-mount 文件的内容**，所以改了 `monitoring/prometheus.yml` 也不会让容器重建——`up-demo.sh` 对 prometheus 改用 `--force-recreate`（这一条尚未在真机验证，引擎此刻仍卡死）。`verify-release.sh` 开头现在分三种情况说话：连不上（指向 `up-demo.sh`）、连得上但读不到 `scale` 标签（指向 `docker restart seatflow-prometheus`）、连得上却读不回可解析响应（直接说明"这条我判断不了原因"）。
+- **这条拆分是被自己的误诊逼出来的**：第一版探测写成"连得上但没标签"就提示重启 Prometheus。实际在引擎卡死时跑了一次，`/-/ready` 仍返回 200 而查询接口为空，于是门禁把**引擎故障**报成了**配置过旧**——正好是指责错了对象。改法是要求"配置过旧"这一支必须看到 `{"status":"success"}` 才成立，否则走"读不回东西"分支。四个分支（含标签齐全时什么都不打印）用桩服务逐个实测：`good` 无输出、`stale` 提示重启、`junk` 提示判断不了、`unreachable` 指向 up-demo。
+- **没有新增 `--build-only`**：核对后发现这条链路（构建→部署→端口→冒烟→快照，跳过 JVM 测试）**就是已有 `--smoke-only` 的定义**，加同义模式只会让文档翻倍。真正的缺口是"引擎被打死后没人告诉你走哪条"，所以改在两处失败出口直接把命令打出来：`require_engine` 与 `run_timeboxed` 的超时分支。实测该输出已生效（本次引擎仍卡死，门禁在 `image build` 处停下并打印 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only`）。
+- **本轮的验证边界（如实）**：静态阶段（含矩阵 220 例 + 调用点同步）与快照判定逻辑可离线验证，都已跑；`--smoke-only` / `--fast` 的引擎侧四档（构建、部署、端口、冒烟、快照第 9 步）**尚未在本批改动下跑绿**，因为这台机器的 Docker 引擎在 `image build` 阶段再次失去响应、连 9091 的端口转发也一并停掉。上一批的同类结论是 470s 完整档（§14），本批要等引擎重启后补。
+
 ## 12. 已知限制（如实记录）
 
 - 登出与踢下线都以 Redis/MySQL 中的状态为准；AOF `everysec` 下最坏丢约 1 秒内的登出记录。

@@ -106,6 +106,7 @@ run_timeboxed() {
             echo "the engine still answers, so this step is simply too slow for ${seconds}s" >&2
         else
             echo "the Docker engine is NOT answering: restart Docker Desktop, then re-run this script" >&2
+            echo "  to cover just the engine-side half: PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
         fi
         return 1
     fi
@@ -116,6 +117,8 @@ run_timeboxed() {
 require_engine() {
     docker_alive || {
         echo "the Docker engine is not answering (docker version timed out); restart Docker Desktop" >&2
+        echo "  after restarting, the engine-side half of the chain is a 2-minute run:" >&2
+        echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
         return 1
     }
 }
@@ -242,11 +245,34 @@ perf_snapshot_stage() {
 # Asking for step 9 and getting a silent SKIP is the same failure mode as a gate that quietly
 # stops measuring: say up front why the data will not be there.
 PROM_URL="${PROM_URL:-http://127.0.0.1:9091}"
-if [ "$PERF_SNAPSHOT" = "1" ] && ! timeout "$PROBE_TIMEOUT" curl -s -o /dev/null "$PROM_URL/-/ready"; then
-    echo "NOTE: PERF_SNAPSHOT=1 but Prometheus at $PROM_URL is not reachable."
-    echo "      step 9 will SKIP with no verdict. Start the full demo stack with:"
-    echo "        bash scripts/up-demo.sh"
-    echo
+if [ "$PERF_SNAPSHOT" = "1" ]; then
+    if ! timeout "$PROBE_TIMEOUT" curl -s -o /dev/null "$PROM_URL/-/ready"; then
+        echo "NOTE: PERF_SNAPSHOT=1 but Prometheus at $PROM_URL is not reachable."
+        echo "      step 9 will SKIP with no verdict. Start the full demo stack with:"
+        echo "        bash scripts/up-demo.sh"
+        echo
+    else
+        # Step 9 reads only series labelled scale="smoke" (perf-snapshot.sh, PROM_SCALE). Two very
+        # different reasons exist for finding none, and they need different fixes, so the probe has
+        # to tell them apart: a Prometheus still holding the pre-label config, versus one that is
+        # not answering at all (a wedged Docker engine makes /-/ready pass while queries die).
+        SCALE_VALUES="$(timeout "$PROBE_TIMEOUT" curl -s "$PROM_URL/api/v1/label/scale/values" 2>/dev/null || true)"
+        case "$SCALE_VALUES" in
+            *'"smoke"'*) : ;;
+            *'"status":"success"'*)
+                echo "NOTE: Prometheus answers but exposes no scale=\"smoke\" series - its config predates"
+                echo "      the scale labels in monitoring/prometheus.yml, so step 9 would idle."
+                echo "      Restart it first:  docker restart seatflow-prometheus"
+                echo
+                ;;
+            *)
+                echo "NOTE: Prometheus is reachable but the scale-label query returned nothing readable,"
+                echo "      so step 9 may idle for a reason this probe cannot name (a wedged engine does"
+                echo "      this). Response started: ${SCALE_VALUES:0:60}"
+                echo
+                ;;
+        esac
+    fi
 fi
 
 run_step "static checks (secrets + compose)" static_checks
