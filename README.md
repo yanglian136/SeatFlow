@@ -22,12 +22,12 @@
 - P1 候补队列：完成（满员排队、释放事件通知队首、5 分钟确认）
 - P1 余量对账：完成（定时比对 Redis/MySQL 并修正缓存）
 - P1 动态规则配置：完成（`sys_config` 持久化，管理员修改后立即生效）
-- P2 预约提醒：完成（开始前 30 分钟生成站内信，幂等去重，提供已读接口）
+- P2 预约提醒：完成（开始前 30 分钟生成站内信，幂等去重，提供已读接口；候补席位释出也发一条站内信 `type=2`）
 - P2 管理员操作日志：完成（记录核销、解封、容量调整、规则修改等操作及成功/失败结果）
 - Vue 3 管理端：完成（验证码登录、看板、自习室/时段、预约核销、用户、规则、操作日志；浏览器验收与 `npm run build` 通过）
 - 管理端验证码：完成（4 位 SVG 图形码，Redis 2 分钟有效，单次校验；普通登录拒绝管理员账号）
 - Docker Compose 生产部署：完成（MySQL + Redis + 应用 + Nginx 管理端，`8081` 页面与 `/api` 反代验收通过）
-- 生产安全加固：完成（Docker secrets、仅暴露 8081、Redis `requirepass`、Nginx CSP/限流、可选 TLS 覆盖、密钥回退门禁已本地验证）
+- 生产安全加固：完成（Docker secrets、只发布 8081 且绑 `127.0.0.1`、Redis `requirepass`、Nginx CSP/限流、可选 TLS 覆盖、密钥回退门禁已本地验证）
 - 镜像与构建优化：完成（jlink 定制 JRE + Alpine 非 root，后端镜像 519MB → 198MB；改 `pom.xml` 重建 >20 分钟 → 32 秒）
 - JMeter HTTP 验收：完成（业务正确性通过；P95 审计完成，300ms 目标在当前同机测试拓扑下不可验证）
 - 下一阶段：后续性能架构优化与可选增强
@@ -140,7 +140,7 @@
 - Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
 - 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
 - 自定义指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`、`seatflow.perf.redis_fast_reserve`、`seatflow.perf.db_persist`。
-- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081`，MySQL/Redis/应用仅容器内网络可达。
+- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081` 且绑定 `127.0.0.1`，MySQL/Redis/应用仅容器内网络可达。
 - 凭据通过 Docker secrets 注入：MySQL root/应用密码、JWT 密钥、管理员种子密码；secret 文件由 `scripts/init-secrets.sh` 生成且不入库。
 - 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`；已启用 CSP、X-Frame-Options、Referrer-Policy、Permissions-Policy 与 `/api` 20r/s 限流。
 - 可选 TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`，将 8081 改为 HTTPS；需要域名证书或本地自签名证书。
@@ -200,8 +200,8 @@
 ## 生产安全加固
 
 - 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
-- 端口：生产 Compose 只发布管理端 `8081`，MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，端口绑定 `127.0.0.1`。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
-- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；每个大类收尾跑一次。
+- 端口：生产 Compose 只发布管理端 `8081` 且绑定 `127.0.0.1`（基础 HTTP 与 TLS 覆盖一致），MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑 `127.0.0.1`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
+- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；每个大类收尾跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
 - TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
@@ -577,6 +577,11 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 - 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
+- **在 IDE（IntelliJ）里直接跑 `SeatFlowApplication`**：`application.yml` 里四项凭证默认留空，容器靠 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/` 注入；IDE 进程没有这层注入，会被启动守卫拦下并报 `seatflow.jwt.secret must be at least 32 bytes`。两步解决：
+  1. 起依赖：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis`（`127.0.0.1:13308` 与 `127.0.0.1:16380`，正是 yml 中默认 host/port）。
+  2. 取变量：`bash scripts/idea-env.sh` 打印一行 `JWT_SECRET=…;DB_PASSWORD=…;REDIS_PASSWORD=…;ADMIN_PASSWORD=…`，整行粘到 Run Configuration 的 *Environment variables* 栏（IDEA 以 `;` 分隔，保存后会写进被 git 忽略的 `.idea/`）。
+  该脚本把本机 secrets 打到 stdout，请勿把输出贴进 issue、聊天或提交信息。
+- **IDEA 的编译输出与 Maven 共用 `target/classes`**：跑 `bash scripts/test-integration.sh` 期间不要同时点 IDEA 的 Build/Run，两边会互相替换已加载的类，表现为成片的 `NoClassDefFoundError`（不是断言判红，需要重跑）。
 
 ## 测试
 

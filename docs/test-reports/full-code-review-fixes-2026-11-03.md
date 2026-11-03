@@ -1,0 +1,72 @@
+# 全代码审阅七项修复与 IDE 启动路径（V2.5）验收记录
+
+- 日期：2026-11-03
+- 环境：JDK 21.0.1 + Maven（离线）。集成测试用 `scripts/test-integration.sh` 自起的隔离 MySQL(`127.0.0.1:13309`) 与 Redis(`127.0.0.1:16390`)，不依赖 Docker。**本轮 Docker 引擎不可用**（`com.docker.service` = Stopped），所以构建/部署/端口断言/容器冒烟/P95 快照这五个引擎侧阶段一条都没跑过。
+- 范围：全代码审阅清单中用户点名的 7 条"立即做"，外加一处 IDE 直接启动失败的根因修复。
+
+## 1. 结果一览
+
+| 层次 | 命令 | 结果 |
+| --- | --- | --- |
+| 单元测试 | `mvn -o test` | **41 条全通过**（含本轮新增的 `schema.sql ↔ migrate-db.sh` 同步断言） |
+| 集成测试（真实 MySQL + Redis） | `bash scripts/test-integration.sh` | **29 条全通过**（新增候补用例 2 条） |
+| 密钥/端口门禁 | `bash scripts/check-secrets.sh` | 通过，**新增 2 项**："生产 Compose 与 TLS 覆盖只绑 127.0.0.1"；负向对照用 `- "8081:80"` 验证该正则会命中 |
+| Compose 渲染 | `docker compose -f … config` | 基础档与 TLS 档的 `admin` 均渲染为 `host_ip: 127.0.0.1`（`!override` 也生效） |
+| 前端类型检查 | `./node_modules/.bin/vue-tsc --noEmit` | 退出 0（只改 `LoginView.vue` 一行，未产出 dist） |
+| IDE 启动路径 | `java -jar target/…jar`（注入 `idea-env.sh` 的四个变量） | `Started SeatFlowApplication in 30.382 seconds`，日志中**不再出现** `at least 32 bytes`；随后按预期卡在 `Connection refused`（13308 的 dev MySQL 需要引擎） |
+| 引擎侧四档 + P95 快照 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` | **未跑**，等 Docker |
+
+## 2. 七项改动
+
+1. **候补 confirm 不再把一切失败当候补失效**（`WaitlistService.java`）。改为按错误码分流：`NO_REMAINING` → 过期并顺延；`SLOT_NOT_FOUND / SLOT_NOT_BOOKABLE / ROOM_NOT_FOUND` → 过期但不顺延（时段已不可约，通知下一位只会制造第二次失败）；`DUPLICATE_RESERVATION` → 直接置 `CONFIRMED`（双击或"建单已提交但状态没翻转"时，候补视为已兑现）；其余（限额、封禁、`DEPENDENCY_UNAVAILABLE`）→ **保留 `NOTIFIED`**，窗口内可重试。
+   我原来在审阅报告里写的改法是"先抢占 `NOTIFIED→确认中` 再建单"，实现时否掉了：新增状态需要改 `chk_waitlist_status` 与迁移脚本，且崩溃后需要一个专门的清扫任务；而 `create()` 本身被 `uk_reservation_user_slot_active` 兜住，按错误码分流就能同时解决双击与"崩溃后重进"两种情况，改动面小一半。
+2. **候补晋级写站内信**：`notifyHead` 成功晋级后插入 `type=2`（`reservation_id` 为空，唯一键里的 NULL 互不相等，不会互相顶掉）。`schema.sql` 的 `chk_notification_type` 放宽到 `IN (1, 2)`，并由 `migrate-db.sh` 新增 `widen_notification_type_check()` 为既有卷 `DROP/ADD CONSTRAINT`——`schema.sql` 只在空卷执行，漏了这一步，旧卷上的插入会被 CHECK 直接拒掉。
+3. **只在该时段真的有余位时才晋级**（同一函数的新守卫）。旧行为：释放事件无条件把队首改成"已通知"。后果是**一个坑连锁过期一整串队列**——每位被通知的人 confirm 都得 `NO_REMAINING`，过期，再通知下一位。守卫读的是 DB 的 `remaining`，取消/超时都是事务提交后才发事件，所以取值准确。
+4. **8081 绑回环**：`docker-compose.yml` → `"127.0.0.1:8081:80"`，`docker-compose.tls.yml` → `["127.0.0.1:8081:443"]`。全仓脚本访问的一直是 `127.0.0.1:8081`，改绑不破坏任何验收路径；而 `.gitignore` 与 README 原本声称开发档绑回环、生产档反而发到 0.0.0.0。
+5. **限流键改用真实客户端 IP**：`application.yml` 加 `server.forward-headers-strategy: native`。nginx 早就在发 `X-Forwarded-For`（`web-admin/nginx.conf:29`），缺的是 Tomcat 侧采信；否则 `getRemoteAddr()` 恒为网关容器 IP，`login-per-minute: 5` 变成全站共享桶。
+6. **口令不再进宿主机进程 argv**：`backup-mysql.sh`、`verify-backup.sh`、`archive-logs.sh`、`migrate-db.sh`、`seed-demo.sh`、`smoke-container.sh`（mysql + redis 两处）、`lib-admin-auth.sh`（redis）共 8 处由 `docker exec -e MP/-e RPID="$(cat …)"` 改为在容器内 `$(cat /run/secrets/…)`——这个写法仓库里本来就有先例（`docker-compose.yml:23` 的 healthcheck）。`backup-mysql.sh` 原注释写着"never appears on the host command line"，与代码相反，已改正。附带好处：用的是**容器实际挂载的那份**密钥，本地文件与旧卷初始化口令漂移时不会再拿错口令去连。
+7. **恢复演练校验数据段**：`verify-backup.sh` 在行数比对里新增硬失败——`drill=0 且 live>0` 直接判红（原来只发 `step`）。原因是 `--no-data` 或 INSERT 段截断时，建表锚点、索引检查、还原后的 `COUNT(*)` 查询全部会通过，真删卷后恢复出一座空库。不要求逐表相等，因为 dump 与演练之间数据本来就会变。
+8. **非管理员登录失败后刷新验证码**：`LoginView.vue` 的 `role !== 1` 分支补 `await loadCaptcha()`。登录请求已在服务端消耗掉该 `captchaId`，不刷新则下一次点击必报"验证码错误"，用户会以为是密码错。
+
+## 3. 回退自证（证明用例真在测东西）
+
+| 轮次 | 故意改坏 | 结果 |
+| --- | --- | --- |
+| A | `settleFailedConfirm` 退回"任何失败都过期 + 顺延" | `Tests run: 29, Failures: 1` — 只红 `confirmKeepsItsPlaceWhenTheDailyLimitBlocksIt` |
+| B | 注释掉 `createPromotionNotification(...)` 调用 | `Failures: 3` — 三条带通知断言的候补用例全红（含最早的候补主链路） |
+| C | 去掉 `notifyHead` 的"余量>0 才晋级"守卫 | `Failures: 1` — 只红 `takenSeatExpiresOnePlaceWithoutWalkingTheRestOfTheQueue` |
+| D | `migrate-db.sh` 的字面量改成 `IN (1, 3)` | `SchemaSqlTest` 判红（同步断言有效），随后还原 |
+
+每轮改坏后都重新恢复并核对 `git diff` 无残留（`ROLLBACK-PROOF` 计数为 0）。
+
+## 4. 新加的测试
+
+- `WaitlistFlowIT.confirmKeepsItsPlaceWhenTheDailyLimitBlocksIt`：同一天两个时段，A 占位、B 排队；A 取消 → B 晋级；把 `dailyLimit` 压到 1 且 B 当天已有一单 → confirm 返回 30006，**B 的名次与那一条站内信都还在**，再点一次仍是 30006（不重复发信）；恢复限额后 confirm 成功、`remaining` 归零。
+- `WaitlistFlowIT.takenSeatExpiresOnePlaceWithoutWalkingTheRestOfTheQueue`：容量 1，A 占位，B/C 排队；A 取消 → B 晋级；D 抢走该位 → B confirm 得 30004 并过期，**C 必须仍是排队中且收不到信**；D 再取消 → C 才被晋级。
+- `SchemaSqlTest`：`schema.sql` 的 `chk_notification_type CHECK (type IN (1, 2))` 与 `migrate-db.sh` 的 ALTER 文本必须同时存在（读脚本时 `.replace("\\", "")`，因为 shell 在双引号里转义了反引号）。
+- `smoke-container.sh`：候补链路增加"晋级者必须有一条 `type=2` 站内信"的断言，并在失败信息里直接指向 `scripts/migrate-db.sh`——旧卷没迁移时，队列状态照样翻转、只有这条能发现。
+
+## 5. IDE 直接启动失败（用户报的问题）
+
+现象：IDEA 里跑 `SeatFlowApplication` → `IllegalStateException: seatflow.jwt.secret must be at least 32 bytes`，退出码 1。
+
+根因两层，都与本轮改动无关：`application.yml` 的 `secret: ${JWT_SECRET:}` 默认空，容器里靠 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/` 注入，IDE 进程没有这层注入，于是被启动守卫拦下（守卫本身是对的，`check-secrets.sh` 也依赖"配置里不许有非空默认密钥"）。
+
+处理：新增 `scripts/idea-env.sh` 打印一行 `JWT_SECRET=…;DB_PASSWORD=…;REDIS_PASSWORD=…;ADMIN_PASSWORD=…`（缺 secrets 文件时退 1，已在隔离目录反向验证）；`JwtService` 的报错文案改为直接说明两条供给路径；README 补了 IDE 运行小节。**没有**给 `application.yml` 增加 `configtree:./secrets/…` 之类的默认导入——那会让本地卷的属性与集成测试 profile 抢优先级，是更难排查的一类坑。
+
+第二层：设好环境变量后应用能起（实测 30.382s 启动），但连不上 `127.0.0.1:13308` ——dev 档的 MySQL/Redis 依赖 Docker，引擎仍不可用。
+
+## 6. 事故记录：IDEA 与 Maven 共用 `target/classes`
+
+第一次回退自证（Round A）报出 12 条 `Errors` 且信息是 `NoClassDefFoundError: com/seatflow/common/exception/ErrorCode`——这是用户 21:12 在 IDEA 里 Build/Run 与我的 Maven 跑同时改写 `target/classes` 造成的，不是断言判红。重跑后归因干净（§3）。README 已加一条提醒。
+
+## 7. 验证边界（不说已完成的部分）
+
+- 引擎侧五个阶段本轮 0 次执行。候补站内信在**真实容器 + 真实旧卷**上的表现（尤其 `widen_notification_type_check` 能否在既有卷上成功 ALTER）只有 IT 与脚本静态证据。
+- 端口回环：只证明了 `compose config` 渲染正确与所有脚本走 `127.0.0.1:8081`，没证明容器实际监听。
+- 限流修复在本机**看不出差别**：所有请求仍来自 `127.0.0.1`，共享桶现象不变。要真证需要多客户端，或注入 `X-Forwarded-For` 断言桶已分裂——这条留给引擎可用时补。`lib-admin-auth.sh` 的 429 退避因此不能删。
+- `idea-env.sh` 会把口令打到 stdout，仅适用于本机开发。
+
+## 8. 本轮新发现（只报未动）
+
+`scripts/lib-admin-auth.sh:56` 把管理员口令拼进 `curl -d '{"password":…}'`，宿主机 `curl` 进程的 argv 里可见——与 §2.6 修掉的是同一类泄漏，只是对象从数据库 root 换成应用管理员。改法是把 JSON 改走 stdin（`printf '%s' "$json" | $CURL --data-binary @- …`）。
