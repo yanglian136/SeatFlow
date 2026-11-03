@@ -195,13 +195,14 @@ CREATE TABLE IF NOT EXISTS `waitlist` (
 
 -- ------------------------------------------------------------
 -- 站内通知（P2）
--- 预约开始提醒通过唯一键防止重复生成
+-- 预约开始提醒（type=1）通过唯一键防止重复生成；候补释出（type=2）没有预约可挂，
+-- reservation_id 为 NULL，唯一键中的 NULL 互不相等，因此不会互相顶掉。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `notification` (
   `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '通知ID',
   `user_id`         BIGINT       NOT NULL COMMENT '接收人',
   `reservation_id`  BIGINT       DEFAULT NULL COMMENT '关联预约，预约提醒使用',
-  `type`            TINYINT      NOT NULL COMMENT '1预约开始提醒',
+  `type`            TINYINT      NOT NULL COMMENT '1预约开始提醒 2候补席位释出',
   `title`           VARCHAR(100) NOT NULL COMMENT '标题',
   `content`         VARCHAR(500) NOT NULL COMMENT '内容',
   `is_read`         TINYINT      NOT NULL DEFAULT 0 COMMENT '0未读 1已读',
@@ -214,7 +215,7 @@ CREATE TABLE IF NOT EXISTS `notification` (
     ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_notification_reservation` FOREIGN KEY (`reservation_id`) REFERENCES `reservation` (`id`)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `chk_notification_type` CHECK (`type` IN (1)),
+  CONSTRAINT `chk_notification_type` CHECK (`type` IN (1, 2)),
   CONSTRAINT `chk_notification_read` CHECK (`is_read` IN (0, 1))
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4

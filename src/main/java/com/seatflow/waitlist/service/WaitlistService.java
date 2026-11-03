@@ -5,9 +5,11 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.seatflow.common.exception.BusinessException;
 import com.seatflow.common.exception.ErrorCode;
 import com.seatflow.config.ReservationProperties;
+import com.seatflow.entity.Notification;
 import com.seatflow.entity.Room;
 import com.seatflow.entity.TimeSlot;
 import com.seatflow.entity.Waitlist;
+import com.seatflow.mapper.NotificationMapper;
 import com.seatflow.mapper.RoomMapper;
 import com.seatflow.mapper.TimeSlotMapper;
 import com.seatflow.mapper.WaitlistMapper;
@@ -30,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -48,10 +51,14 @@ public class WaitlistService {
     private static final int STATUS_CONFIRMED = 2;
     private static final int STATUS_EXPIRED = 3;
     private static final int NOTIFY_MINUTES = 5;
+    private static final int TYPE_WAITLIST_PROMOTED = 2;
+    private static final int PROMOTE_ATTEMPTS = 3;
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm");
 
     private final WaitlistMapper waitlistMapper;
     private final TimeSlotMapper timeSlotMapper;
     private final RoomMapper roomMapper;
+    private final NotificationMapper notificationMapper;
     private final ReservationService reservationService;
     private final ReservationProperties reservationProperties;
     private final StringRedisTemplate redisTemplate;
@@ -168,16 +175,38 @@ public class WaitlistService {
         try {
             reservation = reservationService.create(userId, new CreateReservationRequest(waitlist.getSlotId()));
         } catch (BusinessException exception) {
-            expire(waitlist);
-            notifyHead(waitlist.getSlotId());
+            settleFailedConfirm(waitlist, exception);
             throw exception;
         }
+        markConfirmed(waitlist.getId());
+        removeFromQueue(waitlist.getSlotId(), waitlistId);
+        return reservation;
+    }
+
+    /**
+     * Only a failure that means "this seat is no longer yours" may end a queue place. Limits,
+     * bans and dependency errors are transient, and every expire() immediately promotes the next
+     * head - treating those as fatal lets one Redis blip run the whole queue to exhaustion.
+     */
+    private void settleFailedConfirm(Waitlist waitlist, BusinessException exception) {
+        switch (exception.getErrorCode()) {
+            case DUPLICATE_RESERVATION -> markConfirmed(waitlist.getId());
+            case NO_REMAINING -> {
+                expire(waitlist);
+                notifyHead(waitlist.getSlotId());
+            }
+            case SLOT_NOT_FOUND, SLOT_NOT_BOOKABLE, ROOM_NOT_FOUND -> expire(waitlist);
+            default -> {
+                // Leave the place NOTIFIED so the user can retry while the window is still open.
+            }
+        }
+    }
+
+    private void markConfirmed(Long waitlistId) {
         waitlistMapper.update(null, new LambdaUpdateWrapper<Waitlist>()
                 .eq(Waitlist::getId, waitlistId)
                 .eq(Waitlist::getStatus, STATUS_NOTIFIED)
                 .set(Waitlist::getStatus, STATUS_CONFIRMED));
-        removeFromQueue(waitlist.getSlotId(), waitlistId);
-        return reservation;
     }
 
     @EventListener
@@ -208,25 +237,54 @@ public class WaitlistService {
     }
 
     private void notifyHead(Long slotId) {
-        Waitlist head = waitlistMapper.selectOne(new LambdaQueryWrapper<Waitlist>()
-                .eq(Waitlist::getSlotId, slotId)
-                .eq(Waitlist::getStatus, STATUS_WAITING)
-                .orderByAsc(Waitlist::getJoinedAt)
-                .last("LIMIT 1"));
-        if (head == null) {
+        TimeSlot slot = timeSlotMapper.selectById(slotId);
+        // Promising a seat that does not exist only walks the queue one failure at a time:
+        // each notified head confirms, gets NO_REMAINING, expires and notifies the next one.
+        if (slot == null || slot.getRemaining() == null || slot.getRemaining() <= 0) {
             return;
         }
-        LocalDateTime now = LocalDateTime.now(ZONE);
-        int updated = waitlistMapper.update(null, new LambdaUpdateWrapper<Waitlist>()
-                .eq(Waitlist::getId, head.getId())
-                .eq(Waitlist::getStatus, STATUS_WAITING)
-                .set(Waitlist::getStatus, STATUS_NOTIFIED)
-                .set(Waitlist::getNotifiedAt, now)
-                .set(Waitlist::getNotifyExpireAt, now.plusMinutes(NOTIFY_MINUTES)));
-        if (updated == 1) {
-            removeFromQueue(slotId, head.getId());
-            log.info("Waitlist {} notified for slot {}", head.getId(), slotId);
+        // A lost compare-and-set means another release promoted this same head; the seat it was
+        // meant for may still be free, so try for the next position instead of dropping the event.
+        for (int attempt = 1; attempt <= PROMOTE_ATTEMPTS; attempt++) {
+            Waitlist head = waitlistMapper.selectOne(new LambdaQueryWrapper<Waitlist>()
+                    .eq(Waitlist::getSlotId, slotId)
+                    .eq(Waitlist::getStatus, STATUS_WAITING)
+                    .orderByAsc(Waitlist::getJoinedAt)
+                    .last("LIMIT 1"));
+            if (head == null) {
+                return;
+            }
+            LocalDateTime now = LocalDateTime.now(ZONE);
+            int updated = waitlistMapper.update(null, new LambdaUpdateWrapper<Waitlist>()
+                    .eq(Waitlist::getId, head.getId())
+                    .eq(Waitlist::getStatus, STATUS_WAITING)
+                    .set(Waitlist::getStatus, STATUS_NOTIFIED)
+                    .set(Waitlist::getNotifiedAt, now)
+                    .set(Waitlist::getNotifyExpireAt, now.plusMinutes(NOTIFY_MINUTES)));
+            if (updated == 1) {
+                removeFromQueue(slotId, head.getId());
+                createPromotionNotification(head.getUserId(), slot);
+                log.info("Waitlist {} notified for slot {}", head.getId(), slotId);
+                return;
+            }
         }
+    }
+
+    private void createPromotionNotification(Long userId, TimeSlot slot) {
+        Room room = roomMapper.selectById(slot.getRoomId());
+        Notification notification = new Notification();
+        notification.setUserId(userId);
+        notification.setType(TYPE_WAITLIST_PROMOTED);
+        notification.setTitle("候补席位已释出");
+        notification.setContent(String.format(
+                "您候补的 %s %s %s-%s 已释出余位，请在 %d 分钟内确认预约，逾期名额顺延给下一位。",
+                room.getName(),
+                slot.getSlotDate(),
+                slot.getStartTime().format(TIME_FORMAT),
+                slot.getEndTime().format(TIME_FORMAT),
+                NOTIFY_MINUTES));
+        notification.setIsRead(0);
+        notificationMapper.insert(notification);
     }
 
     private void expire(Waitlist waitlist) {

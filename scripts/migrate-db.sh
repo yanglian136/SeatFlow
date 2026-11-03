@@ -18,17 +18,21 @@ if [ ! -f "$SECRETS/mysql_root_password.txt" ]; then
     echo "migrate: missing $SECRETS/mysql_root_password.txt" >&2
     exit 1
 fi
-MP="$(cat "$SECRETS/mysql_root_password.txt")"
 
+# The password is read inside the container from the mounted secret. Passing it as
+# `docker exec -e MP="$(cat file)"` puts the literal into the host docker process' argv, where any
+# local process can read it; reading the secret also means we use the one the server was
+# initialised with, not a local file that may have drifted from an older volume.
 mysql_sql() {
-    docker exec -i -e MP="$MP" "$CONTAINER" \
-        sh -c "mysql -uroot -p\"\$MP\" $DB -Nse \"$1\"" 2>/dev/null </dev/null
+    docker exec -i "$CONTAINER" \
+        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB -Nse \"$1\"" 2>/dev/null </dev/null
 }
 
 mysql_batch() {
     # SQL arrives on stdin, which avoids shell quoting problems around identifiers. Stdin must
     # not be redirected here: the pipe is the payload.
-    docker exec -i -e MP="$MP" "$CONTAINER" sh -c "mysql -uroot -p\"\$MP\" $DB"
+    docker exec -i "$CONTAINER" \
+        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB"
 }
 
 has_column() {
@@ -73,6 +77,36 @@ flag_existing_admins() {
     return 0
 }
 
+widen_notification_type_check() {
+    # V2.4 created this constraint as CHECK (type IN (1)). The waitlist-promotion message needs
+    # type 2, and schema.sql only runs on an empty data directory, so an existing volume keeps the
+    # old clause and the insert would fail with a check-constraint error.
+    local clause
+    clause="$(mysql_sql "SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='$DB' AND CONSTRAINT_NAME='chk_notification_type'")"
+    if [ -z "$clause" ]; then
+        echo "migrate: no chk_notification_type found; nothing to widen"
+        return 0
+    fi
+    # The stored clause is `type` in (1) or `type` in (1,2), so the digit 2 is the whole test.
+    case "$clause" in
+        *2*) echo "migrate: notification type check already allows 2"; return 0 ;;
+    esac
+    echo "migrate: widening chk_notification_type (was $clause)"
+    if ! printf '%s\n' \
+        "ALTER TABLE \`notification\` DROP CONSTRAINT \`chk_notification_type\`;" \
+        "ALTER TABLE \`notification\` ADD CONSTRAINT \`chk_notification_type\` CHECK (\`type\` IN (1, 2));" \
+        | mysql_batch; then
+        echo "migrate: ALTER on chk_notification_type failed" >&2
+        return 1
+    fi
+    clause="$(mysql_sql "SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='$DB' AND CONSTRAINT_NAME='chk_notification_type'")"
+    case "$clause" in
+        *2*) echo "migrate: chk_notification_type widened to $clause" ;;
+        *) echo "migrate: type check still rejects 2 after ALTER (got: $clause)" >&2; return 1 ;;
+    esac
+    return 0
+}
+
 state="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo missing)"
 if [ "$state" != "running" ]; then
     echo "migrate: $CONTAINER is $state; start MySQL first" >&2
@@ -88,6 +122,8 @@ add_column user password_change_required \
     "\`password_change_required\` TINYINT NOT NULL DEFAULT 0 COMMENT '1=next login must change password' AFTER \`ban_until\`" || exit 1
 add_column user token_version \
     "\`token_version\` INT NOT NULL DEFAULT 0 COMMENT 'bumped on password change; older tokens are rejected' AFTER \`password_change_required\`" || exit 1
+
+widen_notification_type_check || exit 1
 
 if [ -z "$ADDED" ]; then
     echo "migrate: schema already current"

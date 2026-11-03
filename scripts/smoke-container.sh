@@ -66,21 +66,19 @@ json_field() {
 }
 
 redis_cmd() {
-    local rp
-    rp="$(cat "$SECRETS/redis_password.txt" 2>/dev/null || true)"
-    [ -z "$rp" ] && { echo "missing secrets/redis_password.txt" >&2; return 1; }
+    [ -f "$SECRETS/redis_password.txt" ] || { echo "missing secrets/redis_password.txt" >&2; return 1; }
     # </dev/null: these calls appear inside `while read` loops, and `docker exec -i` would
     # otherwise inherit and swallow the loop's stdin, silently skipping the remaining keys.
-    docker exec -i -e RPID="$rp" seatflow-redis \
-        sh -c "redis-cli -a \"\$RPID\" --no-auth-warning $*" </dev/null
+    # The password is read inside the container - `-e RPID="$(cat file)"` would leave it in the
+    # host docker process' argv.
+    docker exec -i seatflow-redis \
+        sh -c "redis-cli -a \"\$(cat /run/secrets/redis_password)\" --no-auth-warning $*" </dev/null
 }
 
 mysql_sql() {
-    local mp
-    mp="$(cat "$SECRETS/mysql_root_password.txt" 2>/dev/null || true)"
-    [ -z "$mp" ] && { echo "missing secrets/mysql_root_password.txt" >&2; return 1; }
-    docker exec -i -e MP="$mp" seatflow-mysql \
-        sh -c "mysql -uroot -p\"\$MP\" seatflow -Nse \"$1\"" 2>/dev/null </dev/null
+    [ -f "$SECRETS/mysql_root_password.txt" ] || { echo "missing secrets/mysql_root_password.txt" >&2; return 1; }
+    docker exec -i seatflow-mysql \
+        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" seatflow -Nse \"$1\"" 2>/dev/null </dev/null
 }
 
 pick_base() {
@@ -266,6 +264,16 @@ flow_waitlist() {
         return 1
     fi
     step "waitlist: B notified when A released the seat"
+    # The promotion must also reach the user as a message. On a volume created before the
+    # notification type check was widened, the type=2 insert is rejected by the CHECK constraint,
+    # the queue status still flips and only this assertion notices.
+    local noti
+    noti="$($CURL -H "Authorization: Bearer $TOK_B" "$API/notifications/my")"
+    if ! printf '%s' "$noti" | grep -q '"type":2'; then
+        fail "waitlist: B was promoted but no in-site message exists (run scripts/migrate-db.sh): $(printf '%s' "$noti" | head -c 200)"
+        return 1
+    fi
+    step "waitlist: B received the promotion message (type=2)"
     local confirmed
     confirmed="$($CURL -X POST "$API/waitlist/$wid/confirm" -H "Authorization: Bearer $TOK_B" -H 'Content-Type: application/json')"
     local rid2
