@@ -275,6 +275,18 @@ if [ "$PERF_SNAPSHOT" = "1" ]; then
     fi
 fi
 
+# Preflight, before anything expensive: every tier ends in build/deploy/smoke, and this machine's
+# Docker engine has wedged four times during a build. Without the preflight a dead daemon is only
+# discovered after ~3 minutes of JVM tests, which is the part the operator then has to redo.
+# The check is one `docker version`; when the engine is fine it costs about a second.
+if ! docker_alive; then
+    echo "the Docker engine is not answering (docker version timed out) - nothing has run yet." >&2
+    echo "  restart Docker Desktop, then the short tier covers the engine-side stages:" >&2
+    echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
+    echo "  only the JVM suites need no engine: bash scripts/test-integration.sh" >&2
+    exit 1
+fi
+
 run_step "static checks (secrets + compose)" static_checks
 if [ "$MODE" = "smoke-only" ]; then
     add_result "unit tests" "SKIP" "-"
