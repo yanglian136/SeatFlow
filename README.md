@@ -220,6 +220,7 @@
 - 关键修法是**删掉 `dependency:go-offline`**：它会对每个构件做远程元数据复核，实测本机即使 `~/.m2` 缓存挂载已热，改一次 `pom.xml` 仍超过 20 分钟跑不完；改为单次 `mvn package` 后同一场景 32 秒。
 - `docker/settings.xml` 为容器内 Maven 配置阿里云 `central` 镜像；海外环境删掉 `<mirror>` 块即回落 Central，构建行为不变。
 - BuildKit 缓存挂载 `--mount=type=cache,target=/root/.m2` 让 `~/.m2` 跨构建复用；对首次（空缓存）构建没有收益。
+- **Dockerfile 不写 `# syntax=docker/dockerfile:1`**：这一行会让 BuildKit 每次构建都联网解析外部前端，镜像站 TLS 一抖就把门禁判红（2026-11-02 完整档真实踩过一次，其余基础镜像全部本地命中）。Docker 23+ 的内置前端已支持 `RUN --mount=type=cache`，本机在 Docker 29.9.2 上验证过；`web-admin/Dockerfile` 从来没用该指令也一直是正常构建。更老的 builder 需要时把首行加回来即可。
 - 基础镜像在本机需从 `docker.1ms.run` 拉取后 `docker tag` 回公共名称（Docker Hub 直连不稳定）。
 
 详见 [build-and-ops-2026-11-01.md](docs/test-reports/build-and-ops-2026-11-01.md)。
@@ -289,12 +290,19 @@ rate(jvm_gc_pause_seconds_sum[1m])
 ```bash
 bash scripts/perf-snapshot.sh                     # 默认查 4 个 uri，预算 500ms
 P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh    # 收紧预算
+MIN_SAMPLES=5 bash scripts/perf-snapshot.sh        # 允许在更薄的流量上做回归比对
 WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 ```
 
 - 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% 也判红。
-- 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或全部无样本（不给结论）。
-- **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
+- 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或整轮无样本（不给结论）。
+- **两条检查对样本量的要求不一样**（本机实测：一轮完整冒烟每个 uri 只有 2~8 笔，一轮压测 39~47 笔）：
+  - *绝对预算*有样本就判定——个位数样本的 P95 近似"最慢那一笔"，仍能抓到接口本身变慢；
+  - *回归比对*要求本轮与基线轮都 `>= MIN_SAMPLES`（默认 20），否则显示 `regression check skipped (< 20 samples)`。
+    两轮各几笔请求时，估计量自身的抖动就大于 20%——第 9 步第一次报的那个 `+28.8%` FAIL 就是这么来的假警。
+- **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
+- **沿用值不当回归基线**：只有上一轮那行本身是 `PASS`/`FAIL` 且样本达标，本轮才和它比；`SKIP`、样本不足的薄行、以及旧格式/损坏行一律显示 `no comparable baseline`。tsv 的第 5 列 `samples` 就是为此存在的。
+- uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
 - `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
 - 产物：`docs/test-reports/perf-snapshot.md`（人看的表）与 `.tsv`（机器比对的基线），随仓库提交，diff 即趋势。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
@@ -374,10 +382,12 @@ SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh  # 夜间档，含真实超�
 ```
 
 - `PERF_SNAPSHOT=1` 默认**不开**：快照依赖近期流量，空闲系统上只会得到 `SKIP`（噪声大于价值）。开启后 `perf-snapshot.sh` 返回 1（超预算/回退）会让整条门禁变红，返回 2（无数据）记 `SKIP` 不判失败。
+- 既然要红绿灯，就不允许它静默失效：`PERF_SNAPSHOT=1` 但探测不到 Prometheus 时，门禁**开头**就会打印"step 9 将 SKIP + 跑 `bash scripts/up-demo.sh`"，而不是最后悄悄给一行 SKIP。
 
 - 三档的取舍：越短的档跳过的越多，`--smoke-only` 不跑任何 JVM 测试，只适合镜像/网关/配置类改动；改到业务代码请用 `--fast`，发布前跑完整档。
 
 - 冒烟覆盖七条真实链路：预约/取消（Redis 与 DB 双校验 + 延迟队列成员存在）、候补（占满→入队→释放即通知→确认转预约）、预约提醒（真实等一轮扫描后 `notification` 落库且可读）、签到（有效码通过、错误码与重复签到被拒、`check_in` 恒为一行）、违约与解封（3 次临近取消触发封禁 + 跨日期探针返回 30008 + 管理端解封保留历史违约）、服务端登出（拒绝名单键与 TTL、旧令牌 10002、另一会话不受影响）、网关安全响应头。超时自动取消的**最终状态**不在冒烟里等 15 分钟，脚本头部注释明确写出这个边界。
+- 冒烟里"从现在开始几分钟内"的时段窗口统一走 `future_grid`：窗口头至少领先 120s、槽位数按当天剩余时间裁剪、当天连一个都放不下时整体挪到次日零点之后。**这样批量接口永远不会收到跨零点的 `endTime`**（此前 23:10 之后跑完整档必红：违约链路报 `expected >=10 five-minute slots, got '0'`，真实响应是 `30014 时长、容量或起止时间不合法`）。违约链路对"临近取消"的判定不再依赖"时段恰好 10~25 分钟后开始"，改为在该链路内临时把 `freeCancelBeforeMinutes` 提到 1440、取消三次后立即恢复并断言恢复成功。
 - 断言按代码真实语义写：第 3 次违约封禁时 `violation_count` 会归零（计数滚动），解封只清 `ban_until/violation_count`、**保留 `violation` 历史行**。曾按直觉断言"封禁时计数=3"，被自己抓红。
 
 - 冒烟用纯 ASCII 载荷（Git Bash 的 `curl -d` 会把中文转成 GBK，服务端解码失败会伪装成 `10001 参数校验失败`），链路为验证码登录 → 建房 → 生成 6 个时段 → 学生注册登录 → 预约（校验 Redis `5→4` 与 DB 落库）→ 取消（校验回到 5）→ 断言网关安全响应头。

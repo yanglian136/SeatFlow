@@ -9,10 +9,13 @@
 #   bash scripts/perf-snapshot.sh                                  # needs the observability overlay
 #   PROM_URL=http://127.0.0.1:9091 WINDOW=10m bash scripts/perf-snapshot.sh
 #   P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh                # tighten every uri
+#   MIN_SAMPLES=5 bash scripts/perf-snapshot.sh                    # judge on thinner traffic
 #   URIS="/api/users/me" bash scripts/perf-snapshot.sh             # narrow the set
 #
 # Exit codes: 0 = nothing over budget and no regression; 1 = budget breach or >PCT regression;
-#             2 = Prometheus unreachable or every uri had no samples in the window (no verdict).
+#             2 = Prometheus unreachable, or no uri had any sample in the window (no verdict).
+#             Traffic thinner than MIN_SAMPLES still judges the budget, only the comparison with
+#             the previous snapshot is skipped and says so in the note.
 #
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host.
 set -uo pipefail
@@ -22,9 +25,18 @@ PROM="${PROM_URL:-http://127.0.0.1:9091}"
 WINDOW="${WINDOW:-5m}"
 BUDGET_DEFAULT="${P95_BUDGET_MS:-500}"
 REGRESSION_PCT="${P95_REGRESSION_PCT:-20}"
-# An array, not a space-separated string: unquoted expansion of "/api/rooms/{roomId}/slots ..."
+# A p95 is a tail estimate. Measured on this stack: one full smoke run leaves 2-8 requests per uri,
+# a JMeter run leaves 39-47. Below roughly two dozen requests the window-to-window jitter of the
+# estimate is larger than any real regression - that is what made a quiet window "regress" by 28.8%.
+# So the absolute budget is judged on whatever traffic exists, and the relative comparison only
+# runs when this window AND the baseline window both cleared MIN_SAMPLES.
+MIN_SAMPLES="${MIN_SAMPLES:-20}"
+# An array, not a space-separated string: unquoted expansion of "/api/rooms/{id}/slots ..."
 # lets bash brace-expand the list and silently corrupts two entries.
-URIS_DEFAULT=("/api/users/me" "/api/rooms/{roomId}/slots" "/api/reservations" "/api/auth/login")
+# These are micrometer uri *patterns*, read from Prometheus' own /api/v1/label/uri/values. The
+# placeholder text comes from the mapping, so the slots path is {id} here; querying {roomId}, as an
+# earlier revision did, matches nothing and the row is SKIP forever.
+URIS_DEFAULT=("/api/users/me" "/api/rooms/{id}/slots" "/api/reservations" "/api/auth/login")
 if [ -n "${URIS:-}" ]; then
     URIS_ARRAY=()
     for u in $URIS; do URIS_ARRAY+=("$u"); done
@@ -57,16 +69,37 @@ p95_seconds() {
 }
 
 samples_in_window() {
+    # samples_in_window <uri> -> request count in the window, as a float (increase() extrapolates)
     local query enc body
-    query="sum(http_server_requests_seconds_count{uri=\"$1\"}) - sum(http_server_requests_seconds_count{uri=\"$1\"} offset ${WINDOW} <= ${WINDOW})"
+    query="sum(increase(http_server_requests_seconds_count{uri=\"$1\"}[$WINDOW]))"
     enc="$(encode_query "$query")"
     body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
 }
 
+# The previous snapshot carries two things: the value and whether that value was ever measured.
+# Column 5 is the sample count of the window the value came from, so a row that was carried forward
+# or judged too quiet (count 0/low) cannot pose as a regression baseline.
 previous_ms() {
     [ -f "$TSV" ] || return 0
-    awk -F '\t' -v uri="$1" '$1 == uri { print $2 }' "$TSV" | head -1
+    awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $2 }' "$TSV" | head -1
+}
+
+previous_status() {
+    [ -f "$TSV" ] || return 0
+    awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $4 }' "$TSV" | head -1
+}
+
+previous_samples() {
+    [ -f "$TSV" ] || return 0
+    awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $5 }' "$TSV" | head -1
+}
+
+# Force a numeric comparison: awk compares two -v values as *strings* when one side is not a number,
+# so "fabricated" >= "20" is true and a corrupt baseline would slip through the sample guard.
+at_least() {
+    # at_least <value> <threshold> -> success when the value parses as a number and is >= threshold
+    awk -v c="$1" -v m="$2" 'BEGIN { c = c + 0; m = m + 0; exit !(c >= m) }'
 }
 
 budget_for() {
@@ -90,31 +123,57 @@ ROWS=""
 FAILURES=0
 SKIPPED=0
 MEASURED=0
+THIN=0
 for uri in "${URIS_ARRAY[@]}"; do
     raw="$(p95_seconds "$uri")"
     budget="$(budget_for "$uri")"
+    count="$(samples_in_window "$uri")"
+    case "$count" in
+        ""|NaN) count_int=0 ;;
+        *) count_int="$(awk -v n="$count" 'BEGIN { printf "%.0f", n }')" ;;
+    esac
+    # A previous row may only act as a regression baseline when it was itself judged from enough
+    # requests. Carried-forward rows (samples 0), thin rows and legacy 5-column rows are disqualified.
     prev="$(previous_ms "$uri")"
+    prev_status="$(previous_status "$uri")"
+    prev_count="$(previous_samples "$uri")"
+    case "$prev_status" in
+        PASS|FAIL) : ;;
+        *) prev="" ;;
+    esac
+    if [ -z "$prev_count" ] || ! at_least "$prev_count" "$MIN_SAMPLES"; then
+        prev=""
+    fi
+
     if [ -z "$raw" ] || [ "$raw" = "NaN" ]; then
         SKIPPED=$((SKIPPED + 1))
-        # Do not lose the regression baseline just because this window happened to be quiet:
-        # carry the last measured value forward, labelled as such.
-        if [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
-            ROWS="$ROWS$uri	$prev	$budget	SKIP	carried forward from the previous snapshot (no samples in ${WINDOW})"$'\n'
+        # Do not lose the baseline just because this window happened to be quiet: carry the last
+        # value forward, with a 0 sample count so the next run knows it is a placeholder and must
+        # not compare against it.
+        carry="$(previous_ms "$uri")"
+        if [ -n "$carry" ] && [ "$carry" != "NaN" ]; then
+            ROWS="$ROWS$uri	$carry	$budget	SKIP	0	carried forward from the previous snapshot (no samples in ${WINDOW})"$'\n'
         else
-            ROWS="$ROWS$uri	NaN	$budget	SKIP	no samples in ${WINDOW}"$'\n'
+            ROWS="$ROWS$uri	NaN	$budget	SKIP	0	no samples in ${WINDOW}"$'\n'
         fi
         continue
     fi
     MEASURED=$((MEASURED + 1))
     ms="$(awk -v s="$raw" 'BEGIN { printf "%.1f", s * 1000 }')"
     status="PASS"
-    detail="budget ${budget}ms"
+    detail="budget ${budget}ms, ${count_int} samples"
     if awk -v a="$ms" -v b="$budget" 'BEGIN { exit !(a > b) }'; then
         status="FAIL"
-        detail="over budget ${budget}ms"
+        detail="over budget ${budget}ms (${count_int} samples)"
         FAILURES=$((FAILURES + 1))
     fi
-    if [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
+    if ! at_least "$count_int" "$MIN_SAMPLES"; then
+        # Judging the budget from a handful of requests is still useful: the p95 of 8 samples is a
+        # bound on the slowest of them. Comparing two such windows is not - the estimate itself
+        # swings more than the threshold, which is how a healthy system looked 28.8% slower.
+        THIN=$((THIN + 1))
+        detail="$detail, regression check skipped (< ${MIN_SAMPLES} samples)"
+    elif [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
         delta="$(awk -v a="$ms" -v b="$prev" 'BEGIN { if (b <= 0) { print "n/a" } else { printf "%+.1f", (a - b) * 100 / b } }')"
         detail="$detail, previous ${prev}ms (${delta}%)"
         if [ "$delta" != "n/a" ] && awk -v d="$delta" -v p="$REGRESSION_PCT" 'BEGIN { exit !(d > p) }'; then
@@ -122,8 +181,10 @@ for uri in "${URIS_ARRAY[@]}"; do
             detail="$detail, regression over ${REGRESSION_PCT}%"
             FAILURES=$((FAILURES + 1))
         fi
+    else
+        detail="$detail, no comparable baseline"
     fi
-    ROWS="$ROWS$uri	$ms	$budget	$status	$detail"$'\n'
+    ROWS="$ROWS$uri	$ms	$budget	$status	$count_int	$detail"$'\n'
 done
 
 UNKNOWN="$(unknown_count)"
@@ -149,34 +210,42 @@ fi
 mkdir -p "$REPORT_DIR"
 if [ "$MEASURED" -eq 0 ]; then
     # Nothing new was measured. Overwriting the tsv here would replace the regression baseline
-    # with NaN rows, so a quiet window would silently erase the history the next run compares to.
+    # with placeholders, so a quiet run leaves the history exactly as it was.
     printf 'perf snapshot: NO DATA - keeping the previous baseline untouched (%s)\n' "$TSV"
     echo "uri=UNKNOWN: $UNKNOWN_NOTE"
     echo "run the smoke first to create traffic: bash scripts/smoke-container.sh"
     exit 2
 fi
 
-printf 'uri\tp95_ms\tbudget_ms\tstatus\tnote\n' > "$TSV"
+printf 'uri\tp95_ms\tbudget_ms\tstatus\tsamples\tnote\n' > "$TSV"
 printf '%s' "$ROWS" >> "$TSV"
 
 {
     printf '# 性能快照（Prometheus P95）\n\n'
     printf -- '- 生成时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
-    printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT"
-    printf -- '- 判定：**%s**（超预算或回退 %d 项，无样本 %d 项）\n\n' "$VERDICT" "$FAILURES" "$SKIPPED"
-    printf '| uri | P95 (ms) | 预算 (ms) | 结果 | 说明 |\n| --- | --- | --- | --- | --- |\n'
-    printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status detail; do
+    printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`，回归最少样本 `%s`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT" "$MIN_SAMPLES"
+    printf -- '- 判定：**%s**（超预算或回退 %d 项，无样本 %d 项，样本过少未做回归比对 %d 项）\n\n' "$VERDICT" "$FAILURES" "$SKIPPED" "$THIN"
+    printf '| uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n'
+    printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status count detail; do
         [ -z "$uri" ] && continue
-        printf '| `%s` | %s | %s | %s | %s |\n' "$uri" "$ms" "$budget" "$status" "$detail"
+        printf '| `%s` | %s | %s | %s | %s | %s |\n' "$uri" "$ms" "$budget" "$status" "$count" "$detail"
     done
     printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
     printf '\n机器可读副本：`docs/test-reports/perf-snapshot.tsv`（下一轮用它做回归比对）。\n'
-    printf '\n注意：`rate()` 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`，这类 uri 会沿用上一轮的\n'
-    printf '数值并标注 carried forward；整轮都没有样本时本脚本不覆盖基线，直接以退出码 2 结束。\n'
+    printf '\n判定规则（两条检查对样本量的要求不同，都是本机实测出来的）：\n\n'
+    printf '1. **绝对预算**：窗口里有样本就判定。冒烟级流量每个 uri 只有 2~8 笔，此时 P95 实际接近最慢一笔，\n'
+    printf '   仍然能抓到"接口本身变慢"，这也是本项目平时能判定的主要依据。\n'
+    printf '2. **回归比对**：本轮与上一轮都要 `>= MIN_SAMPLES`（默认 %s；本机一轮完整压测 39~47 笔，一轮冒烟 2~8 笔）。\n'
+    printf '   个位数样本的 P95 抖动本来就大于 20%%，之前一次误报（+28.8%%）就是这么来的。\n'
+    printf '3. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
+    printf '   `carried forward`。\n'
+    printf '4. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'
+    printf '   `no comparable baseline`。\n'
+    printf '5. 整轮都没有样本时不覆盖 `perf-snapshot.tsv`，直接以退出码 2 结束。\n'
 } > "$MD"
 
 printf '%s' "$ROWS"
-echo "perf snapshot: $VERDICT (measured=$MEASURED skipped=$SKIPPED breaches=$FAILURES)"
+echo "perf snapshot: $VERDICT (measured=$MEASURED quiet=$SKIPPED thin=$THIN breaches=$FAILURES)"
 echo "uri=UNKNOWN: $UNKNOWN_NOTE"
 echo "wrote: docs/test-reports/perf-snapshot.md and perf-snapshot.tsv"
 

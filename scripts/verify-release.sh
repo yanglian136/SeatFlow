@@ -235,6 +235,16 @@ perf_snapshot_stage() {
     return "$rc"
 }
 
+# Asking for step 9 and getting a silent SKIP is the same failure mode as a gate that quietly
+# stops measuring: say up front why the data will not be there.
+PROM_URL="${PROM_URL:-http://127.0.0.1:9091}"
+if [ "$PERF_SNAPSHOT" = "1" ] && ! timeout "$PROBE_TIMEOUT" curl -s -o /dev/null "$PROM_URL/-/ready"; then
+    echo "NOTE: PERF_SNAPSHOT=1 but Prometheus at $PROM_URL is not reachable."
+    echo "      step 9 will SKIP with no verdict. Start the full demo stack with:"
+    echo "        bash scripts/up-demo.sh"
+    echo
+fi
+
 run_step "static checks (secrets + compose)" static_checks
 if [ "$MODE" = "smoke-only" ]; then
     add_result "unit tests" "SKIP" "-"

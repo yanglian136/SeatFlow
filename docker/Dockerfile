@@ -1,4 +1,8 @@
-# syntax=docker/dockerfile:1
+# No `# syntax=docker/dockerfile:1` directive on purpose: it makes BuildKit resolve the external
+# frontend over the network on every build, and a mirror TLS timeout then fails the gate even
+# though every base image is cached locally (seen on 2026-11-02). Docker's bundled frontend has
+# supported `RUN --mount=type=cache` since 23.x, verified here on Docker 29.9.2. On an older
+# builder, restore the directive as the first line.
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
 # Settings lives outside the cache mount so the mount cannot shadow it.
