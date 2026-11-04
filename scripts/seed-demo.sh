@@ -10,7 +10,7 @@
 # with MySQL instead of being hand-poked.
 #
 # Environment overrides:
-#   DEMO_PASSWORD   shared student password (default Demo@123456)
+#   DEMO_PASSWORD   shared student password (default Demo@123)
 #   PURGE=1         remove Demo rooms/slots/reservations and demo* accounts instead of seeding
 #
 # Registration is limited to 3 per hour per IP, so this script is idempotent: existing demo
@@ -24,7 +24,7 @@ SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
 # shellcheck source=scripts/lib-admin-auth.sh
 . "$ROOT/scripts/lib-admin-auth.sh"
-DEMO_PASSWORD="${DEMO_PASSWORD:-Demo@123456}"
+DEMO_PASSWORD="${DEMO_PASSWORD:-Demo@123}"
 PURGE="${PURGE:-0}"
 # WITH_HISTORY=1 adds a checked-in row and a late-cancel violation so those dashboard cards are
 # not zero. WITH_EXPIRE=1 additionally waits for a real auto-cancel (lowers

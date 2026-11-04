@@ -40,7 +40,7 @@ ROOM_REMIND="SmokeRemind$TAG"
 USER_A="SMOKEUSERA"
 USER_B="SMOKEUSERB"
 USER_C="SMOKEUSERC"
-USER_PW="Smoke@123456"
+USER_PW="Smoke@123"
 TOMORROW="$(date -d '+1 day' +%F 2>/dev/null || date -v+1d +%F)"
 # The waitlist queue probe lives on its own date: the daily limit counts every reservation row for
 # a slot date, so borrowing tomorrow's budget would make unrelated flows fail with 30006.

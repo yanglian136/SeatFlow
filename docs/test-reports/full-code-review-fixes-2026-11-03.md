@@ -335,3 +335,21 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 **验证**：`vue-tsc --noEmit` 与 `vite build` 均 `rc=0`；两张截图的时间戳不同（11:38:38 → 11:44:42）证明时钟在走；`is-now` 格子数 28 = 28 行 × 1 列，列号随小时移动；故意用错误验证码提交，页面提示"验证码错误或已过期"、无 JS 报错，控制台只有那条预期的 400。
 
 **没做的事**：登录成功路径这次没有用真口令在页面上再点一遍——不想把管理员口令写进对话记录。这段代码本轮未改动，只在两个失败分支各加了一次 `shake()`。
+
+## 18. 演示口令简化（2026-11-04，只动登录账号）
+
+用户反馈 SQL 里 `user.password` 全是 `$2a$10$…`，"忘记了对应账号的密码"。先把事实说清楚：**BCrypt 是单向哈希，不存在解密**，只有"拿候选口令比对"和"重置"两条路。比对结果是全都能对上——`admin` 来自 `secrets/admin_password.txt`，`demo0001..3` 来自 `seed-demo.sh` 的 `DEMO_PASSWORD` 默认值，`SMOKEUSERA/B` 来自 `smoke-container.sh` 的 `USER_PW`；用的验证器是项目自己那份 `spring-security-crypto`（`BCryptPasswordEncoder.matches`），不是我自己实现的哈希。顺带确认 3306 库里这 6 条哈希与 `secrets/host-import-data.sql` 逐字节相同（第一次 diff 报差异只是 Windows 客户端的 CRLF）。
+
+随后按用户点选的范围（**只改登录账号，不动 MySQL 应用账号 / Redis / root**）把 6 个账号换成 9~10 位的简单口令，明文只写在对话与 `secrets/` 里，**本报告与仓库不留明文**。
+
+| 步骤 | 做法与结果 |
+| --- | --- |
+| 回滚点 | `mysqldump seatflow user` → `rc=0`、2439 字节、stderr 0 字节。**这次先确认快照非空才动手**，补上 §14 里那条"快照失败却继续"的教训 |
+| 生成哈希 | 同一个 `BCryptPasswordEncoder` encode 后立刻 `matches` 自证，三条都 `roundtrip-ok` |
+| 写库 | 一条 `UPDATE … CASE student_no` 经 **stdin** 执行（新口令不进 argv）；同时 `token_version +1`、`password_change_required=0` |
+| 文件同步 | `secrets/admin_password.txt` 原子写回（tmp + mv）；`seed-demo.sh` / `smoke-container.sh` 的默认口令同步改小，否则下次重灌数据又变回旧值——两处 `bash -n` 通过 |
+| 复验 | 重新从库里导出 6 条哈希逐条比对，全部命中新来源；`admin` 走 `/api/auth/admin/login` → `code=0`、`passwordChangeRequired=false`；`demo0001` 走 `/api/auth/login` → `code=0` 拿到令牌 |
+| 撤销语义 | 用改口令**之前**那张令牌调 `/api/admin/rooms` → **401**；新令牌 → **200**。证明 `token_version` 这条路是真的 |
+| 门禁 | `check-secrets.sh` 与 `test-schema-migration.sh` 均 `rc=0`；`chmod 600` 在这台 Windows 上不生效（文件仍是 `-rw-r--r--`），与仓库里其他 secret 一致，不是本次引入 |
+
+**两点要说清的代价**：① 学生账号走 `/api/auth/admin/login` 会返回 `10004 无权限`——这是设计如此，别误判成口令错。② 直接改库**绕过了 `operation_log`**，审计表里不会留下"谁在什么时候重置了谁"的记录；正常路径应当是管理端「用户管理 → 重置密码」。这次是本地演示库的人工运维动作，故接受该缺口，但部署环境不要照抄。口令本身 9~10 位、无过期策略，也只适合答辩演示，不适合真实校园网。
