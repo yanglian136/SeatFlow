@@ -79,6 +79,8 @@ MySQL user 行数       -> 2
 
 **踩到的环境差异**：本机 `D:/Redis` 是 3.2.100，`--no-auth-warning` 与 `REDISCLI_AUTH` 都是 4.0+ 才有的，第一版就绪探测因此恒判"未就绪"（服务其实活着），`redis-cli -a` 又会把口令放进 argv。最终把 `AUTH <pw>` 从 stdin 喂入，口令只出现在生成的 `redis.conf` 里。教训与 §8 同源：**分不清"探测失败"和"服务失败"的脚本，会去修一个没坏的东西**。
 
+**我自己随后也犯了一次同类误判**：在 `netstat` 里看到 `127.0.0.1:13308 FIN_WAIT_1` 和 `16380 CLOSED`，就断定"后台子进程会被会话回收，用户点 Run 时连不上"，于是把 `dev-offline.sh` 改成用 PowerShell `Start-Process` 脱管启动。那条路更糟：`Start-Process -ArgumentList` 会把含空格的参数值拆开（`--basedir=D:/MySQL/MySQL Server 8.0` 让 mysqld 报 `Too many arguments (first extra is 'Server')` 后 abort），而带 `-RedirectStandardOutput` 的调用本身会挂住不返回。回查证据才发现判断错了——那两行是**我自己的探测客户端留下的连接行**，监听进程一直活着（后续多次独立工具调用里 `status` 都报 `up (ours)`）。改动已 `git checkout` 回退，仓库保留的仍是后台 `&` 启动的版本，并在 README 写明真实边界：服务是启动它的终端的后台进程，跨调用存活已实测；若关窗口后 `status` 变 down，再 `up` 一次即可，数据在 `D:/_tools/seatflow-dev` 不丢。**"看着像故障的信号"要先确认它是不是自己探测留下的痕迹，再动手改架构。**
+
 ## 6. 事故记录：IDEA 与 Maven 共用 `target/classes`
 
 第一次回退自证（Round A）报出 12 条 `Errors` 且信息是 `NoClassDefFoundError: com/seatflow/common/exception/ErrorCode`——这是用户 21:12 在 IDEA 里 Build/Run 与我的 Maven 跑同时改写 `target/classes` 造成的，不是断言判红。重跑后归因干净（§3）。README 已加一条提醒。
