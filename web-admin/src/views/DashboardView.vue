@@ -53,6 +53,9 @@ const selectedRoomName = computed(
   () => rooms.value.find((room) => room.id === roomId.value)?.name ?? '全部自习室'
 )
 
+const loadedAt = ref('')
+const metaLine = computed(() => (loadedAt.value ? `更新于 ${loadedAt.value}` : '加载中'))
+
 const trendHasData = computed(() => trend.value.some((point) => point.value > 0))
 
 async function loadRooms(): Promise<void> {
@@ -70,6 +73,7 @@ async function loadStats(): Promise<void> {
       date: date.value || undefined,
       roomId: roomId.value
     })
+    loadedAt.value = new Date().toTimeString().slice(0, 8)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -123,6 +127,7 @@ onMounted(async () => {
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">运营概览</span>
+        <span class="panel-meta">{{ metaLine }}</span>
         <span class="head-spacer"></span>
         <el-date-picker
           v-model="date"

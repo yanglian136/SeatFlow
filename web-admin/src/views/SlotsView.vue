@@ -69,6 +69,14 @@ const usedCount = computed(() => {
   return Math.max(0, selectedSlot.value.capacity - selectedSlot.value.remaining)
 })
 
+const slotMeta = computed(() => {
+  if (slots.value.length === 0) {
+    return date.value
+  }
+  const remaining = slots.value.reduce((sum, slot) => sum + slot.remaining, 0)
+  return `${date.value} · ${slots.value.length} 个时段 · 余量合计 ${remaining}`
+})
+
 function statusMeta(status: string) {
   return SLOT_STATUS[status] || { label: status, tone: 'is-off' as const }
 }
@@ -193,6 +201,7 @@ onMounted(async () => {
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">时段管理</span>
+        <span class="panel-meta">{{ slotMeta }}</span>
         <span class="head-spacer"></span>
         <el-select v-model="roomId" placeholder="选择自习室" style="width: 180px" @change="loadSlots">
           <el-option v-for="room in rooms" :key="room.id" :label="room.name" :value="room.id" />

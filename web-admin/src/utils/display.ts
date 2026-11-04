@@ -77,6 +77,15 @@ export function formatTimeRange(start: string, end: string): string {
   return `${start} - ${end}`
 }
 
+/** "2026-11-03 14:25:15" -> 日期与时间两段，表格里分两行显示 */
+export function splitDateTime(value: string | null | undefined): { date: string; time: string } {
+  if (!value) {
+    return { date: '-', time: '' }
+  }
+  const [date, rest] = String(value).split('T').join(' ').split(' ')
+  return { date, time: rest || '' }
+}
+
 /** 表格行的入场错峰序号；超过 12 行不再累加，避免翻页时最后几行等太久 */
 export function rowStagger(data: { rowIndex: number }): Record<string, string> {
   return { '--row-i': String(Math.min(data.rowIndex, 12)) }

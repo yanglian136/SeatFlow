@@ -132,6 +132,7 @@ onMounted(load)
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">用户管理</span>
+        <span class="panel-meta">共 {{ total }} 人</span>
         <span class="head-spacer"></span>
         <el-input
           v-model="keyword"
@@ -151,7 +152,7 @@ onMounted(load)
         empty-text="暂无用户"
         :row-style="rowStagger"
       >
-        <el-table-column prop="id" label="ID" width="80" />
+        <el-table-column prop="id" label="ID" width="80" align="right" class-name="num" />
         <el-table-column prop="studentNo" label="学号" min-width="150" />
         <el-table-column prop="nickname" label="昵称" min-width="140" />
         <el-table-column prop="phone" label="联系方式" min-width="140">
@@ -160,7 +161,7 @@ onMounted(load)
         <el-table-column label="角色" width="90">
           <template #default="{ row }">{{ row.role === 1 ? '管理员' : '学生' }}</template>
         </el-table-column>
-        <el-table-column prop="violationCount" label="违约次数" width="100" />
+        <el-table-column prop="violationCount" label="违约次数" width="100" align="right" class-name="num" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <span class="status" :class="row.banned ? 'is-bad' : 'is-ok'">

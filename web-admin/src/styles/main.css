@@ -69,13 +69,31 @@ body {
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
+  background: #fbfcfd;
   border-bottom: 1px solid var(--sf-border-soft);
 }
 
 .panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
   color: var(--sf-text);
+}
+
+.panel-title::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--sf-accent);
+}
+
+.panel-meta {
+  color: var(--sf-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .head-spacer {
@@ -88,6 +106,7 @@ body {
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
+  background: #fafbfc;
   border-bottom: 1px solid var(--sf-border-soft);
 }
 
@@ -451,6 +470,45 @@ body {
     opacity: 1;
     transform: none;
   }
+}
+
+/* 表格里的数字一律右对齐、等宽，读起来才像一张表而不是一段文字 */
+.num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 时间拆两行：日期次要、时间主，扫读时先看到时间 */
+.time-cell {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+
+.time-cell .t-date {
+  color: var(--sf-faint);
+  font-size: 11px;
+}
+
+.time-cell .t-time {
+  color: var(--sf-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 操作码用中性小标签，不参与配色语义 */
+.op-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--sf-border);
+  border-radius: 3px;
+  background: #f7f9fb;
+  color: var(--sf-muted);
+  font-size: 12px;
+}
+
+.el-table {
+  --el-table-row-hover-bg-color: #fafcfe;
+  --el-table-border-color: #edf0f3;
 }
 
 .el-table {

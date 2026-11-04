@@ -135,6 +135,7 @@ onMounted(load)
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">自习室管理</span>
+        <span class="panel-meta">共 {{ rooms.length }} 间</span>
         <span class="head-spacer"></span>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增自习室</el-button>
@@ -147,7 +148,7 @@ onMounted(load)
         empty-text="暂无自习室"
         :row-style="rowStagger"
       >
-        <el-table-column prop="id" label="ID" width="80" />
+        <el-table-column prop="id" label="ID" width="80" align="right" class-name="num" />
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column prop="location" label="位置" min-width="220" />
         <el-table-column label="开放时间" width="180">

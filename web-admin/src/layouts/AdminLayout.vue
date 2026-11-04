@@ -60,14 +60,50 @@ watch(collapsed, () => {
 })
 onMounted(moveIndicator)
 
-const menuItems: MenuItem[] = [
-  { path: '/dashboard', label: '统计看板', icon: DataBoard },
-  { path: '/rooms', label: '自习室管理', icon: OfficeBuilding },
-  { path: '/slots', label: '时段管理', icon: Calendar },
-  { path: '/reservations', label: '预约管理', icon: Tickets },
-  { path: '/users', label: '用户管理', icon: User },
-  { path: '/config', label: '规则配置', icon: Setting },
-  { path: '/logs', label: '操作日志', icon: Document }
+const now = ref(new Date())
+let ticker: number | undefined
+
+const clockText = computed(() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(now.value.getHours())}:${pad(now.value.getMinutes())}:${pad(now.value.getSeconds())}`
+})
+
+const dateText = computed(() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const week = ['日', '一', '二', '三', '四', '五', '六'][now.value.getDay()]
+  return `${now.value.getFullYear()}-${pad(now.value.getMonth() + 1)}-${pad(now.value.getDate())} 周${week}`
+})
+
+onMounted(() => {
+  ticker = window.setInterval(() => {
+    now.value = new Date()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (ticker) {
+    window.clearInterval(ticker)
+  }
+})
+
+const menuGroups: { label: string; items: MenuItem[] }[] = [
+  {
+    label: '运营',
+    items: [
+      { path: '/dashboard', label: '统计看板', icon: DataBoard },
+      { path: '/rooms', label: '自习室管理', icon: OfficeBuilding },
+      { path: '/slots', label: '时段管理', icon: Calendar },
+      { path: '/reservations', label: '预约管理', icon: Tickets }
+    ]
+  },
+  {
+    label: '系统',
+    items: [
+      { path: '/users', label: '用户管理', icon: User },
+      { path: '/config', label: '规则配置', icon: Setting },
+      { path: '/logs', label: '操作日志', icon: Document }
+    ]
+  }
 ]
 
 const pageTitle = computed(() => String(route.meta.title || '管理端'))
@@ -131,10 +167,15 @@ async function handleCommand(command: string): Promise<void> {
           text-color="#5c6673"
           active-text-color="#2f6db3"
         >
-          <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <template #title>{{ item.label }}</template>
-          </el-menu-item>
+          <el-menu-item-group v-for="group in menuGroups" :key="group.label">
+            <template #title>
+              <span class="group-label">{{ group.label }}</span>
+            </template>
+            <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
+              <el-icon><component :is="item.icon" /></el-icon>
+              <template #title>{{ item.label }}</template>
+            </el-menu-item>
+          </el-menu-item-group>
         </el-menu>
       </div>
     </el-aside>
@@ -153,27 +194,34 @@ async function handleCommand(command: string): Promise<void> {
           <span class="page-title">{{ pageTitle }}</span>
         </div>
 
-        <el-dropdown trigger="click" @command="handleCommand">
-          <span class="account-trigger">
-            <span class="account-name">{{ displayName }}</span>
-            <el-icon class="account-caret"><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item disabled>
-                {{ auth.user?.studentNo }}
-              </el-dropdown-item>
-              <el-dropdown-item divided command="password">
-                <el-icon><Lock /></el-icon>
-                修改密码
-              </el-dropdown-item>
-              <el-dropdown-item command="logout">
-                <el-icon><SwitchButton /></el-icon>
-                退出登录
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <div class="topbar-right">
+          <div class="systime">
+            <span class="systime-clock">{{ clockText }}</span>
+            <span class="systime-date">{{ dateText }}</span>
+          </div>
+
+          <el-dropdown trigger="click" @command="handleCommand">
+            <span class="account-trigger">
+              <span class="account-name">{{ displayName }}</span>
+              <el-icon class="account-caret"><ArrowDown /></el-icon>
+            </span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  {{ auth.user?.studentNo }}
+                </el-dropdown-item>
+                <el-dropdown-item divided command="password">
+                  <el-icon><Lock /></el-icon>
+                  修改密码
+                </el-dropdown-item>
+                <el-dropdown-item command="logout">
+                  <el-icon><SwitchButton /></el-icon>
+                  退出登录
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </el-header>
 
       <el-main class="main-area">
@@ -272,6 +320,41 @@ async function handleCommand(command: string): Promise<void> {
   font-weight: 600;
 }
 
+.side-menu :deep(.el-menu-item-group__title) {
+  padding: 12px 16px 4px;
+}
+
+.group-label {
+  color: #a3adb9;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.systime {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.systime-clock {
+  color: var(--sf-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.4px;
+}
+
+.systime-date {
+  color: var(--sf-faint);
+  font-size: 12px;
+}
+
 .content-shell {
   min-width: 0;
   background: transparent;
@@ -363,7 +446,8 @@ async function handleCommand(command: string): Promise<void> {
     padding: 12px;
   }
 
-  .account-name {
+  .account-name,
+  .systime-date {
     display: none;
   }
 }

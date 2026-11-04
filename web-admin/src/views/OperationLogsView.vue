@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { listOperationLogs } from '@/api/logs'
 import type { OperationLog } from '@/types/api'
-import { ACTION_LABELS, ACTION_OPTIONS, TARGET_TYPE_OPTIONS, rowStagger } from '@/utils/display'
+import {
+  ACTION_LABELS,
+  ACTION_OPTIONS,
+  TARGET_TYPE_OPTIONS,
+  rowStagger,
+  splitDateTime
+} from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const logs = ref<OperationLog[]>([])
@@ -24,6 +30,12 @@ const filters = reactive({
 function actionLabel(action: string): string {
   return ACTION_LABELS[action] || action
 }
+
+// 日志按时间倒序返回，第一行就是本页最新的一条
+const latestAt = computed(() => {
+  const first = logs.value[0]
+  return first ? splitDateTime(first.createdAt).time : ''
+})
 
 async function load(): Promise<void> {
   loading.value = true
@@ -75,6 +87,8 @@ onMounted(load)
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">操作日志</span>
+        <span class="panel-meta">共 {{ total }} 条{{ latestAt ? ` · 本页最新 ${latestAt}` : '' }}</span>
+        <span class="head-spacer"></span>
       </div>
       <div class="filter-bar">
         <el-select v-model="filters.action" placeholder="全部操作" clearable style="width: 170px">
@@ -107,7 +121,14 @@ onMounted(load)
         empty-text="暂无操作日志"
         :row-style="rowStagger"
       >
-        <el-table-column prop="createdAt" label="操作时间" width="180" />
+        <el-table-column label="操作时间" width="110">
+          <template #default="{ row }">
+            <div class="time-cell">
+              <span class="t-time">{{ splitDateTime(row.createdAt).time }}</span>
+              <span class="t-date">{{ splitDateTime(row.createdAt).date }}</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="操作人" width="150">
           <template #default="{ row }">
             <div class="primary-text">{{ row.operatorStudentNo }}</div>
@@ -115,7 +136,9 @@ onMounted(load)
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
-          <template #default="{ row }">{{ actionLabel(row.action) }}</template>
+          <template #default="{ row }">
+            <span class="op-chip">{{ actionLabel(row.action) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="目标" min-width="150">
           <template #default="{ row }">

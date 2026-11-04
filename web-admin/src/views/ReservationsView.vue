@@ -5,7 +5,7 @@ import { Refresh, Search } from '@element-plus/icons-vue'
 import { listRooms } from '@/api/rooms'
 import { listReservations, manualCheckIn } from '@/api/reservations'
 import type { Reservation, Room } from '@/types/api'
-import { RESERVATION_STATUS, formatTimeRange, rowStagger, todayString } from '@/utils/display'
+import { RESERVATION_STATUS, formatTimeRange, rowStagger, splitDateTime, todayString } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const rooms = ref<Room[]>([])
@@ -104,6 +104,8 @@ onMounted(async () => {
     <el-card class="page-card" shadow="never">
       <div class="panel-head">
         <span class="panel-title">预约管理</span>
+        <span class="panel-meta">共 {{ total }} 条</span>
+        <span class="head-spacer"></span>
       </div>
 
       <div class="filter-bar">
@@ -142,7 +144,7 @@ onMounted(async () => {
         empty-text="暂无预约记录"
         :row-style="rowStagger"
       >
-        <el-table-column prop="reservationId" label="预约 ID" width="100" />
+        <el-table-column prop="reservationId" label="预约 ID" width="90" align="right" class-name="num" />
         <el-table-column label="学生" min-width="150">
           <template #default="{ row }">
             <div class="primary-text">{{ row.studentNo }}</div>
@@ -150,9 +152,12 @@ onMounted(async () => {
           </template>
         </el-table-column>
         <el-table-column prop="roomName" label="自习室" min-width="160" />
-        <el-table-column label="时段" min-width="190">
+        <el-table-column label="时段" min-width="150">
           <template #default="{ row }">
-            {{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}
+            <div class="time-cell">
+              <span class="t-time">{{ formatTimeRange(row.startTime, row.endTime) }}</span>
+              <span class="t-date">{{ row.slotDate }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="110">
@@ -162,8 +167,22 @@ onMounted(async () => {
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="expireAt" label="签到截止" width="180" />
-        <el-table-column prop="createdAt" label="创建时间" width="180" />
+        <el-table-column label="签到截止" width="110">
+          <template #default="{ row }">
+            <div class="time-cell">
+              <span class="t-time">{{ splitDateTime(row.expireAt).time }}</span>
+              <span class="t-date">{{ splitDateTime(row.expireAt).date }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="110">
+          <template #default="{ row }">
+            <div class="time-cell">
+              <span class="t-time">{{ splitDateTime(row.createdAt).time }}</span>
+              <span class="t-date">{{ splitDateTime(row.createdAt).date }}</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.status === 0" link type="primary" @click="checkIn(row)">手动核销</el-button>
