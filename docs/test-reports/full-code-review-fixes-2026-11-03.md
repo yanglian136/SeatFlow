@@ -16,6 +16,7 @@
 | 前端类型检查 | `./node_modules/.bin/vue-tsc --noEmit` | 退出 0（只改 `LoginView.vue` 一行，未产出 dist） |
 | 前端页面连接（零 Docker） | `npm run dev` + 浏览器 | 登录进 `/dashboard`、`/rooms` 新增自习室保存成功，落库 `room=1` 且 `operation_log` 记 `ROOM_CREATE`（见 §10） |
 | IDE 启动路径 | 零环境变量 `java -jar target/…jar`（仅换端口）+ `scripts/dev-offline.sh up` | **`Started SeatFlowApplication in 30.195s`**，`at least 32 bytes` 出现 0 次；health UP、验证码写 Redis、注册写 MySQL、登录拿到 327 字符 token、`/api/users/me` 验签通过（详见 §5） |
+| 用户 3306 真库：结构+数据+备份+页面 | `secrets/host-import-data.sql`、`DB_TARGET=host bash scripts/backup-mysql.sh`、浏览器逐页 | `rc=0`；10 表 / `room=4 slot=40 reservation=6 user=6 log=477`；`BACKUP OK`（10551 字节）；页面显示同一批数据（见 §14） |
 | 引擎侧四档 + P95 快照 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` | **未跑**，等 Docker |
 
 ## 2. 七项改动
@@ -234,3 +235,38 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 两处自查发现并修掉的问题：`schema.sql` 被早先的门禁回退测试留下两行多余空行（`git diff` 抓到，已清）；`secrets/mysql_password.txt.before-rotation` **不被 `secrets/*.txt` 匹配**，等于一个含旧口令的文件随时可能被提交——已加 `secrets/*.txt.*` 并用 `git check-ignore -v` 复验。后者是这次改动自己引入的新风险，若不检查就会跟着进仓库。
 
 **"服务器到底是哪里"的确定回答**：Navicat 左侧"我的连接 → localhost"，即本机安装的 MySQL Server 8.0 服务、监听 3306、里面有 `seatflow / pz_shop / bigshop / db_shop …`；截图显示该 `seatflow` 只有 7 张表、`room` 0 行、建表时间 2026-10-31 14:03，因此它既没有 V2.4 的两个列，也没有 P2 的三张表——这正是 `host-bootstrap.sql` 要补的内容。Docker 卷里那套（映射 13308）与我临时起的私有实例（13399）都不是它，后两者现已停用。
+
+## 14. 由我执行完毕：3306 真库的结构+数据落地、宿主机备份、页面验收（2026-11-04）
+
+用户最后给了 root 口令并明确"你帮我进行操作"，所以上一节那条"需要你执行的一步"由我代为执行完了。**下列每一条都是真机结果，不是我推断的。**
+
+先说一处我自己的失误，因为它属于"备份"这件事最不能含糊的部分：**导入前的快照没打成。** 我给 `mysql.exe` 传了 `mysqldump` 的参数，命令 `rc=2`、输出文件 0 字节。当场发现并当场说明。它没有造成损失，原因是导入前逐表点过行数——7 张表全为 0 行，所以"回滚到导入前"与"回滚到空库"是同一件事；但**这条保护是我事后核对出来的，不是事前握有的**，正确做法应该是快照 `rc=0 && 字节数>0` 才允许继续。
+
+导入与复验（`secrets/host-import-data.sql`，Navicat 之外用 Git Bash + `MYSQL_PWD` 走 stdin 执行，root 口令不进 argv）：
+
+| 检查 | 结果 |
+| --- | --- |
+| 执行 | `rc=0`，stderr 0 字节 |
+| 脚本自带自检 | `room=4 / slot=40 / reservation=6 / user=6 / operation_log=477` |
+| `chk_notification_type` | 已放宽为 `` (`type` in (1,2)) ``——候补晋级站内信在真库上有了落库通道 |
+| 表数 | 7 → 10（补上 `notification/operation_log/sys_config`） |
+| 应用账号 | `seatflow@localhost` 独立复验可连，`tables=10` |
+| 管理员口令 | `PASSWORD_MATCHES`，`password_change_required=0`（不会被首登强制改密卡住） |
+| 用户构成 | `users=6`，其中 `admins=1` |
+
+**备份链路在宿主机模式下跑通了**：`DB_TARGET=host bash scripts/backup-mysql.sh` → `BACKUP OK`，产物 `D:/_backups/seatflow/seatflow-20261104-100702.sql.gz`（10551 字节，10 张表）并刷新 `seatflow-latest.sql.gz` + `.sha256`。对比 §13 里"应用账号还不存在时 `rc=2` 且不留文件"，同一条命令现在能产出可核对的转储——备份是否可用只由文件说了算，不由脚本自己说了算。仍未解决的是离盘副本：`BACKUP_COPY_TO` 没设，脚本继续打印 `WARNING`，单盘机器上这只是快照不是备份。
+
+页面验收（后端 8080 + Vite 5173，都指向 3306 真库；`Started SeatFlowApplication in 32.08 seconds`、health UP）。为了不把管理员口令打进对话，我用接口换 token（口令经 stdin）再注入 `sessionStorage` 的两个键，然后逐页看真实渲染：
+
+| 页面 | 屏幕上的内容 | 与库的对应关系 |
+| --- | --- | --- |
+| `/users` | `admin / SMOKEUSERA / SMOKEUSERB / demo0001-3`，**共 6 条** | 用户最初"想查个密码却找不到用户"的正面回答 |
+| `/rooms` | `DemoStudyRoom(103) / DemoHistoryRoom(104) / ReproRoom231649(181) / ShiftRepro141430(190，已停用)` | 4 行，与自检一致 |
+| `/reservations` | 日期切到 2026-11-01 后 ID 165–170 六行，状态"已签到 1 / 已取消 1 / 超时取消 4" | 与 `GROUP BY slot_date,status` 逐桶一致；默认今天（11-04）为空是数据本身如此，不是查询坏了 |
+| `/logs` | **共 477 条**，48 页 | 与自检一致 |
+| `/dashboard` | 日期 2026-11-01：预约总量 6、已签到 1、已取消 1、超时取消 4、违约 5、时段总容量 180、签到率 20.0%、取消率 16.7% | 签到率口径 = 1/(1+4)，与文档 §统计口径一致 |
+| 控制台 | 只有 `[vite] connecting/connected` 两条 debug，无 error/warn | — |
+
+顺带记一个我读错的地方：`/api/admin/rooms` 返回的是**裸数组**而不是分页对象，我先前按 `data.records` 取值是错的——页面表格却正常渲染，说明前端取的是数组本身。这是接口风格不一致（列表分页、房间不分页），不是 bug。
+
+**仍未验证的**：Docker 引擎侧四档（镜像构建、部署、容器冒烟含 `type=2` 与"0 余位不晋级"探针、P95 快照）——`com.docker.service` 起来了但 `docker version` 不响应，任务 #56 继续开着。另外 root 口令现在是 `root` 且已出现在对话记录里，**建议尽快改掉**：这台机器上它还管着 `pz_shop/bigshop/db_shop`，弱口令的爆炸半径不止 SeatFlow。

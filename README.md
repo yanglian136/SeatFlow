@@ -584,6 +584,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
   ```
   或者直接用开始菜单里的 **Git Bash**，进去后 `cd /d/Java项目/SeatFlow`，再按文档里的 `bash scripts/…` 执行。
 - **把 3306 的 seatflow 补齐到当前版本，不用输任何口令**：`secrets/host-bootstrap.sql`（含应用账号口令、已 gitignore、**不要提交不要外发**）里一次放好了：建/改 `seatflow@localhost`、`schema.sql` 全文（`IF NOT EXISTS`，可重复执行）、只授到 `seatflow` 库的权限、V2.4/V2.5 的幂等补列与 `chk_notification_type` 放宽，末尾一条自检查询应显示 `tables_now=10`、`v24_columns_now=2`、check 允许 `(1,2)`。在 Navicat 里：**右键 `seatflow` → 新建查询 → 把该文件拖进来 → 执行**。执行完 IDEA 直接点 Run 即可（端点已指向 `127.0.0.1:3306`，Redis 已在 `16399`）。想同时把 11-03 备份里的数据灌进去，再执行一次带 `RESTORE=1` 的 `setup-host-db.sh`，或把 dump 内容追加到同一个查询里跑。
+- **连数据一起补齐（已在本机 3306 执行过，2026-11-04）**：`secrets/host-import-data.sql` = 上面那份的内容 + `D:/_backups/seatflow/seatflow-20261103-142603.sql.gz` 解压后的数据段 + 幂等的 CHECK 放宽 + 自检。同样已 gitignore、同样含口令、同样**不要提交不要外发**；用法与上一条相同（拖进查询执行）。跑完应看到 `room=4 / slot=40 / reservation=6 / user=6 / operation_log=477`。执行过程与页面验收见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §14。宿主机库也能直接备份：`DB_TARGET=host bash scripts/backup-mysql.sh`（用应用账号 + `MYSQL_PWD`，不需要 root）。
 - **IDE 连哪个数据库，由一个受管块决定，而不是由谁先占用端口决定**：`application.yml` 有
   `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}`，其中 `DB_HOST/DB_PORT/REDIS_HOST/REDIS_PORT` 这一段由脚本写入、由脚本删除（`scripts/lib-local-endpoints.sh`）。导入的键名就是占位符自己引用的名字，所以它不会盖过容器里的 `configtree:/run/secrets/`、不会盖过集成 profile 的 `TEST_*`、也不会盖过你手工设的环境变量。
   **首选：连你自己 Navicat 里那个库（`127.0.0.1:3306` 的 `seatflow`）**
