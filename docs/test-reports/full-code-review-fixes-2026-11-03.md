@@ -183,3 +183,27 @@ MySQL user 行数       -> 2
 诚实记录一处**我做漏的泄露**：核对受管块时我的 `grep -E "^(DB_|…)"` 把 `DB_PASSWORD=` 的完整值一起打进了输出。它是本项目 `seatflow` 应用账号的口令（不是 root，且只监听 loopback），但它出现在了对话里，应当轮换；轮换涉及同时改 `secrets/mysql_password.txt`、离线实例里的账号口令，以及**卷里那套 MySQL 是按旧口令初始化的**——所以要么等引擎恢复后一起改（`ALTER USER` + 文件 + 再 dump 校验），要么我先把离线实例改口令、卷里那份等恢复后再对齐。等你一句话，我不会自作主张改口令。
 
 顺带一句方法论：备份与"数据在哪个实例"这两件事，本来就该有机器可查的答案，而不是靠人记住。现在的落点是——`status` 回答"IDE 会连谁"，备份文件的 sha256 与还原后的逐表行数回答"备份能不能用"。
+
+## 12. 用户澄清：要连的是 Navicat 里那个 3306 的 seatflow，不是我另起的实例
+
+用户给出 Navicat 截图（`localhost` → `seatflow` → `check_in/reservation/room/time_slot/user/violation/waitlist`，`room` 表 0 行，建表时间 2026-10-31 14:03）。这推翻了我上一轮的默认假设：**开发者的真库是宿主机 3306 上的 `seatflow`，不是 Docker 卷、更不是我那个私有实例。** 截图还暴露第二件事：那个库是**旧版结构**——只有 7 张表，没有 `notification/operation_log/sys_config`，也就没有 V2.4 的 `password_change_required/token_version` 和 V2.5 的 `chk_notification_type IN (1,2)`。
+
+现场取证与处置：
+
+| 检查 | 结果 |
+| --- | --- |
+| 我起的实例 | `dev-offline.sh down` 停掉；按命令行列出确认是自己的进程后清理，`Get-CimInstance … seatflow-dev` 计数归 0；用户自己的 mysqld（35112/20056/32488）全程未动 |
+| 3306 是否在听 | 在听（`mysql -P3306` 返回服务器的 `Access denied`，不是连接被拒）；我原先的 `netstat` 过滤写错了才看起来"没在听" |
+| 应用账号是否存在 | `seatflow@localhost` 不存在（`Access denied`）→ 这就是 IDE 连 3306 也起不来的原因；root 口令只有用户持有，我不猜 |
+| 本机 Redis | 6379 无人监听，也没有 Redis Windows 服务 → 应用仍需一个 Redis |
+
+新增工具（都做了离线自证）：
+
+- `scripts/lib-local-endpoints.sh`：把"IDE 连哪台"这件事收敛成一处受管块（`endpoint_apply/clear/state`）。抽成库的原因是 `dev-offline.sh` 与 `setup-host-db.sh` 都要写它，两份标记文本迟早会漂。
+- `scripts/setup-host-db.sh`：**一条命令**把 IDE 接到 3306 的真库。口令用 `read -rs` 交互输入、只经 `MYSQL_PWD` 传递（不进 argv、不进日志、不进对话）；先打印 `@@port/@@datadir/@@version` 让人确认连的是哪台，再轮换应用口令（旧值留档，因为 Docker 卷按旧口令初始化）、建 `seatflow@localhost`、应用 `schema.sql` 补表、调 `migrate-db.sh` 补列与放宽 CHECK、用应用账号复验、最后写端点块。`RESTORE=1` 才导入备份，且必须手输 `YES`（dump 里有 `DROP TABLE`）。
+- `scripts/migrate-db.sh` 增加 `DB_TARGET=host`（原来只会 `docker exec`，所以宿主机库根本没有升级通道）；缺 `MYSQL_PWD` 时直接拒绝。
+- `scripts/dev-offline.sh` 增加 `DEV_ONLY=redis`，并把默认端口从 13308/16380 挪到自己的 13399/16399。
+
+已验证（不需要你的口令就能跑的部分）：四个脚本 `bash -n` 通过；端点库 `apply → state → clear` 后 `secrets/local-env.properties` 逐字节还原（sha1 前后一致）；`migrate-db.sh` 在无 `MYSQL_PWD` 时拒绝并给出可执行提示；`setup-host-db.sh` 空口令直接退出；对不存在的端口（3307，避开你的 3306）报 `cannot authenticate … Can't connect`，不会假装成功。
+
+需要你执行的一步（只有你能做，因为要输服务器口令）：`bash scripts/setup-host-db.sh`，跑完告诉我，我接着起 Redis、启动应用、把 Navicat 里那个库的结构与数据核对一遍，并顺手确认页面显示的是同一个库。

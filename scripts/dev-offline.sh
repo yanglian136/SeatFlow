@@ -60,38 +60,23 @@ REDIS_CONF="$WORK/redis.conf"
 die() { echo "dev-offline: $1" >&2; exit 1; }
 note() { echo "dev-offline: $1"; }
 
-# The IDE reads its endpoint through this managed block, so "which database am I on" is decided by
-# the script that started the servers rather than by whoever happens to hold 13308 today.
+# The IDE reads its endpoint through the shared managed block (scripts/lib-local-endpoints.sh), so
+# "which database am I on" is decided by the script that started the servers rather than by
+# whoever happens to hold a port today.
 LOCAL_ENV="$SECRETS/local-env.properties"
-PORT_MARK_BEGIN='# --- dev-offline endpoints (managed by scripts/dev-offline.sh) ---'
-PORT_MARK_END='# --- end dev-offline endpoints ---'
-
-without_port_block() {
-    [ -f "$LOCAL_ENV" ] || return 0
-    awk -v b="$PORT_MARK_BEGIN" -v e="$PORT_MARK_END" '
-        $0 == b { skip = 1; next }
-        $0 == e { skip = 0; next }
-        !skip { print }
-    ' "$LOCAL_ENV" > "$LOCAL_ENV.tmp" && mv "$LOCAL_ENV.tmp" "$LOCAL_ENV"
-}
+. "$ROOT/scripts/lib-local-endpoints.sh"
 
 mark_ports() {
     [ -f "$LOCAL_ENV" ] || die "missing $LOCAL_ENV - run: bash scripts/init-secrets.sh"
-    without_port_block
-    {
-        printf '%s\n' "$PORT_MARK_BEGIN"
-        printf '# While this block exists an IDE run follows the offline dev servers below.\n'
-        printf '# scripts/dev-offline.sh down removes it, and the IDE goes back to 13308/16380.\n'
-        printf 'DB_HOST=127.0.0.1\nDB_PORT=%s\nREDIS_HOST=127.0.0.1\nREDIS_PORT=%s\n' "$MYSQL_PORT" "$REDIS_PORT"
-        printf '%s\n' "$PORT_MARK_END"
-    } >> "$LOCAL_ENV"
-    chmod 600 "$LOCAL_ENV" 2>/dev/null || true
+    endpoint_apply "127.0.0.1" "$MYSQL_PORT" "127.0.0.1" "$REDIS_PORT" \
+        "offline dev servers started by scripts/dev-offline.sh" \
+        || die "could not write the endpoint block into $LOCAL_ENV"
     note "IDE endpoint recorded: DB_PORT=$MYSQL_PORT REDIS_PORT=$REDIS_PORT (in secrets/local-env.properties)"
 }
 
 clear_ports() {
-    without_port_block
-    note "endpoint block removed; an IDE run goes back to the Docker dev stack defaults 13308/16380"
+    endpoint_clear
+    note "endpoint block removed; run scripts/setup-host-db.sh or start the Docker dev stack to choose the next target"
 }
 
 listening() {
@@ -255,6 +240,16 @@ case "$ACTION" in
             note "RESET=1: deleting the private data directory"
             rm -rf "$MYSQL_DATA" "$REDIS_DATA"
         fi
+        if [ "${DEV_ONLY:-}" = "redis" ]; then
+            # setup-host-db.sh points the app at the developer's own MySQL on 3306; Redis is still
+            # needed (captcha, rate limits, remaining cache) and has no host service on this machine.
+            start_redis
+            endpoint_apply "127.0.0.1" "${DEV_KEEP_DB_PORT:-3306}" "127.0.0.1" "$REDIS_PORT" \
+                "redis-only mode of scripts/dev-offline.sh; MySQL stays at the value setup-host-db.sh chose" \
+                || die "could not record the endpoint; run scripts/init-secrets.sh first"
+            note "redis-only: MySQL untouched, IDE endpoint now redis=127.0.0.1:$REDIS_PORT"
+            exit 0
+        fi
         start_mysql
         load_schema
         start_redis
@@ -287,13 +282,7 @@ EOF
         fi
         printf 'datadir %s -> ' "$MYSQL_DATA"
         [ -d "$MYSQL_DATA/mysql" ] && echo "present" || echo "absent (a RESET=1 up would create it)"
-        printf 'IDE endpoint -> '
-        if [ -f "$LOCAL_ENV" ] && grep -qF -- "$PORT_MARK_BEGIN" "$LOCAL_ENV"; then
-            printf 'this script (DB_PORT=%s, REDIS_PORT=%s)\n' \
-                "$(grep -m1 '^DB_PORT=' "$LOCAL_ENV" | cut -d= -f2)" "$(grep -m1 '^REDIS_PORT=' "$LOCAL_ENV" | cut -d= -f2)"
-        else
-            echo 'Docker dev stack defaults (13308 / 16380)'
-        fi
+        printf 'IDE endpoint -> %s\n' "$(endpoint_state)"
         ;;
     *)
         die "unknown action '$ACTION' (use up | down | status)"

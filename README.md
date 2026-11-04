@@ -578,14 +578,21 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 - 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
-- **在 IDE（IntelliJ）里直接跑 `SeatFlowApplication`——不需要 Docker，也不需要改 Run Configuration**：
+- **IDE 连哪个数据库，由一个受管块决定，而不是由谁先占用端口决定**：`application.yml` 有
+  `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}`，其中 `DB_HOST/DB_PORT/REDIS_HOST/REDIS_PORT` 这一段由脚本写入、由脚本删除（`scripts/lib-local-endpoints.sh`）。导入的键名就是占位符自己引用的名字，所以它不会盖过容器里的 `configtree:/run/secrets/`、不会盖过集成 profile 的 `TEST_*`、也不会盖过你手工设的环境变量。
+  **首选：连你自己 Navicat 里那个库（`127.0.0.1:3306` 的 `seatflow`）**
   ```bash
-  bash scripts/init-secrets.sh      # 顺带生成 secrets/local-env.properties（已被 git 忽略）
-  bash scripts/dev-offline.sh up    # 在本机拉起 127.0.0.1:13399 的 MySQL 与 127.0.0.1:16399 的 Redis
+  bash scripts/setup-host-db.sh        # 交互式输入该服务器口令；只走 MYSQL_PWD，不进 argv/日志/文件
   ```
-  然后直接点 Run。凭证由 `application.yml` 的 `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}` 提供：它导入的是 `JWT_SECRET`、`DB_PASSWORD` 这类**占位符本来就引用的名字**，所以既不会盖过容器里的 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`，也不会盖过集成 profile 的 `TEST_*` 值，更不会盖过你手工设置的环境变量。
-  `dev-offline.sh up` 还会往这个文件里写一段**受管块**把 `DB_PORT/REDIS_PORT` 钉到它自己的端口，`down` 时删掉——所以"IDE 现在连的是哪个库"由启动方决定，不会出现"两个实例抢同一个 13308、你连到空库"那种事（真发生过，见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §11）。`bash scripts/dev-offline.sh status` 会直接打印"IDE endpoint -> 这份文件里的 13399/16399"还是"Docker 默认的 13308/16380"。管理员口令在 `secrets/admin_password.txt`，接口在 `http://127.0.0.1:8080`；用完 `bash scripts/dev-offline.sh down` 关掉（`status` 查看，`RESET=1 up` 重建数据目录）。这两个服务是启动它们的那个终端的后台进程——实测能跨终端调用存活，但你若关掉窗口后 `status` 显示 down，再 `up` 一次即可，数据留在 `D:/_tools/seatflow-dev` 不会丢。
-- 想沿用 Docker 的开发栈（`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis`，同样是 13308/16380）时，`bash scripts/idea-env.sh` 会打印一行 `JWT_SECRET=…;DB_PASSWORD=…;…` 供粘进 Run Configuration；这条路径现在只是备选，脚本把本机 secrets 打到 stdout，别把输出贴进 issue 或提交信息。
+  它会打印 `@@port/@@datadir/@@version` 让你确认连的是哪台，然后：轮换应用口令（旧值留在 `secrets/mysql_password.txt.before-rotation`，因为 Docker 卷是按旧口令初始化的）、创建/更新 `seatflow@localhost`、应用 `schema.sql` 补上缺的表、跑 V2.4/V2.5 迁移（`password_change_required`、`token_version`、`chk_notification_type` 放宽）、用应用账号复验、最后把端点块指向 `3306`。想连库名下的数据也回来：`RESTORE=1 bash scripts/setup-host-db.sh`（会 `DROP TABLE`，需手输 `YES` 确认）。
+  之后还需要一个 Redis（本机没有 Redis 服务）：
+  ```bash
+  DEV_ONLY=redis bash scripts/dev-offline.sh up    # 只起 Redis 16399，MySQL 继续用你的 3306
+  ```
+  然后 IDEA 点 Run，管理端页面 `cd web-admin && npm run dev` → http://localhost:5173/。
+  **备选：完全独立的私有实例** `bash scripts/dev-offline.sh up` 会另起一台 `13399` 的 MySQL（自带 `schema.sql`，数据在 `D:/_tools/seatflow-dev`，不碰你 3306）+ Redis，并把端点指向它们；`down` 收回。**这条路的实例你在 Navicat 里看不到**，所以只适合临时验证，别当日常开发库——曾经因为它占了 `13308` 导致 IDE 静默连到空库，见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §11。
+  随时查"IDE 现在会连谁"：`bash scripts/dev-offline.sh status`（末行 `IDE endpoint -> db=… redis=…`，`unset` 表示走 `application.yml` 默认值）。
+- Docker 开发栈（`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis`，`127.0.0.1:13308/16380`）与 `bash scripts/idea-env.sh`（打印一行四个凭证供手工粘贴）都仍然可用；`idea-env.sh` 会把本机 secrets 打到 stdout，别把输出贴进 issue 或提交信息。
 - **本机 Redis 是 3.2.100**：`--no-auth-warning`（4.0+）和 `REDISCLI_AUTH`（4.0+）都不存在，`redis-cli -a` 会把口令写进命令行。`dev-offline.sh` 因此把 `AUTH` 从 stdin 喂进去，口令只在配置文件里。
 - **前端页面也不要 Docker**：后端在 8080 跑起来后，直接在 `web-admin/` 下 `npm run dev`，Vite 会开在 <http://localhost:5173/> 并把 `/api` 反代到 `http://127.0.0.1:8080`（`vite.config.ts` 的 `server.proxy`，可用 `VITE_PROXY_TARGET` 改目标）。这条路和容器里 nginx 的同源反代等价，只是没有 TLS 与 CSP 那些响应头——**用它做功能验收可以，别把它当成生产形态的验收**。`vite.config.ts` 里 `host: '0.0.0.0'` 是有意的（方便手机/局域网联调），不需要就改成 `127.0.0.1`，否则同网段能直连你的开发后端。
 - 浏览器验收（2026-11-04，零 Docker 那条路）：`http://localhost:5173/login` → 登录 → `/dashboard` 渲染统计卡片；`/rooms` 表格、"新增自习室"对话框填写后保存 → 提示"自习室已创建"、表格出现 `D-验收自习室 08:00-22:00 启用中`，库里 `room=1`、`operation_log` 落了一条 `ROOM_CREATE`。详见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §10。
@@ -706,7 +713,9 @@ SeatFlow/
 │   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
 │   ├── test-schema-migration.sh  # schema.sql 的约束/索引改动必须有对应迁移步骤（门禁静态阶段跑）
 │   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）
-│   ├── dev-offline.sh            # 本机拉起 13399/16399 的 MySQL+Redis（自带端点受管块），IDE 不依赖 Docker
+│   ├── dev-offline.sh            # 本机拉起 13399/16399 的 MySQL+Redis（或 DEV_ONLY=redis 只起 Redis）
+│   ├── setup-host-db.sh          # 把 IDE 指向你自己在 3306 的 seatflow 库并补齐结构（交互式输口令）
+│   ├── lib-local-endpoints.sh    # 共用库：读写 local-env.properties 里的"IDE 连哪台"受管块
 │   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
 │   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
 │   ├── calibrate-perf-thresholds.sh  # 用实测噪声带回答"20% / MIN_SAMPLES=20 该是多少"

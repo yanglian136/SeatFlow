@@ -14,26 +14,53 @@ CONTAINER="${CONTAINER:-seatflow-mysql}"
 DB="${DB_NAME:-seatflow}"
 ADDED=""
 
-if [ ! -f "$SECRETS/mysql_root_password.txt" ]; then
-    echo "migrate: missing $SECRETS/mysql_root_password.txt" >&2
-    exit 1
+# Where to migrate. docker (default) talks to the compose volume through docker exec; host talks
+# to a MySQL already running on this machine - which is the case that mattered: the developer's
+# real seatflow schema lives on 127.0.0.1:3306 and is what Navicat and the IDE both show.
+# In host mode the admin password must already be in MYSQL_PWD (set by scripts/setup-host-db.sh
+# after an interactive prompt); it is never taken from argv and never written to a log.
+DB_TARGET="${DB_TARGET:-docker}"
+MYSQL_BIN="${MYSQL_BIN:-D:/MySQL/MySQL Server 8.0/bin/mysql.exe}"
+DB_HOST_TARGET="${DB_HOST:-127.0.0.1}"
+DB_PORT_TARGET="${DB_PORT:-3306}"
+
+if [ "$DB_TARGET" = "host" ]; then
+    if [ ! -x "$MYSQL_BIN" ]; then
+        echo "migrate: host target needs the mysql client, set MYSQL_BIN (tried $MYSQL_BIN)" >&2
+        exit 1
+    fi
+    if [ -z "${MYSQL_PWD:-}" ]; then
+        echo "migrate: host target needs MYSQL_PWD exported by the caller (run scripts/setup-host-db.sh)" >&2
+        exit 1
+    fi
+    mysql_sql() {
+        "$MYSQL_BIN" --no-defaults --protocol=TCP -h"$DB_HOST_TARGET" -P"$DB_PORT_TARGET" "$DB" -Nse "$1" 2>/dev/null
+    }
+    mysql_batch() {
+        "$MYSQL_BIN" --no-defaults --protocol=TCP -h"$DB_HOST_TARGET" -P"$DB_PORT_TARGET" "$DB"
+    }
+else
+    if [ ! -f "$SECRETS/mysql_root_password.txt" ]; then
+        echo "migrate: missing $SECRETS/mysql_root_password.txt" >&2
+        exit 1
+    fi
+
+    # The password is read inside the container from the mounted secret. Passing it as
+    # `docker exec -e MP="$(cat file)"` puts the literal into the host docker process' argv, where
+    # any local process can read it; reading the secret also means we use the one the server was
+    # initialised with, not a local file that may have drifted from an older volume.
+    mysql_sql() {
+        docker exec -i "$CONTAINER" \
+            sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB -Nse \"$1\"" 2>/dev/null </dev/null
+    }
+
+    mysql_batch() {
+        # SQL arrives on stdin, which avoids shell quoting problems around identifiers. Stdin must
+        # not be redirected here: the pipe is the payload.
+        docker exec -i "$CONTAINER" \
+            sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB"
+    }
 fi
-
-# The password is read inside the container from the mounted secret. Passing it as
-# `docker exec -e MP="$(cat file)"` puts the literal into the host docker process' argv, where any
-# local process can read it; reading the secret also means we use the one the server was
-# initialised with, not a local file that may have drifted from an older volume.
-mysql_sql() {
-    docker exec -i "$CONTAINER" \
-        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB -Nse \"$1\"" 2>/dev/null </dev/null
-}
-
-mysql_batch() {
-    # SQL arrives on stdin, which avoids shell quoting problems around identifiers. Stdin must
-    # not be redirected here: the pipe is the payload.
-    docker exec -i "$CONTAINER" \
-        sh -c "mysql -uroot -p\"\$(cat /run/secrets/mysql_root_password)\" $DB"
-}
 
 has_column() {
     [ "$(mysql_sql "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='$DB' AND table_name='$1' AND column_name='$2'")" = "1" ]
@@ -107,14 +134,22 @@ widen_notification_type_check() {
     return 0
 }
 
-state="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo missing)"
-if [ "$state" != "running" ]; then
-    echo "migrate: $CONTAINER is $state; start MySQL first" >&2
-    exit 1
+if [ "$DB_TARGET" = "docker" ]; then
+    state="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo missing)"
+    if [ "$state" != "running" ]; then
+        echo "migrate: $CONTAINER is $state; start MySQL first" >&2
+        exit 1
+    fi
+else
+    if [ "$(mysql_sql "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='$DB'")" != "1" ]; then
+        echo "migrate: database '$DB' does not exist on $DB_HOST_TARGET:$DB_PORT_TARGET" >&2
+        echo "migrate: create it first (scripts/setup-host-db.sh applies schema.sql)" >&2
+        exit 1
+    fi
 fi
 
 if [ "$(mysql_sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB' AND table_name='user'")" != "1" ]; then
-    echo "migrate: no user table yet (fresh volume applies schema.sql on first start); nothing to do"
+    echo "migrate: no user table yet (a fresh database gets schema.sql on first start); nothing to do"
     exit 0
 fi
 
