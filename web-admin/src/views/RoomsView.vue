@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
+import TimeAxisBar from '@/components/TimeAxisBar.vue'
 import { createRoom, disableRoom, listRooms, updateRoom } from '@/api/rooms'
 import type { Room, RoomForm } from '@/types/api'
 import { rowStagger } from '@/utils/display'
@@ -28,6 +29,11 @@ const rules: FormRules = {
   openTime: [{ required: true, message: '请选择开放开始时间', trigger: 'change' }],
   closeTime: [{ required: true, message: '请选择开放结束时间', trigger: 'change' }]
 }
+
+const axisMeta = computed(() => {
+  const open = rooms.value.filter((room) => room.status === 1).length
+  return `共 ${rooms.value.length} 间 · 启用 ${open} · 数据来自每间的 open_time / close_time`
+})
 
 function resetForm(): void {
   form.name = ''
@@ -217,6 +223,26 @@ onMounted(load)
         <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-card v-if="rooms.length" class="page-card" shadow="never">
+      <div class="panel-head">
+        <span class="panel-title">开放时间轴</span>
+        <span class="panel-meta">{{ axisMeta }}</span>
+      </div>
+      <div class="panel-body">
+        <TimeAxisBar
+          v-for="room in rooms"
+          :key="room.id"
+          :label="room.name"
+          :start="room.openTime"
+          :end="room.closeTime"
+          :tone="room.status === 1 ? 'is-live' : 'is-off'"
+        />
+        <div class="axis-scale">
+          <span v-for="mark in ['0', '6', '12', '18', '24']" :key="mark">{{ mark }}:00</span>
+        </div>
+      </div>
+    </el-card>
   </div>
 </template>
 

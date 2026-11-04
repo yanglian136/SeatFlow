@@ -511,6 +511,85 @@ body {
   --el-table-border-color: #edf0f3;
 }
 
+/* 24 小时时间轴：自习室开放窗口与预约占用窗口共用同一套刻度 */
+.axis-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 190px) 1fr 92px;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+}
+
+.axis-name {
+  overflow: hidden;
+  color: var(--sf-text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axis-track {
+  position: relative;
+  height: 12px;
+  border-radius: 3px;
+  background: repeating-linear-gradient(
+    to right,
+    #f2f4f7 0,
+    #f2f4f7 calc(100% / 24 - 1px),
+    #e8ecf1 calc(100% / 24 - 1px),
+    #e8ecf1 calc(100% / 24)
+  );
+}
+
+.axis-fill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 0;
+  /* 5 分钟的时段只有 0.35% 宽，不给最小宽度就几乎看不见 */
+  min-width: 3px;
+  border-radius: 2px;
+  background: var(--sf-accent);
+  transition: width 0.5s var(--sf-ease);
+}
+
+.axis-fill.is-ok {
+  background: #2f8f57;
+}
+
+.axis-fill.is-warn {
+  background: #b5811f;
+}
+
+.axis-fill.is-live {
+  background: var(--sf-accent);
+}
+
+.axis-fill.is-off {
+  background: #c3c9d1;
+}
+
+.axis-fill.is-bad {
+  background: #c45050;
+}
+
+.axis-num {
+  color: var(--sf-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.axis-scale {
+  display: flex;
+  justify-content: space-between;
+  margin: 8px 92px 0 202px;
+  color: var(--sf-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .el-table {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
@@ -571,5 +650,18 @@ body {
   .usage-row {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+
+  .axis-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .axis-num {
+    text-align: left;
+  }
+
+  .axis-scale {
+    margin: 8px 0 0;
   }
 }

@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
+import TimeAxisBar from '@/components/TimeAxisBar.vue'
 import { listRooms } from '@/api/rooms'
 import { listReservations, manualCheckIn } from '@/api/reservations'
 import type { Reservation, Room } from '@/types/api'
@@ -200,6 +201,28 @@ onMounted(async () => {
           @current-change="load"
           @size-change="handleSizeChange"
         />
+      </div>
+    </el-card>
+
+    <el-card v-if="reservations.length" class="page-card" shadow="never">
+      <div class="panel-head">
+        <span class="panel-title">本页预约时间轴</span>
+        <span class="panel-meta">
+          本页 {{ reservations.length }} 条 / 共 {{ total }} 条 · 颜色为状态
+        </span>
+      </div>
+      <div class="panel-body">
+        <TimeAxisBar
+          v-for="row in reservations"
+          :key="row.reservationId"
+          :label="`#${row.reservationId} ${row.studentNo} · ${row.roomName}`"
+          :start="row.startTime"
+          :end="row.endTime"
+          :tone="statusMeta(row.status).tone"
+        />
+        <div class="axis-scale">
+          <span v-for="mark in ['0', '6', '12', '18', '24']" :key="mark">{{ mark }}:00</span>
+        </div>
       </div>
     </el-card>
   </div>
