@@ -14,6 +14,7 @@
 | DDL/迁移一致性门禁 | `bash scripts/test-schema-migration.sh` | ok（46 条具名约束/索引与基线一致）；四类漂移实测各判红一次，已挂进 `verify-release.sh` 静态阶段（见 §8） |
 | Compose 渲染 | `docker compose -f … config` | 基础档与 TLS 档的 `admin` 均渲染为 `host_ip: 127.0.0.1`（`!override` 也生效） |
 | 前端类型检查 | `./node_modules/.bin/vue-tsc --noEmit` | 退出 0（只改 `LoginView.vue` 一行，未产出 dist） |
+| 前端页面连接（零 Docker） | `npm run dev` + 浏览器 | 登录进 `/dashboard`、`/rooms` 新增自习室保存成功，落库 `room=1` 且 `operation_log` 记 `ROOM_CREATE`（见 §10） |
 | IDE 启动路径 | 零环境变量 `java -jar target/…jar`（仅换端口）+ `scripts/dev-offline.sh up` | **`Started SeatFlowApplication in 30.195s`**，`at least 32 bytes` 出现 0 次；health UP、验证码写 Redis、注册写 MySQL、登录拿到 327 字符 token、`/api/users/me` 验签通过（详见 §5） |
 | 引擎侧四档 + P95 快照 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` | **未跑**，等 Docker |
 
@@ -132,3 +133,30 @@ MySQL user 行数       -> 2
 同轮修掉 §8 原先"只报未动"的那条：`lib-admin-auth.sh` 的登录与强制改密两处不再把管理员口令放进 `curl` 的 argv，JSON 改走 stdin（`--data-binary @-`）。离线用本地回显服务实测：请求体与改前逐字节一致（`{"studentNo":"admin","password":"…","captchaId":"CID-9F2","captchaCode":"7KQM"}`），`lib_admin_login` 全流程仍能取到 token。真实容器链路的复验仍待引擎。
 
 单元测试在这之后重跑一次：41/41（`SchemaSqlTest` 的 `schema.sql ↔ migrate-db.sh` 字面量断言确实在这个通道里执行，集成阶段 surefire 是 skip 的）。
+
+## 10. 前端页面在零 Docker 下的连接验收（2026-11-04）
+
+用户报"前端页面端口连接"。管理端页面原本由 nginx 容器在 8081 同源反代 `/api`，引擎不可用时页面也一起没了。其实不需要容器：`web-admin/vite.config.ts` 的 `server.proxy` 已把 `/api` 反代到 `http://127.0.0.1:8080`，所以只要后端（IDEA 或 jar）+ `dev-offline.sh` 的两个服务在跑，`npm run dev` 就能给出完整可验收的界面。
+
+步骤与实测：
+
+| 动作 | 结果 |
+| --- | --- |
+| 后端 8080（零环境变量启动） | `/actuator/health` → `{"status":"UP"}` |
+| `npm run dev` | `VITE v6.4.5 ready`，`http://localhost:5173/` |
+| 打开根路径 | 路由守卫跳到 `/login?redirect=/dashboard` |
+| 点验证码框 | `.captcha-image` 出现 3438 字节 data URL（说明 `/api/auth/captcha` 经代理打到后端并写入 Redis） |
+| 从 Redis 读该 `captchaId` 的字符 | 唯一键 `78982dc0-…` → `E9SP` |
+| 填表登录（临时 DEVADMIN，见下） | `url=/dashboard`，看板卡片渲染，右上角"管理员"，提示"欢迎回来…" |
+| `/rooms` | 表头与"新增自习室"按钮渲染，空库显示"暂无自习室" |
+| 对话框填 `D-验收自习室 / 图书馆三楼东侧 / 08:00 / 22:00` 并保存 | 提示"自习室已创建"，表格出现 `1 | D-验收自习室 | 图书馆三楼东侧 | 08:00 - 22:00 | 启用中` |
+| 库里核对 | `room=1`，`operation_log` 1 条 `action=ROOM_CREATE` |
+
+**没有把你的管理员口令打进对话**：验收需要一个 role=1 账号，我在这个**私有 dev 库**里临时插了 `DEVADMIN`（口令是我现场生成的 `Dev@123456`，BCrypt 由本机 spring-security-crypto 生成），验收完 `DELETE` 掉，库里 `admins_left=1 names=admin`。同时把 dev 库 admin 的 `password_change_required` 置 0，**只为避开首登强制改密去改动 `secrets/admin_password.txt`**——那项决定还在等你。真正的容器端首登改密验收在 2026-11-02 的报告里已有记录，本轮不重复。
+
+两轮翻车记在这里，因为它们都会误导后续验收：
+
+1. 我用 `history.pushState + popstate` 在页面间"跳转"，看到 6 个页面 `cards=10`、内容都还是看板文字，一度以为路由坏了；实际是我的跳法没走 vue-router，`navigate_page` 真访问 `/rooms` 后页面完全正常。**结论：验前端要用真导航，别用 DOM 层伪导航。**
+2. 应用内浏览器没有可用视口（`viewport=0x0, visible=false`），指针类操作被拒，只能改用页面内 `evaluate_script` 驱动真实控件；另外 `waitForStableDom` 会在时间选择器弹层上超时——那次调用其实已经填好四个字段，重查即确认。**结论：工具超时不等于动作失败，先复查状态再决定重来。**
+
+边界：这条路验的是**功能连通性**，不含容器里的 nginx 同源、TLS、CSP/HSTS 响应头与 `8081` 端口收敛——那些仍要等引擎。`vite.config.ts` 的 `host: '0.0.0.0'` 会把开发服务暴露到局域网（便于手机联调，但不需要时建议改回 `127.0.0.1`），这条我按你现有配置保留未改。
