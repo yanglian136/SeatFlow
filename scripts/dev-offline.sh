@@ -158,9 +158,13 @@ load_schema() {
 
     local pw
     pw="$(cat "$SECRETS/mysql_password.txt")"
+    # CREATE USER IF NOT EXISTS alone leaves a stale password behind: rotating
+    # secrets/mysql_password.txt would then break every later run with a confusing Access denied,
+    # which is exactly what happened once. Re-assert the password every time; it is idempotent.
     mysql_root_sql "CREATE USER IF NOT EXISTS '$DB_APP_USER'@'%' IDENTIFIED BY '$pw';
+ALTER USER '$DB_APP_USER'@'%' IDENTIFIED BY '$pw';
 GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_APP_USER'@'%';
-FLUSH PRIVILEGES;" | grep -qi error && { die "could not create/grant the '$DB_APP_USER' account"; }
+FLUSH PRIVILEGES;" | grep -qi error && { die "could not create/refresh the '$DB_APP_USER' account"; }
 
     # Prove the app's own credentials work rather than assuming root's do. MYSQL_PWD keeps the
     # password off the command line, same reason the container scripts read secrets in-container.
