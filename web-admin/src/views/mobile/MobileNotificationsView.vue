@@ -54,18 +54,20 @@ onMounted(load)
     <div v-if="loading" class="skel m-skel" />
     <template v-else>
       <div v-if="rows.length === 0" class="m-empty">还没有通知。</div>
-      <div
-        v-for="row in rows"
-        :key="row.id"
-        class="m-card m-note-item"
-        :class="{ 'is-unread': !row.read }"
-        @click="read(row)"
-      >
-        <div class="m-card-title">
-          <span>{{ row.title }}</span>
-          <span class="m-sub">{{ row.createdAt }}</span>
+      <div v-else class="m-grid">
+        <div
+          v-for="row in rows"
+          :key="row.id"
+          class="m-card m-note-item"
+          :class="{ 'is-unread': !row.read }"
+          @click="read(row)"
+        >
+          <div class="m-card-title">
+            <span>{{ row.title }}</span>
+            <span class="m-sub">{{ row.createdAt }}</span>
+          </div>
+          <div class="m-sub">{{ row.content }}</div>
         </div>
-        <div class="m-sub">{{ row.content }}</div>
       </div>
     </template>
   </div>

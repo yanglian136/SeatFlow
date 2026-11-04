@@ -22,6 +22,14 @@ const unread = ref(0)
 const title = computed(() => String(route.meta.title || '自习室预约'))
 let timer = 0
 
+/** /m/rooms/103 这类子路由也让"自习室"保持选中 */
+function isActive(path: string): boolean {
+  if (route.path === path) {
+    return true
+  }
+  return path === '/m' && route.path.startsWith('/m/rooms')
+}
+
 async function refreshUnread(): Promise<void> {
   if (!auth.isStudent) {
     unread.value = 0
@@ -80,32 +88,74 @@ watch(
 <template>
   <div class="m-canvas">
     <div class="m-shell">
-      <header class="m-header">
-        <button v-if="!route.meta.tabRoot" class="m-back" type="button" @click="router.back()">返回</button>
-        <span class="m-title">{{ title }}</span>
-        <button class="m-badge" type="button" @click="router.push('/m/notifications')">
-          通知<i v-if="unread > 0">{{ unread }}</i>
-        </button>
-        <button class="m-badge" type="button" @click="signOut">退出</button>
-      </header>
+      <aside class="m-side">
+        <div class="m-side-brand">
+          <span class="brand-mark">SF</span>
+          <div>
+            <b>SeatFlow</b>
+            <span>自习室预约</span>
+          </div>
+        </div>
 
-      <main class="m-main">
-        <router-view />
-      </main>
+        <nav class="m-side-nav">
+          <button
+            v-for="tab in tabs"
+            :key="tab.path"
+            class="m-side-link"
+            :class="{ 'is-active': isActive(tab.path) }"
+            type="button"
+            @click="router.push(tab.path)"
+          >
+            <span>{{ tab.glyph }}</span>{{ tab.label }}
+          </button>
+          <button
+            class="m-side-link"
+            :class="{ 'is-active': route.path === '/m/notifications' }"
+            type="button"
+            @click="router.push('/m/notifications')"
+          >
+            <span>◔</span>通知
+            <i v-if="unread > 0" class="m-side-badge">{{ unread }}</i>
+          </button>
+        </nav>
 
-      <nav class="m-tabs">
-        <button
-          v-for="tab in tabs"
-          :key="tab.path"
-          class="m-tab"
-          :class="{ 'is-active': route.path === tab.path }"
-          type="button"
-          @click="router.push(tab.path)"
-        >
-          <span>{{ tab.glyph }}</span>
-          {{ tab.label }}
-        </button>
-      </nav>
+        <div class="m-side-foot">
+          <div class="m-side-user">
+            <b>{{ auth.user?.nickname || auth.user?.studentNo }}</b>
+            <span>{{ auth.user?.studentNo }}</span>
+          </div>
+          <button class="m-side-link" type="button" @click="signOut"><span>⏻</span>退出</button>
+        </div>
+      </aside>
+
+      <div class="m-col">
+        <header class="m-header">
+          <button v-if="!route.meta.tabRoot" class="m-back" type="button" @click="router.back()">返回</button>
+          <span class="m-title">{{ title }}</span>
+          <button class="m-badge" type="button" @click="router.push('/m/notifications')">
+            通知<i v-if="unread > 0">{{ unread }}</i>
+          </button>
+          <button class="m-badge" type="button" @click="signOut">退出</button>
+        </header>
+
+        <main class="m-main">
+          <router-view />
+        </main>
+
+        <nav class="m-tabs">
+          <button
+            v-for="tab in tabs"
+            :key="tab.path"
+            class="m-tab"
+            :class="{ 'is-active': isActive(tab.path) }"
+            type="button"
+            @click="router.push(tab.path)"
+          >
+            <span>{{ tab.glyph }}</span>
+            {{ tab.label }}
+          </button>
+        </nav>
+      </div>
     </div>
   </div>
 </template>

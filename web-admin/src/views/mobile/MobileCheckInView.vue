@@ -93,7 +93,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div>
+  <div class="m-narrow m-form">
     <div v-if="done" class="m-card m-done">
       <div class="m-card-title"><span>已签到</span></div>
       <div class="m-sub">{{ done.room || '本时段' }} · 签到时间 {{ done.time }}</div>

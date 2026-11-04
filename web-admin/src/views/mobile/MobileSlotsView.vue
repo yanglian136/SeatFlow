@@ -78,41 +78,43 @@ onMounted(load)
     <div v-if="loading" class="skel m-skel" />
     <template v-else-if="data">
       <div class="m-sub m-context">{{ data.roomName }} · {{ date }}</div>
-      <div v-for="(slot, index) in data.slots" :key="slot.slotId" class="m-card m-slot" :style="{ '--row-i': index }">
-        <div class="m-card-title">
-          <span>{{ formatTimeRange(slot.startTime, slot.endTime) }}</span>
-          <span class="status" :class="tone(slot.status)"><i></i>{{ label(slot.status) }}</span>
-        </div>
-        <div class="m-meter">
-          <i
-            :class="{ 'is-high': slot.capacity > 0 && slot.remaining / slot.capacity <= 0.1, 'is-full': slot.remaining === 0 }"
-            :style="{ width: slot.capacity > 0 ? `${Math.round(((slot.capacity - slot.remaining) / slot.capacity) * 100)}%` : '0%' }"
-          />
-        </div>
-        <div class="m-row">
-          <span class="m-sub">余量 {{ slot.remaining }} / {{ slot.capacity }}</span>
-          <button
-            v-if="slot.bookable && slot.remaining > 0"
-            class="m-btn"
-            type="button"
-            :disabled="busyId === slot.slotId"
-            @click="book(slot.slotId)"
-          >
-            {{ busyId === slot.slotId ? '提交中' : '预约' }}
-          </button>
-          <button
-            v-else-if="slot.status === 'FULL'"
-            class="m-btn ghost"
-            type="button"
-            :disabled="busyId === slot.slotId"
-            @click="queue(slot.slotId)"
-          >
-            候补
-          </button>
-          <span v-else class="m-sub">不可预约</span>
+      <div v-if="data.slots.length === 0" class="m-empty">这一天还没有时段。</div>
+      <div v-else class="m-grid">
+        <div v-for="(slot, index) in data.slots" :key="slot.slotId" class="m-card m-slot" :style="{ '--row-i': index }">
+          <div class="m-card-title">
+            <span>{{ formatTimeRange(slot.startTime, slot.endTime) }}</span>
+            <span class="status" :class="tone(slot.status)"><i></i>{{ label(slot.status) }}</span>
+          </div>
+          <div class="m-meter">
+            <i
+              :class="{ 'is-high': slot.capacity > 0 && slot.remaining / slot.capacity <= 0.1, 'is-full': slot.remaining === 0 }"
+              :style="{ width: slot.capacity > 0 ? `${Math.round(((slot.capacity - slot.remaining) / slot.capacity) * 100)}%` : '0%' }"
+            />
+          </div>
+          <div class="m-row">
+            <span class="m-sub">余量 {{ slot.remaining }} / {{ slot.capacity }}</span>
+            <button
+              v-if="slot.bookable && slot.remaining > 0"
+              class="m-btn"
+              type="button"
+              :disabled="busyId === slot.slotId"
+              @click="book(slot.slotId)"
+            >
+              {{ busyId === slot.slotId ? '提交中' : '预约' }}
+            </button>
+            <button
+              v-else-if="slot.status === 'FULL'"
+              class="m-btn ghost"
+              type="button"
+              :disabled="busyId === slot.slotId"
+              @click="queue(slot.slotId)"
+            >
+              候补
+            </button>
+            <span v-else class="m-sub">不可预约</span>
+          </div>
         </div>
       </div>
-      <div v-if="data.slots.length === 0" class="m-empty">这一天还没有时段。</div>
     </template>
   </div>
 </template>

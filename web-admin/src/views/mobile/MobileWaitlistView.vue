@@ -60,23 +60,25 @@ onMounted(load)
     <div v-if="loading" class="skel m-skel" />
     <template v-else>
       <div v-if="rows.length === 0" class="m-empty">没有排队中的候补。</div>
-      <div v-for="row in rows" :key="row.id" class="m-card">
-        <div class="m-card-title">
-          <span>{{ row.roomName }}</span>
-          <span class="status" :class="tone[row.status] ?? 'is-off'"><i></i>{{ row.statusText }}</span>
-        </div>
-        <div class="m-sub">{{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}</div>
-        <div class="m-row">
-          <span class="m-sub">
-            <template v-if="row.status === 1">请在 {{ row.notifyExpireAt?.slice(5, 16) }} 前确认</template>
-            <template v-else-if="row.position !== null">前面还有 {{ row.position - 1 }} 人</template>
-            <template v-else>加入于 {{ row.joinedAt?.slice(5, 16) }}</template>
-          </span>
-          <div class="m-acts">
-            <button v-if="row.status === 1" class="m-btn" type="button" @click="confirm(row)">确认转正</button>
-            <button v-if="row.status === 0 || row.status === 1" class="m-btn ghost" type="button" @click="leave(row)">
-              退出
-            </button>
+      <div v-else class="m-grid">
+        <div v-for="row in rows" :key="row.id" class="m-card">
+          <div class="m-card-title">
+            <span>{{ row.roomName }}</span>
+            <span class="status" :class="tone[row.status] ?? 'is-off'"><i></i>{{ row.statusText }}</span>
+          </div>
+          <div class="m-sub">{{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}</div>
+          <div class="m-row">
+            <span class="m-sub">
+              <template v-if="row.status === 1">请在 {{ row.notifyExpireAt?.slice(5, 16) }} 前确认</template>
+              <template v-else-if="row.position !== null">前面还有 {{ row.position - 1 }} 人</template>
+              <template v-else>加入于 {{ row.joinedAt?.slice(5, 16) }}</template>
+            </span>
+            <div class="m-acts">
+              <button v-if="row.status === 1" class="m-btn" type="button" @click="confirm(row)">确认转正</button>
+              <button v-if="row.status === 0 || row.status === 1" class="m-btn ghost" type="button" @click="leave(row)">
+                退出
+              </button>
+            </div>
           </div>
         </div>
       </div>

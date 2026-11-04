@@ -24,7 +24,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div>
+  <div class="m-narrow">
     <div class="m-card">
       <div class="m-card-title">
         <span>{{ auth.user?.nickname || auth.user?.studentNo }}</span>
@@ -79,5 +79,15 @@ onMounted(async () => {
   font-size: 12px;
   text-align: center;
   text-decoration: none;
+}
+
+@media (min-width: 1000px) {
+  .m-wide {
+    width: 200px;
+  }
+
+  .m-admin-link {
+    text-align: left;
+  }
 }
 </style>

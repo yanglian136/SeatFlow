@@ -51,25 +51,27 @@ onMounted(load)
     <div v-if="loading" class="skel m-skel" />
     <template v-else>
       <div v-if="rows.length === 0" class="m-empty">还没有预约记录。</div>
-      <div v-for="row in rows" :key="row.reservationId" class="m-card">
-        <div class="m-card-title">
-          <span>{{ row.roomName }}</span>
-          <span class="status" :class="RESERVATION_STATUS[row.status]?.tone ?? 'is-off'">
-            <i></i>{{ row.statusText }}
-          </span>
-        </div>
-        <div class="m-sub">
-          {{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}
-        </div>
-        <div v-if="row.status === 0" class="m-row">
-          <div>
-            <div class="m-sub">签到码</div>
-            <div class="m-code">{{ row.checkinCode }}</div>
-            <div class="m-sub">截止 {{ row.expireAt }}</div>
+      <div v-else class="m-grid">
+        <div v-for="row in rows" :key="row.reservationId" class="m-card">
+          <div class="m-card-title">
+            <span>{{ row.roomName }}</span>
+            <span class="status" :class="RESERVATION_STATUS[row.status]?.tone ?? 'is-off'">
+              <i></i>{{ row.statusText }}
+            </span>
           </div>
-          <div class="m-acts">
-            <button class="m-btn" type="button" @click="router.push(`/m/checkin?id=${row.reservationId}`)">去签到</button>
-            <button class="m-btn ghost" type="button" @click="cancel(row)">取消</button>
+          <div class="m-sub">
+            {{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}
+          </div>
+          <div v-if="row.status === 0" class="m-row">
+            <div>
+              <div class="m-sub">签到码</div>
+              <div class="m-code">{{ row.checkinCode }}</div>
+              <div class="m-sub">截止 {{ row.expireAt }}</div>
+            </div>
+            <div class="m-acts">
+              <button class="m-btn" type="button" @click="router.push(`/m/checkin?id=${row.reservationId}`)">去签到</button>
+              <button class="m-btn ghost" type="button" @click="cancel(row)">取消</button>
+            </div>
           </div>
         </div>
       </div>

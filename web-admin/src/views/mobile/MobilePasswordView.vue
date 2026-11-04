@@ -37,7 +37,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div>
+  <div class="m-narrow m-form">
     <div v-if="auth.mustChangePassword" class="m-card m-force">首次登录或口令被重置后，必须先设置自己的密码。</div>
     <div class="m-card">
       <div class="m-field">

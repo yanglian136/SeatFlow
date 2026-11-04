@@ -112,6 +112,19 @@
   padding: 14px 14px 84px;
 }
 
+/* 侧栏只在桌面出现；手机上仍是底部 tab */
+.m-side {
+  display: none;
+}
+
+.m-grid {
+  display: block;
+}
+
+.m-narrow {
+  width: 100%;
+}
+
 .m-tabs {
   position: fixed;
   bottom: 0;
@@ -285,6 +298,11 @@
   gap: 6px;
   margin-bottom: 12px;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.m-seg::-webkit-scrollbar {
+  display: none;
 }
 
 .m-seg button {
@@ -313,5 +331,214 @@
   .m-tab,
   .m-seg button {
     transition: none;
+  }
+}
+
+/* ---------------- 桌面（>=1000px）：侧栏 + 主区，而不是一根放大的手机列 ---------------- */
+@media (min-width: 1000px) {
+  .m-canvas {
+    display: block;
+    background: var(--sf-bg);
+  }
+
+  .m-shell {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    border: 0;
+  }
+
+  .m-side {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 216px;
+    height: 100vh;
+    padding: 18px 12px 14px;
+    background: #fff;
+    border-right: 1px solid var(--sf-border);
+  }
+
+  .m-side-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 6px 16px;
+    border-bottom: 1px solid var(--sf-border-soft);
+  }
+
+  .m-side-brand .brand-mark {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    background: #26303b;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .m-side-brand b {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .m-side-brand span {
+    display: block;
+    margin-top: 1px;
+    color: var(--sf-muted);
+    font-size: 11px;
+  }
+
+  .m-side-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 12px;
+  }
+
+  .m-side-link {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 38px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--sf-muted);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease;
+  }
+
+  .m-side-link:hover {
+    background: #f6f8fa;
+  }
+
+  .m-side-link span {
+    width: 16px;
+    color: var(--sf-faint);
+    font-size: 14px;
+    text-align: center;
+  }
+
+  .m-side-link.is-active {
+    background: #eff5fb;
+    color: var(--sf-accent);
+    font-weight: 600;
+  }
+
+  .m-side-link.is-active span {
+    color: var(--sf-accent);
+  }
+
+  .m-side-badge {
+    min-width: 16px;
+    height: 16px;
+    margin-left: auto;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #c45050;
+    color: #fff;
+    font-size: 10px;
+    font-style: normal;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  .m-side-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--sf-border-soft);
+  }
+
+  .m-side-user {
+    padding: 8px 10px 6px;
+  }
+
+  .m-side-user b {
+    display: block;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .m-side-user span {
+    color: var(--sf-faint);
+    font-size: 11px;
+  }
+
+  .m-col {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .m-header {
+    height: 58px;
+    padding: 0 28px;
+  }
+
+  /* 通知与退出已搬到侧栏，顶栏只留标题和返回 */
+  .m-header .m-badge {
+    display: none;
+  }
+
+  .m-title {
+    margin-left: 6px;
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .m-main {
+    width: 100%;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 22px 28px 40px;
+  }
+
+  .m-tabs {
+    display: none;
+  }
+
+  .m-card {
+    padding: 18px;
+  }
+
+  .m-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+    align-items: start;
+    gap: 14px;
+  }
+
+  .m-grid > * {
+    margin-bottom: 0;
+  }
+
+  .m-narrow {
+    max-width: 720px;
+  }
+
+  /* 表单页再窄一点，720 宽的输入框在桌面上太松 */
+  .m-form {
+    max-width: 560px;
+  }
+
+  .m-empty {
+    padding: 64px 0;
   }
 }
