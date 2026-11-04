@@ -78,32 +78,34 @@ watch(
 </script>
 
 <template>
-  <div class="m-shell">
-    <header class="m-header">
-      <button v-if="!route.meta.tabRoot" class="m-back" type="button" @click="router.back()">返回</button>
-      <span class="m-title">{{ title }}</span>
-      <button class="m-badge" type="button" @click="router.push('/m/notifications')">
-        通知<i v-if="unread > 0">{{ unread }}</i>
-      </button>
-      <button class="m-badge" type="button" @click="signOut">退出</button>
-    </header>
+  <div class="m-canvas">
+    <div class="m-shell">
+      <header class="m-header">
+        <button v-if="!route.meta.tabRoot" class="m-back" type="button" @click="router.back()">返回</button>
+        <span class="m-title">{{ title }}</span>
+        <button class="m-badge" type="button" @click="router.push('/m/notifications')">
+          通知<i v-if="unread > 0">{{ unread }}</i>
+        </button>
+        <button class="m-badge" type="button" @click="signOut">退出</button>
+      </header>
 
-    <main class="m-main">
-      <router-view />
-    </main>
+      <main class="m-main">
+        <router-view />
+      </main>
 
-    <nav class="m-tabs">
-      <button
-        v-for="tab in tabs"
-        :key="tab.path"
-        class="m-tab"
-        :class="{ 'is-active': route.path === tab.path }"
-        type="button"
-        @click="router.push(tab.path)"
-      >
-        <span>{{ tab.glyph }}</span>
-        {{ tab.label }}
-      </button>
-    </nav>
+      <nav class="m-tabs">
+        <button
+          v-for="tab in tabs"
+          :key="tab.path"
+          class="m-tab"
+          :class="{ 'is-active': route.path === tab.path }"
+          type="button"
+          @click="router.push(tab.path)"
+        >
+          <span>{{ tab.glyph }}</span>
+          {{ tab.label }}
+        </button>
+      </nav>
+    </div>
   </div>
 </template>

@@ -224,5 +224,6 @@ export interface ViolationSummary {
   violationCount: number
   banUntil: string | null
   banned: boolean
-  records: ViolationRecord[]
+  /** 后端返回的是分页对象，不是裸数组 */
+  records: PageResult<ViolationRecord>
 }

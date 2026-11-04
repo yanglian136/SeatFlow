@@ -68,9 +68,9 @@ onMounted(load)
         <div class="m-sub">{{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}</div>
         <div class="m-row">
           <span class="m-sub">
-            <template v-if="row.status === 1">请在 {{ row.notifyExpireAt }} 前确认</template>
+            <template v-if="row.status === 1">请在 {{ row.notifyExpireAt?.slice(5, 16) }} 前确认</template>
             <template v-else-if="row.position !== null">前面还有 {{ row.position - 1 }} 人</template>
-            <template v-else>加入于 {{ row.joinedAt }}</template>
+            <template v-else>加入于 {{ row.joinedAt?.slice(5, 16) }}</template>
           </span>
           <div class="m-acts">
             <button v-if="row.status === 1" class="m-btn" type="button" @click="confirm(row)">确认转正</button>
@@ -80,7 +80,6 @@ onMounted(load)
           </div>
         </div>
       </div>
-      <p class="m-sub m-note">位次按加入顺序算，与后端取队首的规则一致；已确认或过期的记录不再显示位次。</p>
     </template>
   </div>
 </template>
@@ -89,10 +88,5 @@ onMounted(load)
 .m-acts {
   display: flex;
   gap: 8px;
-}
-
-.m-note {
-  margin-top: 12px;
-  text-align: center;
 }
 </style>

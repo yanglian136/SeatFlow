@@ -19,6 +19,39 @@ const form = reactive({
 
 const selected = computed(() => pending.value.find((row) => row.reservationId === form.reservationId) ?? null)
 
+function normalize(value: string | null | undefined): string {
+  return value ? String(value).replace('T', ' ') : ''
+}
+
+function localNow(): string {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+/** 窗口文案：同一天只显示一次日期，并给出"现在能不能签"的判断。 */
+const windowText = computed(() => {
+  const row = selected.value
+  if (!row) {
+    return { range: '', state: '', tone: '' }
+  }
+  const start = normalize(row.checkinWindow?.start)
+  const end = normalize(row.checkinWindow?.end || row.expireAt)
+  if (!start || !end) {
+    return { range: '', state: '', tone: '' }
+  }
+  const sameDay = start.slice(0, 10) === end.slice(0, 10)
+  const range = `${start.slice(5, 16)} 至 ${sameDay ? '' : end.slice(5, 10)}${end.slice(11, 16)}`
+  const now = localNow()
+  if (now < start) {
+    return { range, state: '还没开放', tone: 'early' }
+  }
+  if (now > end) {
+    return { range, state: '已过签到时间', tone: 'late' }
+  }
+  return { range, state: '现在可签到', tone: 'open' }
+})
+
 async function load(): Promise<void> {
   loading.value = true
   try {
@@ -79,8 +112,9 @@ onMounted(load)
             </option>
           </select>
         </div>
-        <div v-if="selected" class="m-sub m-window">
-          签到窗口 {{ selected.checkinWindow?.start || '—' }} 至 {{ selected.checkinWindow?.end || selected.expireAt }}
+        <div v-if="windowText.range" class="m-sub m-window">
+          签到窗口 {{ windowText.range }}
+          <span class="m-state" :class="windowText.tone ? `is-${windowText.tone}` : ''">{{ windowText.state }}</span>
         </div>
         <div class="m-field" style="margin-top: 12px">
           <label for="c-code">签到码</label>
@@ -109,7 +143,6 @@ onMounted(load)
           </div>
           <button class="m-btn ghost" type="button" @click="form.checkinCode = row.checkinCode">填入</button>
         </div>
-        <p class="m-sub m-tip">码就在预约通知里；这里列出是为了演示时不必来回翻页面。</p>
       </div>
     </template>
   </div>
@@ -125,6 +158,22 @@ onMounted(load)
   margin: -6px 0 10px;
 }
 
+.m-state {
+  margin-left: 6px;
+}
+
+.m-state.is-open {
+  color: #2f8f57;
+}
+
+.m-state.is-early {
+  color: #b5811f;
+}
+
+.m-state.is-late {
+  color: #c45050;
+}
+
 .m-code {
   color: var(--sf-text);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -135,9 +184,5 @@ onMounted(load)
 
 .m-done {
   border-left: 3px solid #2f8f57;
-}
-
-.m-tip {
-  margin: 10px 0 0;
 }
 </style>

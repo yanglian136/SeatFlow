@@ -77,6 +77,7 @@ onMounted(load)
   <div>
     <div v-if="loading" class="skel m-skel" />
     <template v-else-if="data">
+      <div class="m-sub m-context">{{ data.roomName }} · {{ date }}</div>
       <div v-for="(slot, index) in data.slots" :key="slot.slotId" class="m-card m-slot" :style="{ '--row-i': index }">
         <div class="m-card-title">
           <span>{{ formatTimeRange(slot.startTime, slot.endTime) }}</span>
@@ -117,6 +118,10 @@ onMounted(load)
 </template>
 
 <style scoped>
+.m-context {
+  margin: 0 2px 10px;
+}
+
 .m-slot {
   animation: sf-row-in 0.26s var(--sf-ease) backwards;
   animation-delay: calc(var(--row-i, 0) * 30ms);

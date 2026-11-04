@@ -1,11 +1,55 @@
 /* 学生端移动层：不依赖 Element Plus，避免把桌面组件塞进手机屏。
    配色与管理端同一套 token，只是排版密度换成移动端。 */
+/* 学生端是手机页面。桌面浏览器里不约束宽度的话，卡片会被拉成整屏宽——
+   所以外面铺一层中性底，里面固定成一根居中的手机列，只画发丝边，不画假手机壳。
+   手机上这一列正好等于视口宽，中性底看不见。 */
+.m-canvas {
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  background: #e9edf1;
+}
+
 .m-shell {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  width: min(100%, 430px);
   background: var(--sf-bg);
   color: var(--sf-text);
+  border-left: 1px solid var(--sf-border);
+  border-right: 1px solid var(--sf-border);
+}
+
+.m-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.m-brand .brand-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  background: #26303b;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+
+.m-brand h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.m-brand p {
+  margin: 1px 0 0;
+  color: var(--sf-muted);
+  font-size: 12px;
 }
 
 .m-header {
@@ -65,20 +109,17 @@
 .m-main {
   flex: 1;
   width: 100%;
-  max-width: 480px;
-  margin: 0 auto;
-  padding: 12px 14px 84px;
+  padding: 14px 14px 84px;
 }
 
 .m-tabs {
   position: fixed;
   bottom: 0;
-  left: 0;
-  right: 0;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 6;
   display: flex;
-  max-width: 480px;
-  margin: 0 auto;
+  width: min(100%, 430px);
   background: #fff;
   border-top: 1px solid var(--sf-border);
   padding-bottom: env(safe-area-inset-bottom, 0);

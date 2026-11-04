@@ -14,7 +14,7 @@ const loading = ref(true)
 
 onMounted(async () => {
   try {
-    records.value = (await myViolations(1, 10)).records
+    records.value = (await myViolations(1, 10)).records.records
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -52,7 +52,7 @@ onMounted(async () => {
       <div v-else-if="records.length === 0" class="m-empty">没有违约记录，保持住。</div>
       <div v-for="item in records" :key="item.id" class="m-row">
         <span class="m-sub">{{ item.typeText }}</span>
-        <span class="m-sub">{{ item.createdAt }}</span>
+        <span class="m-sub">{{ item.createdAt.slice(0, 16) }}</span>
       </div>
     </div>
 

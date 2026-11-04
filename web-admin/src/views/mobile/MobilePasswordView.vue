@@ -56,7 +56,7 @@ async function submit(): Promise<void> {
         {{ busy ? '提交中' : '保存新密码' }}
       </button>
     </div>
-    <p class="m-sub m-tip">保存后当前会话会重新登录一次，因为改密会让旧令牌立即失效。</p>
+    <p class="m-sub m-tip">保存后需要用新密码重新登录。</p>
   </div>
 </template>
 
