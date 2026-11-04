@@ -70,6 +70,26 @@ export interface RoomSlots {
   slots: Slot[]
 }
 
+/** 登录页公开概览：只有房间与今日时段，不含个人数据 */
+export interface PublicRoomOverview {
+  roomId: number
+  name: string
+  location: string
+  openTime: string
+  closeTime: string
+  slots: Slot[]
+}
+
+export interface PublicOverview {
+  serverTime: string
+  date: string
+  bookableSlots: number
+  totalSlots: number
+  /** 只统计现在能约的时段；已结束的时段不算"空闲座位" */
+  bookableSeats: number
+  rooms: PublicRoomOverview[]
+}
+
 export interface SlotBatchCreateRequest {
   roomId: number
   startDate: string

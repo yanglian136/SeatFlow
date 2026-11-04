@@ -46,6 +46,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     }
 
     private Rule resolveRule(String path, String method, HttpServletRequest request) {
+        if (path.startsWith("/api/public/") && HttpMethod.GET.matches(method)) {
+            return new Rule("public", clientIp(request), properties.getPublicPerMinute(), Duration.ofMinutes(1));
+        }
         if (("/api/auth/login".equals(path) || "/api/auth/admin/login".equals(path))
                 && HttpMethod.POST.matches(method)) {
             return new Rule("login", clientIp(request), properties.getLoginPerMinute(), Duration.ofMinutes(1));

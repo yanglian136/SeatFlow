@@ -22,7 +22,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns("/api/auth/register", "/api/auth/login",
-                        "/api/auth/admin/login", "/api/auth/captcha");
+                        "/api/auth/admin/login", "/api/auth/captcha", "/api/public/**");
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/api/**");
     }

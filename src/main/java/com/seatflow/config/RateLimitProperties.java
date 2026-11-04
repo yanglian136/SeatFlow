@@ -16,4 +16,5 @@ public class RateLimitProperties {
     private int reservationPerMinute = 10;
     private int checkinPerMinute = 10;
     private int adminWritePerMinute = 30;
+    private int publicPerMinute = 60;
 }
