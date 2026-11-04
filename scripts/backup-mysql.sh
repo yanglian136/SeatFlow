@@ -11,6 +11,12 @@
 #                    second copy, which on a single-disk machine means "snapshot, not backup".
 #   KEEP             files to retain           (default 14)
 #   MYSQL_CONTAINER / SECRETS_DIR             container name and secrets folder
+#   DB_TARGET=docker|host                     dump from the compose container (default) or from a
+#                    MySQL running on this machine - which is where the developer's real seatflow
+#                    lives (127.0.0.1:3306, the one Navicat shows). Host mode uses the app account
+#                    from secrets/mysql_password.txt via MYSQL_PWD, so no admin password is needed
+#                    and nothing lands on a command line.
+#   MYSQL_HOST / MYSQL_PORT / MYSQL_USER / MYSQLDUMP   host-mode connection + client path
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host.
 set -euo pipefail
 
@@ -19,31 +25,53 @@ BACKUP_DIR="${BACKUP_DIR:-D:/_backups/seatflow}"
 KEEP="${KEEP:-14}"
 MYSQL_CONTAINER="${MYSQL_CONTAINER:-seatflow-mysql}"
 SECRETS_DIR="${SECRETS_DIR:-$ROOT/secrets}"
+DB_TARGET="${DB_TARGET:-docker}"
+MYSQLDUMP="${MYSQLDUMP:-D:/MySQL/MySQL Server 8.0/bin/mysqldump.exe}"
+MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}"
+MYSQL_PORT="${MYSQL_PORT:-3306}"
+MYSQL_USER="${MYSQL_USER:-seatflow}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 DB_NAME="seatflow"
 
-ROOT_PW_FILE="$SECRETS_DIR/mysql_root_password.txt"
-if [ ! -f "$ROOT_PW_FILE" ]; then
-    echo "missing $ROOT_PW_FILE (run: bash scripts/init-secrets.sh)" >&2
-    exit 1
-fi
+if [ "$DB_TARGET" = "host" ]; then
+    [ -x "$MYSQLDUMP" ] || { echo "missing mysqldump client: $MYSQLDUMP (override with MYSQLDUMP)" >&2; exit 1; }
+    APP_PW_FILE="$SECRETS_DIR/mysql_password.txt"
+    if [ ! -f "$APP_PW_FILE" ]; then
+        echo "missing $APP_PW_FILE (run: bash scripts/init-secrets.sh)" >&2
+        exit 1
+    fi
+else
+    ROOT_PW_FILE="$SECRETS_DIR/mysql_root_password.txt"
+    if [ ! -f "$ROOT_PW_FILE" ]; then
+        echo "missing $ROOT_PW_FILE (run: bash scripts/init-secrets.sh)" >&2
+        exit 1
+    fi
 
-if ! docker inspect -f '{{.State.Status}}' "$MYSQL_CONTAINER" 2>/dev/null | grep -q '^running$'; then
-    echo "$MYSQL_CONTAINER is not running; start the stack first" >&2
-    exit 1
+    if ! docker inspect -f '{{.State.Status}}' "$MYSQL_CONTAINER" 2>/dev/null | grep -q '^running$'; then
+        echo "$MYSQL_CONTAINER is not running; start the stack first" >&2
+        exit 1
+    fi
 fi
 
 mkdir -p "$BACKUP_DIR"
 OUT="$BACKUP_DIR/seatflow-$STAMP.sql.gz"
 TMP="$BACKUP_DIR/.seatflow-$STAMP.sql.gz.part"
 
-echo "Dumping $DB_NAME from $MYSQL_CONTAINER ..."
-# --single-transaction keeps InnoDB consistent without locking. The password is read from the
-# secret mounted inside the container: `-e MP="$(cat file)"` would put the literal into the host
-# docker process' argv, where any local process can read it.
-docker exec -i "$MYSQL_CONTAINER" \
-    sh -c 'mysqldump -uroot -p"$(cat /run/secrets/mysql_root_password)" --single-transaction --routines --triggers --set-gtid-purged=OFF --no-tablespaces '"$DB_NAME"' 2>/dev/null' \
-    | gzip -9 > "$TMP"
+echo "Dumping $DB_NAME from $([ "$DB_TARGET" = "host" ] && echo "$MYSQL_USER@$MYSQL_HOST:$MYSQL_PORT" || echo "container $MYSQL_CONTAINER") ..."
+# --single-transaction keeps InnoDB consistent without locking. The password is never on a command
+# line: in container mode it is read inside the container from the mounted secret, in host mode it
+# travels through MYSQL_PWD. `--routines` is container-only - the schema has no stored routines, and
+# the app account is not granted the global SHOW ROUTINE privilege.
+if [ "$DB_TARGET" = "host" ]; then
+    MYSQL_PWD="$(cat "$SECRETS_DIR/mysql_password.txt")" "$MYSQLDUMP" --no-defaults --protocol=TCP \
+        -h"$MYSQL_HOST" -P"$MYSQL_PORT" -u"$MYSQL_USER" \
+        --single-transaction --triggers --set-gtid-purged=OFF --no-tablespaces "$DB_NAME" 2>/dev/null \
+        | gzip -9 > "$TMP"
+else
+    docker exec -i "$MYSQL_CONTAINER" \
+        sh -c 'mysqldump -uroot -p"$(cat /run/secrets/mysql_root_password)" --single-transaction --routines --triggers --set-gtid-purged=OFF --no-tablespaces '"$DB_NAME"' 2>/dev/null' \
+        | gzip -9 > "$TMP"
+fi
 
 mv "$TMP" "$OUT"
 

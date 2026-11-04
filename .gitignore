@@ -33,6 +33,7 @@ hs_err_pid*
 application-local.yml
 application-local.yaml
 secrets/*.txt
+secrets/*.txt.*
 secrets/local-env.properties
 secrets/tls/
 
@@ -43,3 +44,4 @@ secrets/tls/
 # Test output
 surefire-reports/
 failsafe-reports/
+secrets/*.sql

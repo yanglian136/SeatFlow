@@ -207,3 +207,30 @@ MySQL user 行数       -> 2
 已验证（不需要你的口令就能跑的部分）：四个脚本 `bash -n` 通过；端点库 `apply → state → clear` 后 `secrets/local-env.properties` 逐字节还原（sha1 前后一致）；`migrate-db.sh` 在无 `MYSQL_PWD` 时拒绝并给出可执行提示；`setup-host-db.sh` 空口令直接退出；对不存在的端口（3307，避开你的 3306）报 `cannot authenticate … Can't connect`，不会假装成功。
 
 需要你执行的一步（只有你能做，因为要输服务器口令）：`bash scripts/setup-host-db.sh`，跑完告诉我，我接着起 Redis、启动应用、把 Navicat 里那个库的结构与数据核对一遍，并顺手确认页面显示的是同一个库。
+
+## 13. 上一条"你执行一步"其实执行不了：PowerShell 里没有 bash，而且我给的指引不合格
+
+用户照做后报：
+
+```
+PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
+<3>WSL (17407 - Relay) ERROR: CreateProcessCommon:875: execvpe(/bin/bash) failed: No such file or directory
+```
+
+原因：Windows 的 `bash` 解析到的是 **WSL 的转发桩**，而这台机器的 WSL 里没有 `/bin/bash`（只有 `docker-desktop` 发行版）。我文档里所有 `bash scripts/…` 的写法在 PowerShell 下都会这样失败——**"给一条命令却不给可执行它的环境"是我的指引不合格**，不是用户操作问题。同一轮里用户还指出两条：让他手动填却不说明填什么、在哪个服务器；以及"你不能帮我更新备份吗"。
+
+这一轮的处置，按"能不做人工就不做人工"来：
+
+| 事项 | 结果 |
+| --- | --- |
+| PowerShell 里跑脚本 | 给出确定路径：`& "D:\Program Files\Git\bin\bash.exe" scripts/xxx.sh`（已核实该文件存在，43368 字节），或直接用 Git Bash |
+| 不再要他输口令 | 生成 `secrets/host-bootstrap.sql`（含应用账号口令，已加 `.gitignore` 的 `secrets/*.sql` 并经 `git check-ignore` 验证）：建/改 `seatflow@localhost` + `schema.sql` 全文 + 只授到 `seatflow` 库 + V2.4/V2.5 幂等补列与 `chk_notification_type` 放宽 + 末尾自检查询。他在 Navicat 里**右键 seatflow → 新建查询 → 拖入 → 执行**即可，零命令行、零口令输入 |
+| 应用口令轮换 | 已轮换（旧值进 `secrets/mysql_password.txt.before-rotation`，新值只写入文件不打印）——顺带解决 §11 里 `DB_PASSWORD` 出现在对话中的泄露 |
+| 备份覆盖宿主机库 | `backup-mysql.sh` 增加 `DB_TARGET=host`：用应用账号 + `MYSQL_PWD`（不上 argv）dump 3306 的 `seatflow`，容器模式保持原样 |
+| 备份的反向验证 | 在应用账号还不存在的现在跑 `DB_TARGET=host` → `rc=2`，未打印 `BACKUP OK`、未在 `D:/_backups/seatflow` 留下任何新文件——**失败是响亮的** |
+| 端点与 Redis | `local-env.properties` 重新生成（含新口令）；`DEV_ONLY=redis` 起 Redis 于 16399；`endpoint_state` = `db=127.0.0.1:3306 redis=127.0.0.1:16399` |
+| 我起的实例 | 全部停掉，`13399/16399/8080` 监听数为 0；用户 3306 的三个 mysqld 未动 |
+
+两处自查发现并修掉的问题：`schema.sql` 被早先的门禁回退测试留下两行多余空行（`git diff` 抓到，已清）；`secrets/mysql_password.txt.before-rotation` **不被 `secrets/*.txt` 匹配**，等于一个含旧口令的文件随时可能被提交——已加 `secrets/*.txt.*` 并用 `git check-ignore -v` 复验。后者是这次改动自己引入的新风险，若不检查就会跟着进仓库。
+
+**"服务器到底是哪里"的确定回答**：Navicat 左侧"我的连接 → localhost"，即本机安装的 MySQL Server 8.0 服务、监听 3306、里面有 `seatflow / pz_shop / bigshop / db_shop …`；截图显示该 `seatflow` 只有 7 张表、`room` 0 行、建表时间 2026-10-31 14:03，因此它既没有 V2.4 的两个列，也没有 P2 的三张表——这正是 `host-bootstrap.sql` 要补的内容。Docker 卷里那套（映射 13308）与我临时起的私有实例（13399）都不是它，后两者现已停用。
