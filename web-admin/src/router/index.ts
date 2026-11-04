@@ -97,6 +97,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '我的预约', audience: 'student' as Audience, tabRoot: true }
       },
       {
+        path: 'checkin',
+        name: 'm-checkin',
+        component: () => import('@/views/mobile/MobileCheckInView.vue'),
+        meta: { title: '签到', audience: 'student' as Audience }
+      },
+      {
         path: 'waitlist',
         name: 'm-waitlist',
         component: () => import('@/views/mobile/MobileWaitlistView.vue'),
@@ -137,12 +143,23 @@ const router = createRouter({
 router.beforeEach((to) => {
   const auth = useAuthStore()
   const audience = (to.meta.audience as Audience | undefined) ?? 'admin'
+  // 先把 store 换成目标受众的那份会话，否则管理员的令牌会被当成学生的用
+  auth.useAudience(audience)
   const loginPath = audience === 'student' ? '/m/login' : '/login'
   const passwordPath = audience === 'student' ? '/m/password' : '/change-password'
 
-  // 根路径没有自己的页面，按角色送到各自的首页
+  // 根路径没有自己的页面：哪一侧有会话就回哪一侧，管理员优先
   if (to.path === '/') {
-    return auth.isAuthenticated ? auth.homePath() : '/login'
+    auth.useAudience('admin')
+    if (auth.isAdmin) {
+      return auth.homePath()
+    }
+    auth.useAudience('student')
+    if (auth.isAuthenticated) {
+      return auth.homePath()
+    }
+    auth.useAudience('admin')
+    return '/login'
   }
 
   if (to.meta.public) {

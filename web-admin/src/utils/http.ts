@@ -1,6 +1,6 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import type { ApiResult } from '@/types/api'
-import { clearSession, readToken } from '@/utils/session'
+import { clearSession, currentAudience, readToken } from '@/utils/session'
 
 export class ApiError extends Error {
   readonly code: number
@@ -20,7 +20,7 @@ const client = axios.create({
 })
 
 client.interceptors.request.use((config) => {
-  const token = readToken()
+  const token = readToken(currentAudience())
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -34,11 +34,11 @@ client.interceptors.response.use(
     const body = error.response?.data as Partial<ApiResult<unknown>> | undefined
     const url = String(error.config?.url || '')
     // 同一个应用里有两套受众：过期的学生要回学生登录页，不能把他扔到管理端登录框前。
-    const onMobile = window.location.pathname.startsWith('/m')
-    const loginPath = onMobile ? '/m/login' : '/login'
-    const passwordPath = onMobile ? '/m/password' : '/change-password'
+    const audience = currentAudience()
+    const loginPath = audience === 'student' ? '/m/login' : '/login'
+    const passwordPath = audience === 'student' ? '/m/password' : '/change-password'
     if (status === 401 && !url.includes('/auth/login')) {
-      clearSession()
+      clearSession(audience)
       if (!window.location.pathname.endsWith('/login')) {
         const redirect = encodeURIComponent(window.location.pathname + window.location.search)
         window.location.href = `${loginPath}?redirect=${redirect}`
@@ -46,7 +46,7 @@ client.interceptors.response.use(
     }
     // The server refuses everything but the password change for a bootstrap token; send the
     // console there instead of leaving the user on a page that can only fail.
-    if (body?.code === 20006 && readToken() && !window.location.pathname.endsWith(passwordPath)) {
+    if (body?.code === 20006 && readToken(audience) && !window.location.pathname.endsWith(passwordPath)) {
       window.location.href = passwordPath
     }
     return Promise.reject(new ApiError(body?.code ?? status ?? -1, body?.message || '网络请求失败', status))

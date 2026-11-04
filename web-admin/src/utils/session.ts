@@ -1,37 +1,65 @@
 import type { LoginResponse, UserProfile } from '@/types/api'
 
-export const TOKEN_KEY = 'seatflow_token'
-export const USER_KEY = 'seatflow_user'
+export type Audience = 'admin' | 'student'
 
-// 合并学生端之前，会话键叫 seatflow_admin_*。改名会让已登录的人被踢出去一次，
-// 所以这里保留一次性的旧键读取。
-const LEGACY_TOKEN_KEY = 'seatflow_admin_token'
-const LEGACY_USER_KEY = 'seatflow_admin_user'
+/**
+ * 两端各存一份会话。合成一份的话，在同一浏览器里登录学生端就会把管理员顶掉——
+ * 答辩时要同时开两个窗口演示，所以这里按受众分键，登出也只清自己那一侧。
+ */
+const KEYS: Record<Audience, { token: string; user: string }> = {
+  admin: { token: 'seatflow_admin_token', user: 'seatflow_admin_user' },
+  student: { token: 'seatflow_student_token', user: 'seatflow_student_user' }
+}
 
-function read(key: string, legacy: string): string | null {
+// V2.6 曾短暂用过这对不带受众的键，读到就归位到管理员槽，学生需要重新登录一次。
+const LEGACY_TOKEN_KEY = 'seatflow_token'
+const LEGACY_USER_KEY = 'seatflow_user'
+
+function storage(): Storage | null {
   try {
-    const value = sessionStorage.getItem(key)
-    if (value) {
-      return value
-    }
-    const old = sessionStorage.getItem(legacy)
-    if (old) {
-      sessionStorage.setItem(key, old)
-      sessionStorage.removeItem(legacy)
-      return old
-    }
-    return null
+    return window.sessionStorage
   } catch {
     return null
   }
 }
 
-export function readToken(): string {
-  return read(TOKEN_KEY, LEGACY_TOKEN_KEY) || ''
+export function currentAudience(): Audience {
+  return window.location.pathname.startsWith('/m') ? 'student' : 'admin'
 }
 
-export function readStoredUser(): UserProfile | null {
-  const value = read(USER_KEY, LEGACY_USER_KEY)
+export function readToken(audience: Audience): string {
+  const store = storage()
+  if (!store) {
+    return ''
+  }
+  const value = store.getItem(KEYS[audience].token)
+  if (value) {
+    return value
+  }
+  if (audience === 'admin') {
+    const legacy = store.getItem(LEGACY_TOKEN_KEY)
+    if (legacy) {
+      store.setItem(KEYS.admin.token, legacy)
+      store.removeItem(LEGACY_TOKEN_KEY)
+      return legacy
+    }
+  }
+  return ''
+}
+
+export function readStoredUser(audience: Audience): UserProfile | null {
+  const store = storage()
+  if (!store) {
+    return null
+  }
+  let value = store.getItem(KEYS[audience].user)
+  if (!value && audience === 'admin') {
+    value = store.getItem(LEGACY_USER_KEY)
+    if (value) {
+      store.setItem(KEYS.admin.user, value)
+      store.removeItem(LEGACY_USER_KEY)
+    }
+  }
   if (!value) {
     return null
   }
@@ -42,18 +70,22 @@ export function readStoredUser(): UserProfile | null {
   }
 }
 
-export function saveSession(payload: LoginResponse): void {
-  sessionStorage.setItem(TOKEN_KEY, payload.token)
-  sessionStorage.setItem(USER_KEY, JSON.stringify(payload.user))
+export function saveSession(payload: LoginResponse, audience: Audience): void {
+  const store = storage()
+  if (!store) {
+    return
+  }
+  store.setItem(KEYS[audience].token, payload.token)
+  store.setItem(KEYS[audience].user, JSON.stringify(payload.user))
 }
 
-export function clearSession(): void {
-  try {
-    sessionStorage.removeItem(TOKEN_KEY)
-    sessionStorage.removeItem(USER_KEY)
-    sessionStorage.removeItem(LEGACY_TOKEN_KEY)
-    sessionStorage.removeItem(LEGACY_USER_KEY)
-  } catch {
-    // Ignore storage failures; the in-memory store is cleared separately.
+export function clearSession(audience: Audience): void {
+  const store = storage()
+  if (!store) {
+    return
   }
+  store.removeItem(KEYS[audience].token)
+  store.removeItem(KEYS[audience].user)
+  store.removeItem(LEGACY_TOKEN_KEY)
+  store.removeItem(LEGACY_USER_KEY)
 }

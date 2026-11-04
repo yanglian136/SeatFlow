@@ -215,6 +215,39 @@ class WaitlistFlowIT extends ReservationTestSupport {
         return count == null ? 0 : count;
     }
 
+    @Test
+    void waitlistPositionCountsTheQueueAheadAndShiftsWhenSomeoneLeaves() throws Exception {
+        String admin = adminToken();
+        long roomId = createRoom(admin, uniqueRoomName(ROOM_PREFIX));
+        LocalDate date = LocalDate.now(ZONE).plusDays(1);
+        batchSlots(admin, roomId, date, LocalTime.of(8, 0), LocalTime.of(10, 0), 120, 1);
+        long slotId = slotIds(roomId, date).get(0);
+
+        String holder = registerAndLogin(USER_PREFIX);
+        String first = registerAndLogin(USER_PREFIX);
+        String second = registerAndLogin(USER_PREFIX);
+        createReservationSuccess(holder, slotId);
+
+        long firstPlace = joinWaitlist(first, slotId);
+        long secondPlace = joinWaitlist(second, slotId);
+
+        // 位次按加入顺序（id 升序）算，和 notifyHead 取队首的规则一致，否则页面说的"前面几个人"是假的
+        mockMvc.perform(get("/api/waitlist/my").header(HttpHeaders.AUTHORIZATION, bearer(first)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id==" + firstPlace + ")].position").value(1));
+        mockMvc.perform(get("/api/waitlist/my").header(HttpHeaders.AUTHORIZATION, bearer(second)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id==" + secondPlace + ")].position").value(2));
+
+        mockMvc.perform(delete("/api/waitlist/{id}", firstPlace)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(first)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/waitlist/my").header(HttpHeaders.AUTHORIZATION, bearer(second)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id==" + secondPlace + ")].position").value(1));
+    }
+
     private void cancelReservation(String ownerToken, long slotId) throws Exception {
         Long reservationId = jdbcTemplate.queryForObject(
                 "SELECT id FROM reservation WHERE user_id = ? AND slot_id = ? AND status = 0",

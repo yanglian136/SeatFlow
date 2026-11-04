@@ -197,6 +197,8 @@ export interface WaitlistItem {
   joinedAt: string
   notifiedAt: string | null
   notifyExpireAt: string | null
+  /** 队列里的第几位（1 起）；已确认/已过期为 null */
+  position: number | null
 }
 
 export interface NotificationItem {

@@ -39,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -105,7 +106,15 @@ public class WaitlistService {
             throw new BusinessException(ErrorCode.WAITLIST_CONFLICT, "已在该时段候补中");
         }
         addToQueue(slot.getId(), waitlist.getId(), now);
-        return WaitlistResponse.of(waitlist, slot, room);
+        List<Long> waitingIds = waitlistMapper.selectList(new LambdaQueryWrapper<Waitlist>()
+                        .select(Waitlist::getId)
+                        .eq(Waitlist::getSlotId, slot.getId())
+                        .eq(Waitlist::getStatus, STATUS_WAITING)
+                        .orderByAsc(Waitlist::getId))
+                .stream()
+                .map(Waitlist::getId)
+                .toList();
+        return WaitlistResponse.of(waitlist, slot, room, positionOf(waitlist, waitingIds));
     }
 
     @Transactional(readOnly = true)
@@ -122,15 +131,37 @@ public class WaitlistService {
         Map<Long, Room> rooms = roomIds.isEmpty()
                 ? Map.of()
                 : toMap(roomMapper.selectBatchIds(roomIds), Room::getId);
+        // 一次把涉及时段的排队者全部取回来，在内存里排名次；避免每条候补各查一次
+        Map<Long, List<Long>> queueBySlot = waitlistMapper.selectList(new LambdaQueryWrapper<Waitlist>()
+                        .select(Waitlist::getId, Waitlist::getSlotId)
+                        .in(Waitlist::getSlotId, slotIds)
+                        .eq(Waitlist::getStatus, STATUS_WAITING)
+                        .orderByAsc(Waitlist::getId))
+                .stream()
+                .collect(Collectors.groupingBy(Waitlist::getSlotId,
+                        Collectors.mapping(Waitlist::getId, Collectors.toList())));
         List<WaitlistResponse> result = new ArrayList<>(waitlists.size());
         for (Waitlist waitlist : waitlists) {
             TimeSlot slot = slots.get(waitlist.getSlotId());
             Room room = slot == null ? null : rooms.get(slot.getRoomId());
             if (slot != null && room != null) {
-                result.add(WaitlistResponse.of(waitlist, slot, room));
+                result.add(WaitlistResponse.of(waitlist, slot, room,
+                        positionOf(waitlist, queueBySlot.get(waitlist.getSlotId()))));
             }
         }
         return result;
+    }
+
+    /** 排队中按 id 升序取名次；已通知说明已经轮到你了；确认或过期没有位次 */
+    private Integer positionOf(Waitlist waitlist, List<Long> waitingIds) {
+        if (waitlist.getStatus() != null && waitlist.getStatus() == STATUS_NOTIFIED) {
+            return 1;
+        }
+        if (waitlist.getStatus() == null || waitlist.getStatus() != STATUS_WAITING || waitingIds == null) {
+            return null;
+        }
+        int index = waitingIds.indexOf(waitlist.getId());
+        return index < 0 ? null : index + 1;
     }
 
     @Transactional

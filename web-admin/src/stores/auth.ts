@@ -1,18 +1,19 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import type { LoginResponse, UserProfile } from '@/types/api'
-import { clearSession, readStoredUser, readToken, saveSession } from '@/utils/session'
+import { clearSession, readStoredUser, readToken, saveSession, type Audience } from '@/utils/session'
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref(readToken())
-  const user = ref<UserProfile | null>(readStoredUser())
+  //  store 只反映"当前这一侧"的会话；切受众时用 useAudience() 重新装载
+  const audience = ref<Audience>('admin')
+  const token = ref(readToken('admin'))
+  const user = ref<UserProfile | null>(readStoredUser('admin'))
 
   const isAuthenticated = computed(() => Boolean(token.value))
   const isAdmin = computed(() => isAuthenticated.value && user.value?.role === 1)
   const isStudent = computed(() => isAuthenticated.value && user.value?.role !== 1)
   const mustChangePassword = computed(() => Boolean(user.value?.passwordChangeRequired))
 
-  /** 学生登录后应该去的页面；管理员仍走原来的管理端 */
   function homePath(): string {
     if (isAdmin.value) {
       return mustChangePassword.value ? '/change-password' : '/dashboard'
@@ -20,27 +21,38 @@ export const useAuthStore = defineStore('auth', () => {
     return mustChangePassword.value ? '/m/password' : '/m'
   }
 
-  function setLogin(payload: LoginResponse): void {
-    token.value = payload.token
-    user.value = payload.user
-    saveSession(payload)
+  /** 路由换受众时调用：把 store 换成那一侧的会话，两边的登录状态互不干扰 */
+  function useAudience(next: Audience): void {
+    if (audience.value === next) {
+      return
+    }
+    audience.value = next
+    token.value = readToken(next)
+    user.value = readStoredUser(next)
   }
 
-  /** 会话不变，只把本地缓存的用户资料换成服务端最新的（未读红点、违约次数都靠它） */
+  function setLogin(payload: LoginResponse, target: Audience = audience.value): void {
+    audience.value = target
+    token.value = payload.token
+    user.value = payload.user
+    saveSession(payload, target)
+  }
+
   function setUser(profile: UserProfile): void {
     user.value = profile
     if (token.value) {
-      saveSession({ token: token.value, tokenType: 'Bearer', expiresIn: 0, user: profile })
+      saveSession({ token: token.value, tokenType: 'Bearer', expiresIn: 0, user: profile }, audience.value)
     }
   }
 
   function logout(): void {
     token.value = ''
     user.value = null
-    clearSession()
+    clearSession(audience.value)
   }
 
   return {
+    audience,
     token,
     user,
     isAuthenticated,
@@ -48,6 +60,7 @@ export const useAuthStore = defineStore('auth', () => {
     isStudent,
     mustChangePassword,
     homePath,
+    useAudience,
     setLogin,
     setUser,
     logout

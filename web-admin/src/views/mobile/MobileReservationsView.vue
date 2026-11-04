@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cancelReservation, myReservations } from '@/api/student'
 import type { MyReservation } from '@/types/api'
 import { RESERVATION_STATUS, formatTimeRange } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
+const router = useRouter()
 const loading = ref(true)
 const rows = ref<MyReservation[]>([])
 
@@ -65,7 +67,10 @@ onMounted(load)
             <div class="m-code">{{ row.checkinCode }}</div>
             <div class="m-sub">截止 {{ row.expireAt }}</div>
           </div>
-          <button class="m-btn ghost" type="button" @click="cancel(row)">取消</button>
+          <div class="m-acts">
+            <button class="m-btn" type="button" @click="router.push(`/m/checkin?id=${row.reservationId}`)">去签到</button>
+            <button class="m-btn ghost" type="button" @click="cancel(row)">取消</button>
+          </div>
         </div>
       </div>
     </template>
@@ -73,6 +78,12 @@ onMounted(load)
 </template>
 
 <style scoped>
+.m-acts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
 .m-code {
   margin: 2px 0;
   color: var(--sf-text);

@@ -68,7 +68,9 @@ onMounted(load)
         <div class="m-sub">{{ row.slotDate }} {{ formatTimeRange(row.startTime, row.endTime) }}</div>
         <div class="m-row">
           <span class="m-sub">
-            {{ row.status === 1 ? `请在 ${row.notifyExpireAt} 前确认` : `加入于 ${row.joinedAt}` }}
+            <template v-if="row.status === 1">请在 {{ row.notifyExpireAt }} 前确认</template>
+            <template v-else-if="row.position !== null">前面还有 {{ row.position - 1 }} 人</template>
+            <template v-else>加入于 {{ row.joinedAt }}</template>
           </span>
           <div class="m-acts">
             <button v-if="row.status === 1" class="m-btn" type="button" @click="confirm(row)">确认转正</button>
@@ -78,7 +80,7 @@ onMounted(load)
           </div>
         </div>
       </div>
-      <p class="m-sub m-note">后端没有返回排队位次，所以这里只显示状态，不猜你前面有几个人。</p>
+      <p class="m-sub m-note">位次按加入顺序算，与后端取队首的规则一致；已确认或过期的记录不再显示位次。</p>
     </template>
   </div>
 </template>

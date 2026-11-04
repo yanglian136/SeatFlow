@@ -19,10 +19,16 @@ public record WaitlistResponse(
         String statusText,
         LocalDateTime joinedAt,
         LocalDateTime notifiedAt,
-        LocalDateTime notifyExpireAt
+        LocalDateTime notifyExpireAt,
+        Integer position
 ) {
 
-    public static WaitlistResponse of(Waitlist waitlist, TimeSlot slot, Room room) {
+    /**
+     * position 是"队列里的第几位"（1 起），只对排队中与已通知有意义：
+     * 已通知就是轮到你了，固定 1；已确认/已过期没有位次，返回 null 而不是 0，
+     * 免得前端把"没有位次"读成"排在第 0 位"。
+     */
+    public static WaitlistResponse of(Waitlist waitlist, TimeSlot slot, Room room, Integer position) {
         return new WaitlistResponse(
                 waitlist.getId(),
                 slot.getId(),
@@ -34,7 +40,8 @@ public record WaitlistResponse(
                 statusText(waitlist.getStatus()),
                 waitlist.getJoinedAt(),
                 waitlist.getNotifiedAt(),
-                waitlist.getNotifyExpireAt()
+                waitlist.getNotifyExpireAt(),
+                position
         );
     }
 
