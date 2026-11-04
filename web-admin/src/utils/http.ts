@@ -33,17 +33,21 @@ client.interceptors.response.use(
     const status = error.response?.status as number | undefined
     const body = error.response?.data as Partial<ApiResult<unknown>> | undefined
     const url = String(error.config?.url || '')
+    // 同一个应用里有两套受众：过期的学生要回学生登录页，不能把他扔到管理端登录框前。
+    const onMobile = window.location.pathname.startsWith('/m')
+    const loginPath = onMobile ? '/m/login' : '/login'
+    const passwordPath = onMobile ? '/m/password' : '/change-password'
     if (status === 401 && !url.includes('/auth/login')) {
       clearSession()
       if (!window.location.pathname.endsWith('/login')) {
         const redirect = encodeURIComponent(window.location.pathname + window.location.search)
-        window.location.href = `/login?redirect=${redirect}`
+        window.location.href = `${loginPath}?redirect=${redirect}`
       }
     }
     // The server refuses everything but the password change for a bootstrap token; send the
     // console there instead of leaving the user on a page that can only fail.
-    if (body?.code === 20006 && readToken() && !window.location.pathname.endsWith('/change-password')) {
-      window.location.href = '/change-password'
+    if (body?.code === 20006 && readToken() && !window.location.pathname.endsWith(passwordPath)) {
+      window.location.href = passwordPath
     }
     return Promise.reject(new ApiError(body?.code ?? status ?? -1, body?.message || '网络请求失败', status))
   }

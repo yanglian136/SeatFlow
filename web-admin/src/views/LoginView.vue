@@ -207,6 +207,8 @@ onBeforeUnmount(() => {
       <div v-if="isDev" class="login-hint">
         演示账号 admin，口令在 <code>secrets/admin_password.txt</code>
       </div>
+
+      <a class="login-switch" href="/m/login">我是学生，去预约端 →</a>
     </el-card>
   </div>
 </template>
@@ -391,6 +393,15 @@ onBeforeUnmount(() => {
   background: #f3f6fa;
   color: var(--sf-muted);
   font-size: 12px;
+}
+
+.login-switch {
+  display: block;
+  margin-top: 12px;
+  color: var(--sf-accent);
+  font-size: 12px;
+  text-align: center;
+  text-decoration: none;
 }
 </style>
 

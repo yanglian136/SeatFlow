@@ -159,3 +159,68 @@ export interface CheckInResponse {
   statusText: string
   checkinTime: string
 }
+
+/* ---------- 学生端（/api/**，非 admin）---------- */
+
+export interface MyReservation {
+  reservationId: number
+  slotId: number
+  roomName: string
+  slotDate: string
+  startTime: string
+  endTime: string
+  status: number
+  statusText: string
+  checkinCode: string
+  checkinWindow: { start: string; end: string } | null
+  expireAt: string
+}
+
+export interface CancelResult {
+  reservationId: number
+  status: number
+  statusText: string
+  violationRecorded: boolean
+  banned: boolean
+  banUntil: string | null
+}
+
+export interface WaitlistItem {
+  id: number
+  slotId: number
+  roomName: string
+  slotDate: string
+  startTime: string
+  endTime: string
+  status: number
+  statusText: string
+  joinedAt: string
+  notifiedAt: string | null
+  notifyExpireAt: string | null
+}
+
+export interface NotificationItem {
+  id: number
+  type: number
+  title: string
+  content: string
+  reservationId: number | null
+  read: boolean
+  readAt: string | null
+  createdAt: string
+}
+
+export interface ViolationRecord {
+  id: number
+  reservationId: number
+  type: number
+  typeText: string
+  createdAt: string
+}
+
+export interface ViolationSummary {
+  violationCount: number
+  banUntil: string | null
+  banned: boolean
+  records: ViolationRecord[]
+}

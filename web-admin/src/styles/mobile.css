@@ -1,0 +1,276 @@
+/* 学生端移动层：不依赖 Element Plus，避免把桌面组件塞进手机屏。
+   配色与管理端同一套 token，只是排版密度换成移动端。 */
+.m-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--sf-bg);
+  color: var(--sf-text);
+}
+
+.m-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--sf-border);
+}
+
+.m-title {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.m-back {
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: var(--sf-accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.m-badge {
+  position: relative;
+  padding: 6px 10px;
+  border: 1px solid var(--sf-border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--sf-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.m-badge i {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: #c45050;
+  color: #fff;
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+}
+
+.m-main {
+  flex: 1;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 12px 14px 84px;
+}
+
+.m-tabs {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  max-width: 480px;
+  margin: 0 auto;
+  background: #fff;
+  border-top: 1px solid var(--sf-border);
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+.m-tab {
+  flex: 1;
+  padding: 8px 0 7px;
+  border: none;
+  background: none;
+  color: var(--sf-faint);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.m-tab span {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 15px;
+}
+
+.m-tab.is-active {
+  color: var(--sf-accent);
+  font-weight: 600;
+}
+
+.m-card {
+  margin-bottom: 10px;
+  padding: 14px;
+  border: 1px solid var(--sf-border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.m-card-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.m-sub {
+  color: var(--sf-muted);
+  font-size: 12px;
+}
+
+.m-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--sf-border-soft);
+}
+
+.m-row:first-of-type {
+  border-top: none;
+}
+
+.m-btn {
+  padding: 8px 14px;
+  border: 1px solid var(--sf-accent);
+  border-radius: 6px;
+  background: var(--sf-accent);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.16s ease;
+}
+
+.m-btn:active {
+  transform: translateY(1px);
+}
+
+.m-btn:disabled {
+  border-color: var(--sf-border);
+  background: #f2f4f7;
+  color: var(--sf-faint);
+  cursor: not-allowed;
+}
+
+.m-btn.ghost {
+  background: #fff;
+  border-color: var(--sf-border);
+  color: var(--sf-muted);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.m-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--sf-border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--sf-text);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.m-input:focus {
+  border-color: var(--sf-accent);
+  box-shadow: 0 0 0 3px rgba(47, 109, 179, 0.12);
+}
+
+.m-field {
+  margin-bottom: 12px;
+}
+
+.m-field label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--sf-muted);
+  font-size: 12px;
+}
+
+.m-empty {
+  padding: 42px 0;
+  color: var(--sf-faint);
+  font-size: 13px;
+  text-align: center;
+}
+
+.m-skel {
+  height: 62px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+}
+
+/* 余量条：与管理端同一语义色，窄屏只留一条 */
+.m-meter {
+  height: 5px;
+  border-radius: 3px;
+  background: #f0f3f6;
+  overflow: hidden;
+}
+
+.m-meter i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--sf-accent);
+  transition: width 0.5s var(--sf-ease);
+}
+
+.m-meter i.is-high {
+  background: #b5811f;
+}
+
+.m-meter i.is-full {
+  background: #c45050;
+}
+
+.m-seg {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+}
+
+.m-seg button {
+  flex: none;
+  padding: 6px 12px;
+  border: 1px solid var(--sf-border);
+  border-radius: 15px;
+  background: #fff;
+  color: var(--sf-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.m-seg button.is-on {
+  border-color: var(--sf-accent);
+  background: #eff5fb;
+  color: var(--sf-accent);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-meter i,
+  .m-btn,
+  .m-input,
+  .m-tab,
+  .m-seg button {
+    transition: none;
+  }
+}
