@@ -581,9 +581,10 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 - **在 IDE（IntelliJ）里直接跑 `SeatFlowApplication`——不需要 Docker，也不需要改 Run Configuration**：
   ```bash
   bash scripts/init-secrets.sh      # 顺带生成 secrets/local-env.properties（已被 git 忽略）
-  bash scripts/dev-offline.sh up    # 在本机拉起 127.0.0.1:13308 的 MySQL 与 127.0.0.1:16380 的 Redis
+  bash scripts/dev-offline.sh up    # 在本机拉起 127.0.0.1:13399 的 MySQL 与 127.0.0.1:16399 的 Redis
   ```
-  然后直接点 Run。凭证由 `application.yml` 的 `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}` 提供：它导入的是 `JWT_SECRET`、`DB_PASSWORD` 这类**占位符本来就引用的名字**，所以既不会盖过容器里的 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`，也不会盖过集成 profile 的 `TEST_*` 值，更不会盖过你手工设置的环境变量。管理员口令在 `secrets/admin_password.txt`，接口在 `http://127.0.0.1:8080`；用完 `bash scripts/dev-offline.sh down` 关掉（`status` 查看，`RESET=1 up` 重建数据目录）。这两个服务是启动它们的那个终端的后台进程——实测能跨终端调用存活，但你若关掉窗口后 `status` 显示 down，再 `up` 一次即可，数据留在 `D:/_tools/seatflow-dev` 不会丢。
+  然后直接点 Run。凭证由 `application.yml` 的 `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}` 提供：它导入的是 `JWT_SECRET`、`DB_PASSWORD` 这类**占位符本来就引用的名字**，所以既不会盖过容器里的 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`，也不会盖过集成 profile 的 `TEST_*` 值，更不会盖过你手工设置的环境变量。
+  `dev-offline.sh up` 还会往这个文件里写一段**受管块**把 `DB_PORT/REDIS_PORT` 钉到它自己的端口，`down` 时删掉——所以"IDE 现在连的是哪个库"由启动方决定，不会出现"两个实例抢同一个 13308、你连到空库"那种事（真发生过，见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §11）。`bash scripts/dev-offline.sh status` 会直接打印"IDE endpoint -> 这份文件里的 13399/16399"还是"Docker 默认的 13308/16380"。管理员口令在 `secrets/admin_password.txt`，接口在 `http://127.0.0.1:8080`；用完 `bash scripts/dev-offline.sh down` 关掉（`status` 查看，`RESET=1 up` 重建数据目录）。这两个服务是启动它们的那个终端的后台进程——实测能跨终端调用存活，但你若关掉窗口后 `status` 显示 down，再 `up` 一次即可，数据留在 `D:/_tools/seatflow-dev` 不会丢。
 - 想沿用 Docker 的开发栈（`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis`，同样是 13308/16380）时，`bash scripts/idea-env.sh` 会打印一行 `JWT_SECRET=…;DB_PASSWORD=…;…` 供粘进 Run Configuration；这条路径现在只是备选，脚本把本机 secrets 打到 stdout，别把输出贴进 issue 或提交信息。
 - **本机 Redis 是 3.2.100**：`--no-auth-warning`（4.0+）和 `REDISCLI_AUTH`（4.0+）都不存在，`redis-cli -a` 会把口令写进命令行。`dev-offline.sh` 因此把 `AUTH` 从 stdin 喂进去，口令只在配置文件里。
 - **前端页面也不要 Docker**：后端在 8080 跑起来后，直接在 `web-admin/` 下 `npm run dev`，Vite 会开在 <http://localhost:5173/> 并把 `/api` 反代到 `http://127.0.0.1:8080`（`vite.config.ts` 的 `server.proxy`，可用 `VITE_PROXY_TARGET` 改目标）。这条路和容器里 nginx 的同源反代等价，只是没有 TLS 与 CSP 那些响应头——**用它做功能验收可以，别把它当成生产形态的验收**。`vite.config.ts` 里 `host: '0.0.0.0'` 是有意的（方便手机/局域网联调），不需要就改成 `127.0.0.1`，否则同网段能直连你的开发后端。
@@ -705,7 +706,7 @@ SeatFlow/
 │   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
 │   ├── test-schema-migration.sh  # schema.sql 的约束/索引改动必须有对应迁移步骤（门禁静态阶段跑）
 │   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）
-│   ├── dev-offline.sh            # 本机拉起 13308/16380 的 MySQL+Redis，IDE 运行不需要 Docker
+│   ├── dev-offline.sh            # 本机拉起 13399/16399 的 MySQL+Redis（自带端点受管块），IDE 不依赖 Docker
 │   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
 │   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
 │   ├── calibrate-perf-thresholds.sh  # 用实测噪声带回答"20% / MIN_SAMPLES=20 该是多少"

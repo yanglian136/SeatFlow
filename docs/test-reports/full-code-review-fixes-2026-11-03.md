@@ -60,7 +60,7 @@
 
 - `application.yml` 增加 `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}`。该文件的键名刻意取 `JWT_SECRET` / `DB_PASSWORD` / `REDIS_PASSWORD` / `ADMIN_PASSWORD`——即占位符自己引用的名字，所以它只补默认值的来源，不参与优先级争夺：容器侧由 `SPRING_CONFIG_IMPORT` 环境变量整条替换（`docker compose config` 里仍显示 `optional:configtree:/run/secrets/`），集成 profile 用 `TEST_*` 占位符与之无关，手工设置的环境变量依然优先。
 - `scripts/init-secrets.sh` 从既有 `*.txt` 派生这份 properties（每次重跑重写，不可能与源文件不一致）；`.gitignore` 加 `secrets/local-env.properties`；`check-secrets.sh` 的"secrets 目录只允许 README/.gitignore 入库"自动覆盖它；`.dockerignore` 已排除整个 `secrets/`，文件不会进镜像。
-- `scripts/dev-offline.sh up|down|status`：用私有 datadir（`D:/_tools/seatflow-dev`）在本机起 mysqld(`127.0.0.1:13308`) 与 redis(`127.0.0.1:16380`)，导入 `schema.sql` 并创建应用账号，端口正好是 `application.yml` 的默认值。**不需要 Docker，也不碰 3306**；端口被占而探测不通就拒绝接管，只承认自己起的那个实例。
+- `scripts/dev-offline.sh up|down|status`：用私有 datadir（`D:/_tools/seatflow-dev`）在本机起 mysqld 与 redis，导入 `schema.sql` 并创建应用账号。**不需要 Docker，也不碰 3306**；端口被占而探测不通就拒绝接管，只承认自己起的那个实例。它最初占用 13308/16380，因此引发过一次"IDE 连到空库"的事故（§11）；现已改到自己的 13399/16399，并由 `up`/`down` 自动维护 `secrets/local-env.properties` 里的 `DB_HOST/DB_PORT/REDIS_HOST/REDIS_PORT` 受管块。
 
 实测（零环境变量，除 `--server.port=18081` 外与 IDEA 无差别）：
 
@@ -160,3 +160,26 @@ MySQL user 行数       -> 2
 2. 应用内浏览器没有可用视口（`viewport=0x0, visible=false`），指针类操作被拒，只能改用页面内 `evaluate_script` 驱动真实控件；另外 `waitForStableDom` 会在时间选择器弹层上超时——那次调用其实已经填好四个字段，重查即确认。**结论：工具超时不等于动作失败，先复查状态再决定重来。**
 
 边界：这条路验的是**功能连通性**，不含容器里的 nginx 同源、TLS、CSP/HSTS 响应头与 `8081` 端口收敛——那些仍要等引擎。`vite.config.ts` 的 `host: '0.0.0.0'` 会把开发服务暴露到局域网（便于手机联调，但不需要时建议改回 `127.0.0.1`），这条我按你现有配置保留未改。
+
+## 11. 事故：我把离线实例挂在 13308 上，用户因此"连到了一个空库"
+
+用户报："IDEA 里连的是 seatflow 这个库，你是不是又新建了库？我想查一个密码为什么找不到对应用户。" **属实，是我的处置不当**：`dev-offline.sh` 最初用 13308/16380，而这两个端口正是 `docker-compose.dev.yml` 把**卷里那个真 seatflow** 映射到宿主机的地址。Docker 引擎挂掉后我占了同一个端口、同一个库名，IDEA 的 `localhost:13308` 于是静默连到了一个只有表结构的新实例——连接成功、没有任何报错，只是"数据像消失了"。
+
+排查取证：
+
+| 检查 | 结果 |
+| --- | --- |
+| 谁在跑 mysqld | 命令行显示 PID 15728/14444 都是我的 `--datadir=D:/_tools/seatflow-dev/mysql-data --port=13308`；另有 35112/20056/32488 属于用户自己的 MySQL 服务，未触碰 |
+| 本机 3306 是不是来源 | 用项目自身的 `seatflow` 账号连接 → `ERROR 1045 Access denied`；未尝试、也承诺不去猜 root 口令 |
+| 真数据在哪 | Docker 命名卷 `seatflow-mysql-data`（`docker-desktop` 发行版内，`wsl -l -v` = Running），引擎恢复前取不出；另有 `D:/_backups/seatflow` 的每日备份 |
+
+处置与验证：
+
+1. **先撤我自己的占用**：停掉我起的后端与两个服务，`8080 / 13308 / 16380` 全部交还，避免引擎恢复时 compose 报端口被占。
+2. **根因修复**：离线实例改用自己的 `13399 / 16399`；`up` 往 `secrets/local-env.properties` 写一段受管块固定 `DB_HOST/DB_PORT/REDIS_HOST/REDIS_PORT`，`down` 删除它；`status` 直接打印"IDE endpoint -> 哪个"。若有人手工把端口指回 13308/16380，`up` 会先警告"这样两条路就分不清了"。
+3. **把真实数据拿回来**：`seatflow-20261103-142603.sql.gz` 先 `sha256sum -c` → `OK`，再整份还原进离线实例，逐表核对 `room=4 / time_slot=40 / reservation=6 / check_in=1 / violation=5 / notification=2 / user=6 / sys_config=8 / operation_log=477`，与备份内 INSERT 的行数一致；`uk_reservation_user_slot_active` 存在（结构没被还原成旧版）。
+4. **口令能不能用**：用本机 spring-security-crypto 把库里 `admin` 的 BCrypt 哈希与 `secrets/admin_password.txt` 比对 → `PASSWORD_MATCHES`（只输出结论）；行内 `role=1 change_flag=0 token_version=2 ban=none`。再经零环境变量的应用实例走真实接口：管理员登录 `code:0` 拿到 315 字符 token，`GET /api/admin/rooms` 返回那 4 间教室——证明"文件指端点 → 应用连对库 → 数据在 → 口令对"整条链是通的。
+
+诚实记录一处**我做漏的泄露**：核对受管块时我的 `grep -E "^(DB_|…)"` 把 `DB_PASSWORD=` 的完整值一起打进了输出。它是本项目 `seatflow` 应用账号的口令（不是 root，且只监听 loopback），但它出现在了对话里，应当轮换；轮换涉及同时改 `secrets/mysql_password.txt`、离线实例里的账号口令，以及**卷里那套 MySQL 是按旧口令初始化的**——所以要么等引擎恢复后一起改（`ALTER USER` + 文件 + 再 dump 校验），要么我先把离线实例改口令、卷里那份等恢复后再对齐。等你一句话，我不会自作主张改口令。
+
+顺带一句方法论：备份与"数据在哪个实例"这两件事，本来就该有机器可查的答案，而不是靠人记住。现在的落点是——`status` 回答"IDE 会连谁"，备份文件的 sha256 与还原后的逐表行数回答"备份能不能用"。

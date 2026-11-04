@@ -32,8 +32,11 @@ MYSQL="${MYSQL:-$MYSQL_BASE/bin/mysql.exe}"
 MYSQLADMIN="${MYSQLADMIN:-$MYSQL_BASE/bin/mysqladmin.exe}"
 REDIS_SERVER="${REDIS_SERVER:-D:/Redis/redis-server.exe}"
 REDIS_CLI="${REDIS_CLI:-D:/Redis/redis-cli.exe}"
-MYSQL_PORT="${DEV_MYSQL_PORT:-13308}"
-REDIS_PORT="${DEV_REDIS_PORT:-16380}"
+# 13399/16399, not the stack's own 13308/16380: those two belong to docker-compose.dev.yml, so
+# taking them would mean an IDE run silently talks to a different database than the Docker volume
+# it normally gets - which is exactly how a "where did my users go" investigation started once.
+MYSQL_PORT="${DEV_MYSQL_PORT:-13399}"
+REDIS_PORT="${DEV_REDIS_PORT:-16399}"
 WORK="${DEV_WORK_ROOT:-D:/_tools/seatflow-dev}"
 SCHEMA="src/main/resources/db/schema.sql"
 DB_NAME="seatflow"
@@ -56,6 +59,40 @@ REDIS_CONF="$WORK/redis.conf"
 
 die() { echo "dev-offline: $1" >&2; exit 1; }
 note() { echo "dev-offline: $1"; }
+
+# The IDE reads its endpoint through this managed block, so "which database am I on" is decided by
+# the script that started the servers rather than by whoever happens to hold 13308 today.
+LOCAL_ENV="$SECRETS/local-env.properties"
+PORT_MARK_BEGIN='# --- dev-offline endpoints (managed by scripts/dev-offline.sh) ---'
+PORT_MARK_END='# --- end dev-offline endpoints ---'
+
+without_port_block() {
+    [ -f "$LOCAL_ENV" ] || return 0
+    awk -v b="$PORT_MARK_BEGIN" -v e="$PORT_MARK_END" '
+        $0 == b { skip = 1; next }
+        $0 == e { skip = 0; next }
+        !skip { print }
+    ' "$LOCAL_ENV" > "$LOCAL_ENV.tmp" && mv "$LOCAL_ENV.tmp" "$LOCAL_ENV"
+}
+
+mark_ports() {
+    [ -f "$LOCAL_ENV" ] || die "missing $LOCAL_ENV - run: bash scripts/init-secrets.sh"
+    without_port_block
+    {
+        printf '%s\n' "$PORT_MARK_BEGIN"
+        printf '# While this block exists an IDE run follows the offline dev servers below.\n'
+        printf '# scripts/dev-offline.sh down removes it, and the IDE goes back to 13308/16380.\n'
+        printf 'DB_HOST=127.0.0.1\nDB_PORT=%s\nREDIS_HOST=127.0.0.1\nREDIS_PORT=%s\n' "$MYSQL_PORT" "$REDIS_PORT"
+        printf '%s\n' "$PORT_MARK_END"
+    } >> "$LOCAL_ENV"
+    chmod 600 "$LOCAL_ENV" 2>/dev/null || true
+    note "IDE endpoint recorded: DB_PORT=$MYSQL_PORT REDIS_PORT=$REDIS_PORT (in secrets/local-env.properties)"
+}
+
+clear_ports() {
+    without_port_block
+    note "endpoint block removed; an IDE run goes back to the Docker dev stack defaults 13308/16380"
+}
 
 listening() {
     netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
@@ -208,6 +245,9 @@ case "$ACTION" in
         require_binaries
         require_secrets
         mkdir -p "$WORK" || die "cannot create $WORK"
+        if [ "$MYSQL_PORT" = "13308" ] || [ "$REDIS_PORT" = "16380" ]; then
+            note "warning: you aimed the offline servers at the Docker dev stack's own ports; a run would then be indistinguishable from the volume-backed stack, which is how 'where are my users' happens"
+        fi
         if [ "${RESET:-0}" = "1" ]; then
             stop_one mysql "$MYSQL_PORT"
             stop_one redis "$REDIS_PORT"
@@ -218,19 +258,23 @@ case "$ACTION" in
         start_mysql
         load_schema
         start_redis
+        mark_ports
         cat <<EOF
 
 dev-offline: ready. Nothing else to configure for the IDE:
-  - application.yml already defaults to 127.0.0.1:$MYSQL_PORT and 127.0.0.1:$REDIS_PORT
-  - credentials come from secrets/local-env.properties (spring.config.import fallback)
-  - press Run on SeatFlowApplication; the admin account is 'admin' + secrets/admin_password.txt
-  - the API listens on http://127.0.0.1:8080 (stop it with the IDE's stop button, or bash scripts/dev-offline.sh down)
+  - secrets/local-env.properties now pins DB_PORT=$MYSQL_PORT / REDIS_PORT=$REDIS_PORT, so an IDE
+    run follows these servers instead of guessing which instance holds the shared port
+  - the Docker dev stack keeps 13308/16380 free for itself; 'bash scripts/dev-offline.sh down'
+    stops these servers and removes that endpoint block, handing control back
+  - press Run on SeatFlowApplication; admin is 'admin' + secrets/admin_password.txt
+  - the API listens on http://127.0.0.1:8080 (free it yourself before running, or tell me)
 EOF
         ;;
     down)
         require_secrets
         stop_one redis "$REDIS_PORT"
         stop_one mysql "$MYSQL_PORT"
+        clear_ports
         ;;
     status)
         printf 'mysql 127.0.0.1:%s -> ' "$MYSQL_PORT"
@@ -243,6 +287,13 @@ EOF
         fi
         printf 'datadir %s -> ' "$MYSQL_DATA"
         [ -d "$MYSQL_DATA/mysql" ] && echo "present" || echo "absent (a RESET=1 up would create it)"
+        printf 'IDE endpoint -> '
+        if [ -f "$LOCAL_ENV" ] && grep -qF -- "$PORT_MARK_BEGIN" "$LOCAL_ENV"; then
+            printf 'this script (DB_PORT=%s, REDIS_PORT=%s)\n' \
+                "$(grep -m1 '^DB_PORT=' "$LOCAL_ENV" | cut -d= -f2)" "$(grep -m1 '^REDIS_PORT=' "$LOCAL_ENV" | cut -d= -f2)"
+        else
+            echo 'Docker dev stack defaults (13308 / 16380)'
+        fi
         ;;
     *)
         die "unknown action '$ACTION' (use up | down | status)"
