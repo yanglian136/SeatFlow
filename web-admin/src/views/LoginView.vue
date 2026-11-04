@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
+import TimeGridBackdrop from '@/components/TimeGridBackdrop.vue'
 import { adminLogin, getCaptcha } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/utils/http'
@@ -17,6 +18,49 @@ const loading = ref(false)
 const captchaLoading = ref(false)
 const captchaId = ref('')
 const captchaImage = ref('')
+const shaking = ref(false)
+
+const now = ref(new Date())
+let ticker: number | undefined
+
+const clockText = computed(() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(now.value.getHours())}:${pad(now.value.getMinutes())}:${pad(now.value.getSeconds())}`
+})
+
+const dateText = computed(() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const week = ['日', '一', '二', '三', '四', '五', '六'][now.value.getDay()]
+  return `${now.value.getFullYear()}-${pad(now.value.getMonth() + 1)}-${pad(now.value.getDate())} 周${week}`
+})
+
+const greeting = computed(() => {
+  const hour = now.value.getHours()
+  if (hour < 6) return '夜深了'
+  if (hour < 12) return '早上好'
+  if (hour < 14) return '中午好'
+  if (hour < 18) return '下午好'
+  return '晚上好'
+})
+
+function shake(): void {
+  shaking.value = false
+  // 不能用 requestAnimationFrame 起跳：标签页在后台时 rAF 根本不执行，抖动就会静默失效。
+  window.setTimeout(() => {
+    shaking.value = true
+  }, 20)
+  // 后台标签页也可能不派发 animationend，留一条超时兜底，避免 class 常驻。
+  window.setTimeout(() => {
+    shaking.value = false
+  }, 620)
+}
+
+// 表单字段的入场动画也会冒泡上来，只认卡片自己那一段。
+function onShakeEnd(event: AnimationEvent): void {
+  if (event.target === event.currentTarget) {
+    shaking.value = false
+  }
+}
 
 const form = reactive({
   studentNo: '',
@@ -69,6 +113,7 @@ async function submit(): Promise<void> {
     })
     if (result.user.role !== 1) {
       ElMessage.error('该账号不是管理员，请使用管理员账号登录')
+      shake()
       // The login attempt consumed this captcha on the server, so the next click would fail as
       // "captcha error" and read like a wrong password.
       await loadCaptcha()
@@ -87,21 +132,40 @@ async function submit(): Promise<void> {
     await router.replace(redirect)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
+    shake()
     await loadCaptcha()
   } finally {
     loading.value = false
   }
 }
 
-onMounted(loadCaptcha)
+onMounted(() => {
+  loadCaptcha()
+  ticker = window.setInterval(() => {
+    now.value = new Date()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (ticker) {
+    window.clearInterval(ticker)
+  }
+})
 </script>
 
 <template>
   <div class="login-page">
-    <el-card class="login-card" shadow="never">
+    <TimeGridBackdrop />
+
+    <el-card class="login-card" :class="{ 'is-shake': shaking }" shadow="never" @animationend="onShakeEnd">
       <div class="login-heading">
         <span class="brand-mark">SF</span>
         <h3>SeatFlow 管理端</h3>
+      </div>
+
+      <div class="login-status">
+        <span>{{ greeting }} · {{ dateText }}</span>
+        <span class="clock">{{ clockText }}</span>
       </div>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @keyup.enter="submit">
@@ -149,16 +213,17 @@ onMounted(loadCaptcha)
 
 <style scoped>
 .login-page {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 100vh;
   padding: 32px 16px;
-  background-color: var(--sf-bg);
-  background-image: radial-gradient(circle, rgba(38, 48, 59, 0.07) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background: var(--sf-bg);
 }
 
 .login-card {
+  position: relative;
+  z-index: 1;
   width: min(360px, 100%);
   border: 1px solid var(--sf-border);
   border-radius: 8px;
@@ -166,11 +231,62 @@ onMounted(loadCaptcha)
   animation: sf-card-in 0.4s var(--sf-ease) backwards;
 }
 
+.login-card.is-shake {
+  animation: sf-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes sf-shake {
+  10%,
+  90% {
+    transform: translateX(-1px);
+  }
+  20%,
+  80% {
+    transform: translateX(2px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-4px);
+  }
+  40%,
+  60% {
+    transform: translateX(4px);
+  }
+}
+
+.login-card :deep(.el-form-item) {
+  animation: sf-field-in 0.34s var(--sf-ease) backwards;
+}
+
+.login-card :deep(.el-form-item:nth-of-type(1)) {
+  animation-delay: 0.06s;
+}
+
+.login-card :deep(.el-form-item:nth-of-type(2)) {
+  animation-delay: 0.12s;
+}
+
+.login-card :deep(.el-form-item:nth-of-type(3)) {
+  animation-delay: 0.18s;
+}
+
+@keyframes sf-field-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .login-heading {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 20px;
+  margin-bottom: 12px;
 }
 
 .brand-mark {
@@ -190,6 +306,26 @@ onMounted(loadCaptcha)
   color: var(--sf-text);
   font-size: 16px;
   font-weight: 600;
+}
+
+.login-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 7px 10px;
+  border: 1px solid var(--sf-border-soft);
+  border-radius: 6px;
+  background: #f8fafc;
+  color: var(--sf-muted);
+  font-size: 12px;
+}
+
+.clock {
+  color: var(--sf-text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.4px;
 }
 
 .captcha-row {
@@ -235,6 +371,11 @@ onMounted(loadCaptcha)
 .login-button {
   width: 100%;
   margin-top: 4px;
+  transition: transform 0.12s ease, background-color 0.18s ease;
+}
+
+.login-button:active {
+  transform: translateY(1px);
 }
 
 .login-hint {

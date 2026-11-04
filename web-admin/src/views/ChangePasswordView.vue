@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Lock } from '@element-plus/icons-vue'
+import TimeGridBackdrop from '@/components/TimeGridBackdrop.vue'
 import { changePassword } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/utils/http'
@@ -67,6 +68,8 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="password-page">
+    <TimeGridBackdrop />
+
     <el-card class="password-card" shadow="never">
       <div class="heading">
         <h3>修改密码</h3>
@@ -121,16 +124,17 @@ async function submit(): Promise<void> {
 
 <style scoped>
 .password-page {
+  position: relative;
   display: grid;
   place-items: center;
   min-height: 100vh;
   padding: 32px 16px;
-  background-color: var(--sf-bg);
-  background-image: radial-gradient(circle, rgba(38, 48, 59, 0.07) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background: var(--sf-bg);
 }
 
 .password-card {
+  position: relative;
+  z-index: 1;
   width: min(360px, 100%);
   border: 1px solid var(--sf-border);
   border-radius: 8px;
