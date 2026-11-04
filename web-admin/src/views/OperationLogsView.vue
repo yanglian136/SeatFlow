@@ -73,13 +73,10 @@ onMounted(load)
 <template>
   <div class="page">
     <el-card class="page-card" shadow="never">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">操作日志</div>
-          <div class="panel-subtitle">审计管理员核销、解封、容量调整、规则修改等关键操作，成功和失败均留痕</div>
-        </div>
+      <div class="panel-head">
+        <span class="panel-title">操作日志</span>
       </div>
-      <div class="page-toolbar filter-row">
+      <div class="filter-bar">
         <el-select v-model="filters.action" placeholder="全部操作" clearable style="width: 170px">
           <el-option v-for="item in ACTION_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
@@ -112,9 +109,7 @@ onMounted(load)
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
-          <template #default="{ row }">
-            <el-tag effect="light">{{ actionLabel(row.action) }}</el-tag>
-          </template>
+          <template #default="{ row }">{{ actionLabel(row.action) }}</template>
         </el-table-column>
         <el-table-column label="目标" min-width="150">
           <template #default="{ row }">
@@ -124,9 +119,9 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="结果" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.result === 1 ? 'success' : 'danger'" effect="light">
-              {{ row.result === 1 ? '成功' : '失败' }}
-            </el-tag>
+            <span class="status" :class="row.result === 1 ? 'is-ok' : 'is-bad'">
+              <i></i>{{ row.result === 1 ? '成功' : '失败' }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="detail" label="说明" min-width="180" show-overflow-tooltip />
@@ -150,33 +145,24 @@ onMounted(load)
 </template>
 
 <style scoped>
-.filter-row {
-  margin-top: 18px;
-  gap: 10px;
-}
-
 .primary-text {
-  color: #1f2d3d;
-  font-weight: 500;
+  color: var(--sf-text);
 }
 
 .secondary-text {
-  color: #9aa5b5;
+  color: var(--sf-faint);
   font-size: 12px;
 }
 
 .target-type {
   display: inline-block;
   margin-right: 6px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #f2f5f9;
-  color: #7d8a9c;
-  font-size: 11px;
+  color: var(--sf-faint);
+  font-size: 12px;
 }
 
 .target-id {
-  color: #1f2d3d;
+  color: var(--sf-text);
   font-size: 13px;
 }
 </style>

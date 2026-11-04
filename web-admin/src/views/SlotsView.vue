@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Refresh, SetUp } from '@element-plus/icons-vue'
+import { Plus, Refresh } from '@element-plus/icons-vue'
 import { listRooms } from '@/api/rooms'
 import { batchCreateSlots, listSlots, updateSlotCapacity } from '@/api/slots'
 import type { Room, Slot } from '@/types/api'
@@ -29,7 +29,6 @@ const rooms = ref<Room[]>([])
 const roomId = ref<number | undefined>()
 const date = ref(todayString())
 const slots = ref<Slot[]>([])
-const roomName = ref('')
 const loading = ref(false)
 const batchDialogVisible = ref(false)
 const batchSubmitting = ref(false)
@@ -69,7 +68,7 @@ const usedCount = computed(() => {
 })
 
 function statusMeta(status: string) {
-  return SLOT_STATUS[status] || { label: status, type: 'info' as const }
+  return SLOT_STATUS[status] || { label: status, tone: 'is-off' as const }
 }
 
 async function loadRooms(): Promise<void> {
@@ -86,14 +85,12 @@ async function loadRooms(): Promise<void> {
 async function loadSlots(): Promise<void> {
   if (!roomId.value) {
     slots.value = []
-    roomName.value = ''
     return
   }
   loading.value = true
   try {
     const result = await listSlots(roomId.value, date.value)
     slots.value = result.slots
-    roomName.value = result.roomName
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -192,13 +189,10 @@ onMounted(async () => {
 <template>
   <div class="page">
     <el-card class="page-card" shadow="never">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">时段管理</div>
-          <div class="panel-subtitle">查看某日时段余量，批量生成时段或调整单场容量</div>
-        </div>
-        <div class="toolbar-spacer"></div>
-        <el-select v-model="roomId" placeholder="选择自习室" style="width: 200px" @change="loadSlots">
+      <div class="panel-head">
+        <span class="panel-title">时段管理</span>
+        <span class="head-spacer"></span>
+        <el-select v-model="roomId" placeholder="选择自习室" style="width: 180px" @change="loadSlots">
           <el-option v-for="room in rooms" :key="room.id" :label="room.name" :value="room.id" />
         </el-select>
         <el-date-picker
@@ -206,28 +200,14 @@ onMounted(async () => {
           type="date"
           value-format="YYYY-MM-DD"
           :clearable="false"
-          style="width: 160px"
+          style="width: 150px"
           @change="loadSlots"
         />
         <el-button :icon="Refresh" @click="loadSlots">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openBatchDialog">批量生成时段</el-button>
       </div>
-    </el-card>
 
-    <el-alert
-      v-if="rooms.length === 0"
-      title="还没有自习室，请先在「自习室管理」中新增自习室"
-      type="warning"
-      :closable="false"
-      show-icon
-    />
-
-    <el-card class="page-card" shadow="never">
-      <div class="panel-title">
-        <span>{{ roomName || '时段列表' }} <span v-if="roomName" class="panel-subtitle">{{ date }}</span></span>
-        <span class="panel-subtitle">共 {{ slots.length }} 个时段</span>
-      </div>
-      <el-table v-loading="loading" :data="slots" row-key="slotId" empty-text="当天暂无时段">
+      <el-table v-loading="loading" :data="slots" row-key="slotId" :empty-text="rooms.length ? '当天暂无时段' : '请先新增自习室'">
         <el-table-column label="时间" min-width="150">
           <template #default="{ row }">{{ formatTimeRange(row.startTime, row.endTime) }}</template>
         </el-table-column>
@@ -235,23 +215,29 @@ onMounted(async () => {
         <el-table-column prop="remaining" label="余量" width="100" />
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
-            <el-tag :type="statusMeta(row.status).type" effect="light">{{ statusMeta(row.status).label }}</el-tag>
+            <span class="status" :class="statusMeta(row.status).tone">
+              <i></i>{{ statusMeta(row.status).label }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="可预约" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.bookable ? 'success' : 'info'" effect="plain">
-              {{ row.bookable ? '是' : '否' }}
-            </el-tag>
+            <span class="status" :class="row.bookable ? 'is-ok' : 'is-off'">
+              <i></i>{{ row.bookable ? '是' : '否' }}
+            </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" :icon="SetUp" @click="openCapacityDialog(row)">调整容量</el-button>
+            <el-button link type="primary" @click="openCapacityDialog(row)">调整容量</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <div v-if="rooms.length === 0" class="notice">
+      还没有自习室，先到<router-link to="/rooms">自习室管理</router-link>新增一个，再回来生成时段。
+    </div>
 
     <el-dialog v-model="batchDialogVisible" title="批量生成时段" width="580px" destroy-on-close>
       <el-form ref="batchFormRef" :model="batchForm" :rules="batchRules" label-width="96px">

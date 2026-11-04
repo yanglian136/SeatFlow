@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
-  ArrowRight,
   Calendar,
   DataBoard,
   Document,
@@ -89,13 +88,10 @@ async function handleCommand(command: string): Promise<void> {
 
 <template>
   <el-container class="shell">
-    <el-aside :width="collapsed ? '76px' : '220px'" class="sidebar">
+    <el-aside :width="collapsed ? '64px' : '196px'" class="sidebar">
       <div class="brand" :class="{ compact: collapsed }">
-        <div class="brand-mark">SF</div>
-        <div v-if="!collapsed" class="brand-text">
-          <div class="brand-name">SeatFlow</div>
-          <div class="brand-sub">自习室管理端</div>
-        </div>
+        <span class="brand-mark">SF</span>
+        <span v-if="!collapsed" class="brand-name">SeatFlow</span>
       </div>
 
       <el-menu
@@ -105,57 +101,51 @@ async function handleCommand(command: string): Promise<void> {
         router
         class="side-menu"
         background-color="transparent"
-        text-color="#b8c4d4"
-        active-text-color="#ffffff"
+        text-color="#5c6673"
+        active-text-color="#1d6fd0"
       >
         <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
           <el-icon><component :is="item.icon" /></el-icon>
           <template #title>{{ item.label }}</template>
         </el-menu-item>
       </el-menu>
-
-      <div class="sidebar-footer">
-        <button class="collapse-button" type="button" @click="collapsed = !collapsed">
-          <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
-          <span v-if="!collapsed">收起菜单</span>
-        </button>
-        <div v-if="!collapsed" class="version">Vue 3 · Element Plus</div>
-      </div>
     </el-aside>
 
     <el-container class="content-shell">
-      <el-header class="topbar">
-        <div class="breadcrumb">
-          <span class="breadcrumb-root">SeatFlow</span>
-          <el-icon class="breadcrumb-separator"><ArrowRight /></el-icon>
-          <span>{{ pageTitle }}</span>
+      <el-header class="topbar" height="52px">
+        <div class="topbar-left">
+          <button
+            class="collapse-button"
+            type="button"
+            :title="collapsed ? '展开菜单' : '收起菜单'"
+            @click="collapsed = !collapsed"
+          >
+            <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
+          </button>
+          <span class="page-title">{{ pageTitle }}</span>
         </div>
 
-        <div class="account">
-          <el-tag effect="plain" type="info" round>管理员</el-tag>
-          <el-dropdown trigger="click" @command="handleCommand">
-            <span class="account-trigger">
-              <span class="avatar">{{ displayName.slice(0, 1).toUpperCase() }}</span>
-              <span class="account-name">{{ displayName }}</span>
-              <el-icon><ArrowDown /></el-icon>
-            </span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item disabled>
-                  {{ auth.user?.studentNo }}
-                </el-dropdown-item>
-                <el-dropdown-item divided command="password">
-                  <el-icon><Lock /></el-icon>
-                  修改密码
-                </el-dropdown-item>
-                <el-dropdown-item command="logout">
-                  <el-icon><SwitchButton /></el-icon>
-                  退出登录
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
+        <el-dropdown trigger="click" @command="handleCommand">
+          <span class="account-trigger">
+            <span class="account-name">{{ displayName }}</span>
+            <el-icon class="account-caret"><ArrowDown /></el-icon>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item disabled>
+                {{ auth.user?.studentNo }}
+              </el-dropdown-item>
+              <el-dropdown-item divided command="password">
+                <el-icon><Lock /></el-icon>
+                修改密码
+              </el-dropdown-item>
+              <el-dropdown-item command="logout">
+                <el-icon><SwitchButton /></el-icon>
+                退出登录
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </el-header>
 
       <el-main class="main-area">
@@ -177,19 +167,19 @@ async function handleCommand(command: string): Promise<void> {
 .sidebar {
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, #1f2d3d 0%, #172331 100%);
-  color: #fff;
-  transition: width 0.2s ease;
+  background: #fff;
+  border-right: 1px solid var(--sf-border);
+  transition: width 0.16s ease;
   overflow: hidden;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
-  height: 72px;
-  padding: 0 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 9px;
+  height: 52px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--sf-border-soft);
 }
 
 .brand.compact {
@@ -200,80 +190,52 @@ async function handleCommand(command: string): Promise<void> {
 .brand-mark {
   display: grid;
   place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #409eff, #7c5cff);
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: #26303b;
   color: #fff;
-  font-size: 15px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.5px;
-  box-shadow: 0 8px 18px rgba(64, 158, 255, 0.32);
   flex: none;
 }
 
 .brand-name {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-}
-
-.brand-sub {
-  margin-top: 2px;
-  color: #8fa0b5;
-  font-size: 12px;
+  color: var(--sf-text);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .side-menu {
   flex: 1;
   border-right: none;
-  padding: 12px 8px;
+  padding: 6px 0;
 }
 
 .side-menu :deep(.el-menu-item) {
-  height: 46px;
-  margin: 4px 0;
-  border-radius: 10px;
+  height: 38px;
+  margin: 1px 8px;
+  border-radius: 4px;
+  font-size: 13px;
 }
 
 .side-menu :deep(.el-menu-item:hover) {
-  background: rgba(255, 255, 255, 0.08);
+  background: #f3f5f8;
 }
 
 .side-menu :deep(.el-menu-item.is-active) {
-  background: linear-gradient(90deg, rgba(64, 158, 255, 0.9), rgba(64, 158, 255, 0.62));
-  box-shadow: 0 6px 16px rgba(64, 158, 255, 0.22);
+  background: #eef4fb;
+  font-weight: 600;
 }
 
-.sidebar-footer {
-  padding: 12px 16px 18px;
-}
-
-.collapse-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  padding: 9px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.04);
-  color: #b8c4d4;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.collapse-button:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.09);
-}
-
-.version {
-  margin-top: 12px;
-  color: #61748c;
-  font-size: 11px;
-  text-align: center;
+.side-menu :deep(.el-menu-item.is-active)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  background: var(--sf-accent);
 }
 
 .content-shell {
@@ -285,58 +247,54 @@ async function handleCommand(command: string): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 64px;
-  padding: 0 28px;
-  background: rgba(255, 255, 255, 0.88);
-  border-bottom: 1px solid #e8edf3;
-  backdrop-filter: blur(14px);
+  padding: 0 16px;
+  background: #fff;
+  border-bottom: 1px solid var(--sf-border);
 }
 
-.breadcrumb {
+.topbar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: #1f2d3d;
+  gap: 10px;
+}
+
+.collapse-button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sf-muted);
+  cursor: pointer;
+}
+
+.collapse-button:hover {
+  border-color: var(--sf-border);
+  background: #f3f5f8;
+  color: var(--sf-text);
+}
+
+.page-title {
   font-size: 14px;
   font-weight: 600;
-}
-
-.breadcrumb-root {
-  color: #8a94a6;
-  font-weight: 500;
-}
-
-.breadcrumb-separator {
-  color: #c0c8d4;
-  font-size: 12px;
-}
-
-.account {
-  display: flex;
-  align-items: center;
-  gap: 14px;
+  color: var(--sf-text);
 }
 
 .account-trigger {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: #1f2d3d;
+  gap: 4px;
+  color: var(--sf-muted);
   font-size: 13px;
   cursor: pointer;
   outline: none;
 }
 
-.avatar {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: #eaf3ff;
-  color: #409eff;
-  font-size: 13px;
-  font-weight: 700;
+.account-trigger:hover {
+  color: var(--sf-text);
 }
 
 .account-name {
@@ -346,33 +304,31 @@ async function handleCommand(command: string): Promise<void> {
   white-space: nowrap;
 }
 
+.account-caret {
+  font-size: 12px;
+}
+
 .main-area {
-  padding: 24px 28px 32px;
+  padding: 16px;
+  background: var(--sf-bg);
 }
 
 .page-fade-enter-active,
 .page-fade-leave-active {
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transition: opacity 0.12s ease;
 }
 
 .page-fade-enter-from,
 .page-fade-leave-to {
   opacity: 0;
-  transform: translateY(4px);
 }
 
 @media (max-width: 720px) {
-  .topbar {
-    padding: 0 16px;
-  }
-
   .main-area {
-    padding: 16px;
+    padding: 12px;
   }
 
-  .account-name,
-  .breadcrumb-root,
-  .breadcrumb-separator {
+  .account-name {
     display: none;
   }
 }

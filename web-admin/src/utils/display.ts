@@ -1,18 +1,19 @@
-export type TagType = 'primary' | 'success' | 'warning' | 'info' | 'danger'
+/** 状态点的着色，与 main.css 的 .status.is-* 一一对应 */
+export type StatusTone = 'is-ok' | 'is-warn' | 'is-live' | 'is-off' | 'is-bad'
 
-export const RESERVATION_STATUS: Record<number, { label: string; type: TagType }> = {
-  0: { label: '待签到', type: 'warning' },
-  1: { label: '已签到', type: 'success' },
-  2: { label: '已取消', type: 'info' },
-  3: { label: '超时取消', type: 'danger' }
+export const RESERVATION_STATUS: Record<number, { label: string; tone: StatusTone }> = {
+  0: { label: '待签到', tone: 'is-warn' },
+  1: { label: '已签到', tone: 'is-ok' },
+  2: { label: '已取消', tone: 'is-off' },
+  3: { label: '超时取消', tone: 'is-bad' }
 }
 
-export const SLOT_STATUS: Record<string, { label: string; type: TagType }> = {
-  BOOKABLE: { label: '可预约', type: 'success' },
-  FULL: { label: '已满', type: 'warning' },
-  ONGOING: { label: '进行中', type: 'primary' },
-  ENDED: { label: '已结束', type: 'info' },
-  DISABLED: { label: '已停用', type: 'danger' }
+export const SLOT_STATUS: Record<string, { label: string; tone: StatusTone }> = {
+  BOOKABLE: { label: '可预约', tone: 'is-ok' },
+  FULL: { label: '已满', tone: 'is-warn' },
+  ONGOING: { label: '进行中', tone: 'is-live' },
+  ENDED: { label: '已结束', tone: 'is-off' },
+  DISABLED: { label: '已停用', tone: 'is-bad' }
 }
 
 export const ACTION_OPTIONS = [

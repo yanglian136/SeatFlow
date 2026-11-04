@@ -129,25 +129,20 @@ onMounted(load)
 <template>
   <div class="page">
     <el-card class="page-card" shadow="never">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">用户管理</div>
-          <div class="panel-subtitle">按学号或昵称搜索用户，解除违约限制或重置密码</div>
-        </div>
-        <div class="toolbar-spacer"></div>
+      <div class="panel-head">
+        <span class="panel-title">用户管理</span>
+        <span class="head-spacer"></span>
         <el-input
           v-model="keyword"
           placeholder="学号 / 昵称"
           clearable
-          style="width: 220px"
+          style="width: 200px"
           @keyup.enter="search"
         />
         <el-button type="primary" :icon="Search" @click="search">搜索</el-button>
         <el-button :icon="Refresh" @click="reset">重置</el-button>
       </div>
-    </el-card>
 
-    <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="users" row-key="id" empty-text="暂无用户">
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="studentNo" label="学号" min-width="150" />
@@ -155,25 +150,21 @@ onMounted(load)
         <el-table-column prop="phone" label="联系方式" min-width="140">
           <template #default="{ row }">{{ row.phone || '-' }}</template>
         </el-table-column>
-        <el-table-column label="角色" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.role === 1 ? 'warning' : 'info'" effect="plain">
-              {{ row.role === 1 ? '管理员' : '学生' }}
-            </el-tag>
-          </template>
+        <el-table-column label="角色" width="90">
+          <template #default="{ row }">{{ row.role === 1 ? '管理员' : '学生' }}</template>
         </el-table-column>
         <el-table-column prop="violationCount" label="违约次数" width="100" />
-        <el-table-column label="状态" width="120">
+        <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.banned ? 'danger' : 'success'" effect="light">
-              {{ row.banned ? '封禁中' : '正常' }}
-            </el-tag>
+            <span class="status" :class="row.banned ? 'is-bad' : 'is-ok'">
+              <i></i>{{ row.banned ? '封禁中' : '正常' }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="banUntil" label="封禁截止" width="180">
           <template #default="{ row }">{{ row.banUntil || '-' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.banned" link type="warning" @click="unban(row)">解除限制</el-button>
             <el-button link type="primary" @click="openPasswordDialog(row)">重置密码</el-button>

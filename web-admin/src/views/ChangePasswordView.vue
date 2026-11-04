@@ -69,7 +69,6 @@ async function submit(): Promise<void> {
   <div class="password-page">
     <el-card class="password-card" shadow="never">
       <div class="heading">
-        <div class="eyebrow">ACCOUNT SECURITY</div>
         <h3>修改密码</h3>
         <p v-if="auth.user?.passwordChangeRequired">
           首次登录或密码被重置后，必须设置自己的密码才能继续使用管理端。
@@ -81,7 +80,6 @@ async function submit(): Promise<void> {
         <el-form-item label="原密码" prop="oldPassword">
           <el-input
             v-model="form.oldPassword"
-            size="large"
             type="password"
             show-password
             placeholder="请输入当前密码"
@@ -92,7 +90,6 @@ async function submit(): Promise<void> {
         <el-form-item label="新密码" prop="newPassword">
           <el-input
             v-model="form.newPassword"
-            size="large"
             type="password"
             show-password
             placeholder="8-64 位，不能与原密码相同"
@@ -103,7 +100,6 @@ async function submit(): Promise<void> {
         <el-form-item label="确认新密码" prop="confirmPassword">
           <el-input
             v-model="form.confirmPassword"
-            size="large"
             type="password"
             show-password
             placeholder="请再次输入新密码"
@@ -111,14 +107,13 @@ async function submit(): Promise<void> {
             autocomplete="new-password"
           />
         </el-form-item>
-        <el-button class="submit-button" type="primary" size="large" :loading="loading" @click="submit">
+        <el-button class="submit-button" type="primary" :loading="loading" @click="submit">
           保存新密码
         </el-button>
       </el-form>
 
       <div class="account-line">
-        <span>当前账号</span>
-        <code>{{ auth.user?.studentNo || '-' }}</code>
+        当前账号 <code>{{ auth.user?.studentNo || '-' }}</code>
       </div>
     </el-card>
   </div>
@@ -129,69 +124,51 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   min-height: 100vh;
-  padding: 40px 20px;
-  background: linear-gradient(135deg, #182433 0%, #22364c 55%, #1d2c3e 100%);
+  padding: 32px 16px;
+  background: var(--sf-bg);
 }
 
 .password-card {
-  width: min(460px, 100%);
-  padding: 12px 14px 6px;
-  border: none;
-  border-radius: 20px;
-  box-shadow: 0 28px 70px rgba(4, 12, 24, 0.38);
+  width: min(360px, 100%);
+  border: 1px solid var(--sf-border);
+  border-radius: 8px;
+  box-shadow: none;
 }
 
 .heading {
-  margin-bottom: 22px;
-}
-
-.eyebrow {
-  color: #409eff;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 1.6px;
+  margin-bottom: 18px;
 }
 
 .heading h3 {
-  margin: 8px 0 6px;
-  color: #1f2d3d;
-  font-size: 26px;
+  margin: 0 0 6px;
+  color: var(--sf-text);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .heading p {
   margin: 0;
-  color: #8a94a6;
-  font-size: 13px;
+  color: var(--sf-muted);
+  font-size: 12px;
   line-height: 1.6;
 }
 
 .submit-button {
   width: 100%;
-  margin-top: 6px;
-  border: none;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #409eff, #337ecc);
-  font-weight: 600;
-  letter-spacing: 0.4px;
+  margin-top: 4px;
 }
 
 .account-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px dashed #e4eaf2;
-  color: #9aa5b5;
+  margin-top: 16px;
+  color: var(--sf-faint);
   font-size: 12px;
 }
 
 .account-line code {
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
   background: #f3f6fa;
-  color: #5b6b80;
+  color: var(--sf-muted);
   font-size: 12px;
 }
 </style>

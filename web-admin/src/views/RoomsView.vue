@@ -132,18 +132,13 @@ onMounted(load)
 <template>
   <div class="page">
     <el-card class="page-card" shadow="never">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">自习室管理</div>
-          <div class="panel-subtitle">维护开放时间与启停状态；停用只影响新预约，不删除历史数据</div>
-        </div>
-        <div class="toolbar-spacer"></div>
+      <div class="panel-head">
+        <span class="panel-title">自习室管理</span>
+        <span class="head-spacer"></span>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openCreate">新增自习室</el-button>
       </div>
-    </el-card>
 
-    <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="rooms" row-key="id" empty-text="暂无自习室">
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="name" label="名称" min-width="180" />
@@ -153,12 +148,12 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.status === 1 ? 'success' : 'info'" effect="light">
-              {{ row.status === 1 ? '启用中' : '已停用' }}
-            </el-tag>
+            <span class="status" :class="row.status === 1 ? 'is-ok' : 'is-off'">
+              <i></i>{{ row.status === 1 ? '启用中' : '已停用' }}
+            </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button v-if="row.status === 1" link type="danger" @click="disable(row)">停用</el-button>

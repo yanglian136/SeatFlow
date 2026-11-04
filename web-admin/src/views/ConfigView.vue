@@ -48,25 +48,14 @@ onMounted(load)
 <template>
   <div class="page">
     <el-card class="page-card config-card" shadow="never" v-loading="loading">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">动态规则配置</div>
-          <div class="panel-subtitle">修改后新预约、签到、取消立即按新规则执行；已有预约的截止时间快照不回溯</div>
-        </div>
-        <div class="toolbar-spacer"></div>
+      <div class="panel-head">
+        <span class="panel-title">规则配置</span>
+        <span class="head-spacer"></span>
         <el-button :icon="Refresh" @click="load">重新读取</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
       </div>
 
-      <el-alert
-        title="以下参数会写入 sys_config 并实时更新运行中的规则属性，同时记入管理员操作日志。"
-        type="info"
-        :closable="false"
-        show-icon
-        class="config-alert"
-      />
-
-      <el-form label-width="180px" class="config-form">
+      <el-form label-width="180px" class="panel-body config-form">
         <el-row :gutter="24">
           <el-col :xs="24" :md="12">
             <el-form-item label="每日预约上限">
@@ -118,6 +107,10 @@ onMounted(load)
           </el-col>
         </el-row>
       </el-form>
+
+      <div class="panel-foot note">
+        保存后写入 sys_config 并立即生效，本次修改会记入操作日志；已有预约的签到与取消截止时间是创建时的快照，不回溯。
+      </div>
     </el-card>
   </div>
 </template>
@@ -127,11 +120,7 @@ onMounted(load)
   max-width: 1080px;
 }
 
-.config-alert {
-  margin: 20px 0 8px;
-}
-
 .config-form {
-  margin-top: 8px;
+  padding-top: 8px;
 }
 </style>

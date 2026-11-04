@@ -2,10 +2,12 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Lock, Refresh, User } from '@element-plus/icons-vue'
+import { Lock, User } from '@element-plus/icons-vue'
 import { adminLogin, getCaptcha } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/utils/http'
+
+const isDev = import.meta.env.DEV
 
 const route = useRoute()
 const router = useRouter()
@@ -96,36 +98,19 @@ onMounted(loadCaptcha)
 
 <template>
   <div class="login-page">
-    <div class="glow glow-one"></div>
-    <div class="glow glow-two"></div>
-
-    <section class="brand-panel">
-      <div class="brand-badge">SF</div>
-      <h1>SeatFlow</h1>
-      <h2>校园自习室管理端</h2>
-      <p>统一管理自习室、时段容量、预约核销与规则配置。</p>
-      <ul>
-        <li>实时查看预约与签到数据</li>
-        <li>批量生成时段，安全调整容量</li>
-        <li>管理员关键操作全程留痕</li>
-      </ul>
-    </section>
-
     <el-card class="login-card" shadow="never">
       <div class="login-heading">
-        <div class="login-eyebrow">ADMIN CONSOLE</div>
-        <h3>管理员登录</h3>
-        <p>使用管理员账号进入 SeatFlow 管理端</p>
+        <span class="brand-mark">SF</span>
+        <h3>SeatFlow 管理端</h3>
       </div>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @keyup.enter="submit">
         <el-form-item label="学号" prop="studentNo">
-          <el-input v-model="form.studentNo" size="large" placeholder="请输入管理员学号" :prefix-icon="User" autocomplete="username" />
+          <el-input v-model="form.studentNo" placeholder="请输入管理员学号" :prefix-icon="User" autocomplete="username" />
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input
             v-model="form.password"
-            size="large"
             type="password"
             show-password
             placeholder="请输入密码"
@@ -137,9 +122,8 @@ onMounted(loadCaptcha)
           <div class="captcha-row">
             <el-input
               v-model="form.captchaCode"
-              size="large"
               maxlength="4"
-              placeholder="请输入验证码"
+              placeholder="4 位字符"
               autocomplete="off"
               @keyup.enter="submit"
             />
@@ -148,18 +132,16 @@ onMounted(loadCaptcha)
               <span v-else class="captcha-loading">
                 {{ captchaLoading ? '加载中' : '点击刷新' }}
               </span>
-              <el-icon class="captcha-refresh"><Refresh /></el-icon>
             </button>
           </div>
         </el-form-item>
-        <el-button class="login-button" type="primary" size="large" :loading="loading" @click="submit">
-          登录管理端
+        <el-button class="login-button" type="primary" :loading="loading" @click="submit">
+          登录
         </el-button>
       </el-form>
 
-      <div class="login-hint">
-        <span>管理员账号</span>
-        <code>admin / secrets/admin_password.txt</code>
+      <div v-if="isDev" class="login-hint">
+        演示账号 admin，口令在 <code>secrets/admin_password.txt</code>
       </div>
     </el-card>
   </div>
@@ -167,140 +149,50 @@ onMounted(loadCaptcha)
 
 <style scoped>
 .login-page {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(360px, 460px);
-  align-items: center;
-  gap: 72px;
-  min-height: 100vh;
-  padding: 64px clamp(32px, 8vw, 140px);
-  overflow: hidden;
-  background: linear-gradient(135deg, #182433 0%, #22364c 55%, #1d2c3e 100%);
-}
-
-.glow {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(10px);
-  pointer-events: none;
-}
-
-.glow-one {
-  width: 460px;
-  height: 460px;
-  top: -160px;
-  right: 8%;
-  background: radial-gradient(circle, rgba(64, 158, 255, 0.36), transparent 68%);
-}
-
-.glow-two {
-  width: 380px;
-  height: 380px;
-  bottom: -180px;
-  left: 14%;
-  background: radial-gradient(circle, rgba(124, 92, 255, 0.28), transparent 68%);
-}
-
-.brand-panel {
-  position: relative;
-  z-index: 1;
-  max-width: 560px;
-  color: #fff;
-}
-
-.brand-badge {
   display: grid;
   place-items: center;
-  width: 58px;
-  height: 58px;
-  margin-bottom: 28px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, #409eff, #7c5cff);
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  box-shadow: 0 18px 40px rgba(64, 158, 255, 0.35);
-}
-
-.brand-panel h1 {
-  margin: 0;
-  font-size: clamp(42px, 5vw, 64px);
-  letter-spacing: -1.5px;
-}
-
-.brand-panel h2 {
-  margin: 14px 0 0;
-  color: #cfe2f7;
-  font-size: 24px;
-  font-weight: 500;
-}
-
-.brand-panel p {
-  max-width: 460px;
-  margin: 18px 0 28px;
-  color: #9db3ca;
-  font-size: 15px;
-  line-height: 1.8;
-}
-
-.brand-panel ul {
-  display: grid;
-  gap: 12px;
-  padding: 0;
-  margin: 0;
-  color: #b7cadf;
-  font-size: 14px;
-  list-style: none;
-}
-
-.brand-panel li::before {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 10px;
-  border-radius: 50%;
-  background: #5ab0ff;
-  box-shadow: 0 0 0 4px rgba(90, 176, 255, 0.12);
+  min-height: 100vh;
+  padding: 32px 16px;
+  background: var(--sf-bg);
 }
 
 .login-card {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  padding: 12px 14px 6px;
-  border: none;
-  border-radius: 20px;
-  box-shadow: 0 28px 70px rgba(4, 12, 24, 0.38);
+  width: min(360px, 100%);
+  border: 1px solid var(--sf-border);
+  border-radius: 8px;
+  box-shadow: none;
 }
 
 .login-heading {
-  margin-bottom: 22px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
 }
 
-.login-eyebrow {
-  color: #409eff;
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: #26303b;
+  color: #fff;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 1.6px;
 }
 
 .login-heading h3 {
-  margin: 8px 0 6px;
-  color: #1f2d3d;
-  font-size: 26px;
-}
-
-.login-heading p {
   margin: 0;
-  color: #8a94a6;
-  font-size: 13px;
+  color: var(--sf-text);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .captcha-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
 }
 
@@ -309,93 +201,52 @@ onMounted(loadCaptcha)
 }
 
 .captcha-box {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 132px;
-  height: 40px;
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 32px;
   padding: 0;
   overflow: hidden;
   border: 1px solid #dcdfe6;
-  border-radius: 8px;
+  border-radius: 4px;
   background: #f5f8fc;
   cursor: pointer;
   flex: none;
 }
 
 .captcha-box:hover {
-  border-color: #409eff;
+  border-color: var(--sf-accent);
 }
 
 .captcha-image {
   display: block;
-  width: 120px;
-  height: 40px;
-  object-fit: cover;
+  width: 100%;
+  height: 100%;
 }
 
 .captcha-loading {
-  color: #9aa5b5;
+  color: var(--sf-faint);
   font-size: 12px;
-}
-
-.captcha-refresh {
-  position: absolute;
-  right: 4px;
-  bottom: 3px;
-  color: #7d8a9c;
-  font-size: 12px;
-  opacity: 0.75;
 }
 
 .login-button {
   width: 100%;
-  margin-top: 6px;
-  border: none;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #409eff, #337ecc);
-  font-weight: 600;
-  letter-spacing: 0.4px;
+  margin-top: 4px;
 }
 
 .login-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px dashed #e4eaf2;
-  color: #9aa5b5;
+  margin-top: 16px;
+  color: var(--sf-faint);
   font-size: 12px;
+  line-height: 1.6;
 }
 
 .login-hint code {
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
   background: #f3f6fa;
-  color: #5b6b80;
+  color: var(--sf-muted);
   font-size: 12px;
 }
-
-@media (max-width: 920px) {
-  .login-page {
-    grid-template-columns: 1fr;
-    gap: 32px;
-    padding: 40px 20px;
-  }
-
-  .brand-panel {
-    max-width: none;
-  }
-
-  .brand-panel ul {
-    display: none;
-  }
-
-  .brand-panel p {
-    margin-bottom: 0;
-  }
-}
 </style>
+

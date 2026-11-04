@@ -23,7 +23,7 @@ const filters = reactive({
 })
 
 function statusMeta(status: number) {
-  return RESERVATION_STATUS[status] || { label: `状态 ${status}`, type: 'info' as const }
+  return RESERVATION_STATUS[status] || { label: `状态 ${status}`, tone: 'is-off' as const }
 }
 
 async function loadRooms(): Promise<void> {
@@ -102,14 +102,12 @@ onMounted(async () => {
 <template>
   <div class="page">
     <el-card class="page-card" shadow="never">
-      <div class="page-toolbar">
-        <div>
-          <div class="panel-title">预约管理</div>
-          <div class="panel-subtitle">按自习室、日期、状态或学号筛选预约，支持手动核销</div>
-        </div>
+      <div class="panel-head">
+        <span class="panel-title">预约管理</span>
       </div>
-      <div class="page-toolbar filter-row">
-        <el-select v-model="filters.roomId" placeholder="全部自习室" clearable style="width: 200px">
+
+      <div class="filter-bar">
+        <el-select v-model="filters.roomId" placeholder="全部自习室" clearable style="width: 180px">
           <el-option v-for="room in rooms" :key="room.id" :label="room.name" :value="room.id" />
         </el-select>
         <el-date-picker
@@ -118,9 +116,9 @@ onMounted(async () => {
           value-format="YYYY-MM-DD"
           placeholder="全部日期"
           clearable
-          style="width: 160px"
+          style="width: 150px"
         />
-        <el-select v-model="filters.status" placeholder="全部状态" clearable style="width: 140px">
+        <el-select v-model="filters.status" placeholder="全部状态" clearable style="width: 130px">
           <el-option label="待签到" :value="0" />
           <el-option label="已签到" :value="1" />
           <el-option label="已取消" :value="2" />
@@ -130,15 +128,13 @@ onMounted(async () => {
           v-model="filters.studentNo"
           placeholder="学号"
           clearable
-          style="width: 180px"
+          style="width: 160px"
           @keyup.enter="search"
         />
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <el-button :icon="Refresh" @click="reset">重置</el-button>
       </div>
-    </el-card>
 
-    <el-card class="page-card" shadow="never">
       <el-table v-loading="loading" :data="reservations" row-key="reservationId" empty-text="暂无预约记录">
         <el-table-column prop="reservationId" label="预约 ID" width="100" />
         <el-table-column label="学生" min-width="150">
@@ -155,12 +151,14 @@ onMounted(async () => {
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="statusMeta(row.status).type" effect="light">{{ statusMeta(row.status).label }}</el-tag>
+            <span class="status" :class="statusMeta(row.status).tone">
+              <i></i>{{ statusMeta(row.status).label }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="expireAt" label="签到截止" width="180" />
         <el-table-column prop="createdAt" label="创建时间" width="180" />
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.status === 0" link type="primary" @click="checkIn(row)">手动核销</el-button>
             <span v-else class="secondary-text">-</span>
@@ -183,18 +181,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.filter-row {
-  margin-top: 18px;
-  gap: 10px;
-}
-
 .primary-text {
-  color: #1f2d3d;
-  font-weight: 500;
+  color: var(--sf-text);
 }
 
 .secondary-text {
-  color: #9aa5b5;
+  color: var(--sf-faint);
   font-size: 12px;
 }
 </style>

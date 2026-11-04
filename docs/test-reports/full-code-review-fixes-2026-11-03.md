@@ -270,3 +270,31 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 顺带记一个我读错的地方：`/api/admin/rooms` 返回的是**裸数组**而不是分页对象，我先前按 `data.records` 取值是错的——页面表格却正常渲染，说明前端取的是数组本身。这是接口风格不一致（列表分页、房间不分页），不是 bug。
 
 **仍未验证的**：Docker 引擎侧四档（镜像构建、部署、容器冒烟含 `type=2` 与"0 余位不晋级"探针、P95 快照）——`com.docker.service` 起来了但 `docker version` 不响应，任务 #56 继续开着。另外 root 口令现在是 `root` 且已出现在对话记录里，**建议尽快改掉**：这台机器上它还管着 `pz_shop/bigshop/db_shop`，弱口令的爆炸半径不止 SeatFlow。
+
+## 15. 管理端"去 AI 味"改版（2026-11-04）
+
+用户反馈："vue 管理端的 ai 味太重了，请结合现今的版本页面图来修改"。先看真图再动手——我把 9 个页面（含登录与改密）在无头 Edge 里按 1440×900 逐页截了一遍（脚本与图都在 `D:/_tools/seatflow-shots`，私有工具，不进仓库；做法是 CDP 起 target、`Runtime.evaluate` 注入 `sessionStorage` 的两个键、再 `Page.captureScreenshot`）。
+
+**可指认的"AI 味"清单**（不是"不好看"，是每一条都能指出来源）：
+
+| 症状 | 位置 | 为什么算 AI 味 |
+| --- | --- | --- |
+| 营销落地页式登录 | `LoginView.vue` | 64px 巨型 wordmark + 蓝紫渐变徽标 + 两团 `radial-gradient` 光晕 + 三条发光圆点卖点 + `ADMIN CONSOLE` 字距大写 eyebrow；管理端登录页不该卖产品 |
+| 七个不同颜色的巨大数字 | `DashboardView.vue` | `tone-blue/amber/green/gray/red/purple/cyan` 各 32px，色相用满等于没用颜色编码；两张 `0.0%` 大卡再各带一句解释 |
+| 每页一句"说明书副标题" | 6 个页面 | `统计截至查询时刻的实时数据，支持按日期和自习室筛选`、`维护开放时间与启停状态；停用只影响新预约…`——标题下面复述一遍功能，是生成式页面的典型填充 |
+| 解释内部机制的提示块 | `ConfigView.vue`、`SlotsView.vue` | `el-alert` 讲 `sys_config` 写入与规则属性；空自习室用 warning alert |
+| 装饰性容器 | `main.css`、`AdminLayout.vue` | `body` 径向光晕、14px 圆角 + `0 6px 24px` 阴影的卡片、深色渐变侧栏 + 渐变 pill 选中项 + 发光、`backdrop-filter: blur(14px)` 顶栏、`Vue 3 · Element Plus` 版本徽标、`SeatFlow > 页面名` 静态根面包屑 |
+| 状态一律填充色块 | 各表 | `el-tag effect="light"` 给"启用中/正常/成功"上绿底，视觉噪音大 |
+
+**改法**（只动模板、样式与文案，未动 API/路由/store）：
+
+- 基线换成细边框 + 4~6px 小圆角 + 单一主色：`--sf-bg/--sf-border/--sf-text/--sf-muted/--sf-accent`，卡片 `1px solid` 无阴影；表格头 `#fafbfc`、正文 13px。
+- 侧栏由深色渐变改浅色：白底 + 右 1px 分隔，菜单项 38px、选中为浅蓝底 + 左侧 2px 蓝条；品牌收成 24px 方块 + `SeatFlow` 一行；删掉版本徽标，收起按钮移到顶栏。
+- 顶栏去模糊、去面包屑，只留页面名与账号；`管理员` 圆角 tag 与首字母头像删除。
+- 登录/改密：浅底居中单卡（360px），去掉光晕、卖点、eyebrow、渐变按钮；演示账号提示改为 `v-if="isDev"`，生产构建不再把口令文件位置印在登录页上。
+- 看板：7 张色卡 + 2 张比率卡 + `统计口径` alert → 一张卡里的 9 格指标条（同色 20px、`tabular-nums`、1px 分隔），口径降为卡片底部一行 12px 脚注。
+- 六个列表/配置页：把"标题+副标题"独立头部卡并进表格卡的 `panel-head`，筛选器归到 `filter-bar`；状态列改点 + 文字（`.status.is-ok/is-warn/is-live/is-off/is-bad`）；`display.ts` 的 `TagType` 换成 `StatusTone`（仅 `statusMeta` 两处使用，随之收敛）。
+
+**验证**：`npm run build`（= `vue-tsc --noEmit && vite build`）`rc=0`；改后 9 张图逐页看过；交互回归用真浏览器点了一遍——`/rooms` 新增对话框打开（标题 `新增自习室`，字段 名称/位置/开放时间）、`/reservations` 按 2026-11-01 查询回到 **6 条**（首行 `170 demo0003 演示用户 3 DemoHistoryRoom 17:25-17:30 超时取消`）、`/users` 搜 `demo` 回到 **3 条**、状态点渲染出 `正常`/`超时取消` 文本、分页 `共 477 条` 未受影响。截图脚本第一次拍 `/rooms` 出一张全白图，查下来是我的采集时序（在无头里点收起按钮触发展开过渡，`captureBeyondViewport` 抓到了中间帧），不是页面坏了——`diag.js` 实测该页 `rows=4`、`innerWidth=1440`。
+
+**两个已知但不算回归的点**：控制台那条 404 是浏览器自动请求 `/favicon.ico`（项目本来没提供图标）；`vite build` 警告 `index-*.js 1,134.65 kB`（gzip 376.57 kB）是 Element Plus 全量引入的既有问题，与这次改版无关。
