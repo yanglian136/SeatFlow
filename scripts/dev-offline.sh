@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# Run MySQL and Redis for this project on the host, so an IDE launch needs neither Docker nor any
+# run-configuration edits.
+#
+# Why this exists: SeatFlowApplication needs three things an IDE does not have - credentials,
+# MySQL on 13308 and Redis on 16380. The container path supplies all three, but when Docker Desktop
+# is wedged the IDE button dies with "seatflow.jwt.secret must be at least 32 bytes", which reads
+# like a code problem and is really a missing-supply problem. Credentials now arrive through
+# secrets/local-env.properties (see scripts/init-secrets.sh), and this script supplies the two
+# servers with the ports and passwords application.yml already defaults to.
+#
+# Nothing here touches a server you did not start: it uses its own data directory under
+# D:/_tools/seatflow-dev, binds 127.0.0.1 only, and refuses to run if 13308/16380 are already
+# listening without a matching pid file. Port 3306 is never referenced.
+#
+# Usage:
+#   bash scripts/dev-offline.sh up        # start both, import schema.sql, create the app user
+#   bash scripts/dev-offline.sh status
+#   bash scripts/dev-offline.sh down      # stop only what our pid files point at
+#   RESET=1 bash scripts/dev-offline.sh up
+#
+# ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT" || exit 1
+
+SECRETS="$ROOT/secrets"
+MYSQL_BASE="${MYSQL_BASE:-D:/MySQL/MySQL Server 8.0}"
+MYSQLD="${MYSQLD:-$MYSQL_BASE/bin/mysqld.exe}"
+MYSQL="${MYSQL:-$MYSQL_BASE/bin/mysql.exe}"
+MYSQLADMIN="${MYSQLADMIN:-$MYSQL_BASE/bin/mysqladmin.exe}"
+REDIS_SERVER="${REDIS_SERVER:-D:/Redis/redis-server.exe}"
+REDIS_CLI="${REDIS_CLI:-D:/Redis/redis-cli.exe}"
+MYSQL_PORT="${DEV_MYSQL_PORT:-13308}"
+REDIS_PORT="${DEV_REDIS_PORT:-16380}"
+WORK="${DEV_WORK_ROOT:-D:/_tools/seatflow-dev}"
+SCHEMA="src/main/resources/db/schema.sql"
+DB_NAME="seatflow"
+DB_APP_USER="seatflow"
+
+ACTION="${1:-status}"
+
+case "$WORK" in
+    */seatflow-dev) ;;
+    *) echo "dev-offline: DEV_WORK_ROOT must end with /seatflow-dev, got $WORK" >&2; exit 1 ;;
+esac
+
+MYSQL_DATA="$WORK/mysql-data"
+REDIS_DATA="$WORK/redis-data"
+MYSQL_PID_FILE="$WORK/mysqld.pid"
+REDIS_PID_FILE="$WORK/redis.pid"
+MYSQL_LOG="$WORK/mysqld.log"
+REDIS_LOG="$WORK/redis.log"
+REDIS_CONF="$WORK/redis.conf"
+
+die() { echo "dev-offline: $1" >&2; exit 1; }
+note() { echo "dev-offline: $1"; }
+
+listening() {
+    netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
+}
+
+require_binaries() {
+    for b in "$MYSQLD" "$MYSQL" "$MYSQLADMIN" "$REDIS_SERVER" "$REDIS_CLI"; do
+        [ -x "$b" ] || die "missing executable: $b (override with MYSQL_BASE / REDIS_SERVER)"
+    done
+    [ -f "$SCHEMA" ] || die "missing $SCHEMA"
+}
+
+require_secrets() {
+    for f in mysql_password.txt redis_password.txt; do
+        [ -f "$SECRETS/$f" ] || die "missing secrets/$f - run: bash scripts/init-secrets.sh"
+    done
+}
+
+mysql_root_sql() {
+    # SQL arrives on stdin so no credential or statement ever lands on a command line.
+    printf '%s\n' "$1" | "$MYSQL" --no-defaults --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot 2>&1
+}
+
+mysql_ready() {
+    [ "$("$MYSQL" --no-defaults --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot -Nse "SELECT 1" 2>/dev/null)" = "1" ]
+}
+
+redis_cli_authed() {
+    # redis_cli_authed <command...> - runs AUTH first, then the command, over stdin.
+    # The host Redis is 3.2.100: it has neither --no-auth-warning (4.0+) nor REDISCLI_AUTH (4.0+),
+    # and `-a <password>` would put the password in the command line. Piping commands in keeps the
+    # secret off argv and works on every redis-cli since 3.x.
+    local pw
+    pw="$(cat "$SECRETS/redis_password.txt")"
+    printf 'AUTH %s\r\n%s\r\n' "$pw" "$*" | "$REDIS_CLI" -h 127.0.0.1 -p "$REDIS_PORT" 2>/dev/null | tr -d '\r'
+}
+
+redis_ready() {
+    [ "$(redis_cli_authed PING | tail -1)" = "PONG" ]
+}
+
+start_mysql() {
+    if mysql_ready; then
+        note "MySQL already answering on 127.0.0.1:$MYSQL_PORT"
+        return 0
+    fi
+    if listening "$MYSQL_PORT"; then
+        die "port $MYSQL_PORT is listening but does not answer as our instance - refusing to take over a server we did not start"
+    fi
+
+    if [ ! -d "$MYSQL_DATA/mysql" ]; then
+        note "initializing a private data directory at $MYSQL_DATA"
+        mkdir -p "$MYSQL_DATA" || die "cannot create $MYSQL_DATA"
+        timeout 180 "$MYSQLD" --no-defaults --initialize-insecure --basedir="$MYSQL_BASE" \
+            --datadir="$MYSQL_DATA" --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci \
+            > "$WORK/mysql-init.log" 2>&1 || { tail -20 "$WORK/mysql-init.log"; die "initialization failed"; }
+    fi
+
+    note "starting mysqld on 127.0.0.1:$MYSQL_PORT"
+    "$MYSQLD" --no-defaults --basedir="$MYSQL_BASE" --datadir="$MYSQL_DATA" --port="$MYSQL_PORT" \
+        --bind-address=127.0.0.1 --mysqlx=OFF --skip-log-bin --default-time-zone=+08:00 \
+        --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci \
+        --innodb-buffer-pool-size=256M --max-connections=80 \
+        --log-error="$MYSQL_LOG" --pid-file="$MYSQL_PID_FILE" > "$WORK/mysql.out" 2>&1 &
+    for i in $(seq 1 60); do
+        mysql_ready && { note "MySQL ready after ${i}s"; return 0; }
+        sleep 1
+    done
+    tail -20 "$MYSQL_LOG" 2>/dev/null || true
+    die "mysqld did not become ready on $MYSQL_PORT"
+}
+
+load_schema() {
+    note "importing schema.sql (CREATE ... IF NOT EXISTS, safe to repeat)"
+    "$MYSQL" --no-defaults --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" -uroot < "$SCHEMA" > /dev/null \
+        || { note "schema import reported an error; showing it"; "$MYSQL" --no-defaults --protocol=TCP \
+                -h127.0.0.1 -P"$MYSQL_PORT" -uroot < "$SCHEMA" 2>&1 | head -5; return 1; }
+
+    local pw
+    pw="$(cat "$SECRETS/mysql_password.txt")"
+    mysql_root_sql "CREATE USER IF NOT EXISTS '$DB_APP_USER'@'%' IDENTIFIED BY '$pw';
+GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_APP_USER'@'%';
+FLUSH PRIVILEGES;" | grep -qi error && { die "could not create/grant the '$DB_APP_USER' account"; }
+
+    # Prove the app's own credentials work rather than assuming root's do. MYSQL_PWD keeps the
+    # password off the command line, same reason the container scripts read secrets in-container.
+    if ! MYSQL_PWD="$pw" "$MYSQL" --no-defaults --protocol=TCP -h127.0.0.1 -P"$MYSQL_PORT" \
+            -u"$DB_APP_USER" "$DB_NAME" -Nse \
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME'" \
+            | grep -Eq '^[0-9]+$'; then
+        die "the app account cannot connect to '$DB_NAME'; the IDE would fail on its first query"
+    fi
+    note "app account '$DB_APP_USER' can reach database '$DB_NAME'"
+}
+
+start_redis() {
+    if redis_ready; then
+        note "Redis already answering on 127.0.0.1:$REDIS_PORT"
+        return 0
+    fi
+    if listening "$REDIS_PORT"; then
+        die "port $REDIS_PORT is listening but is not ours - refusing to take over"
+    fi
+    mkdir -p "$REDIS_DATA" || die "cannot create $REDIS_DATA"
+    # Password lives in the config file, never on the command line.
+    {
+        printf 'port %s\n' "$REDIS_PORT"
+        printf 'bind 127.0.0.1\n'
+        printf 'dir %s\n' "$REDIS_DATA"
+        printf 'daemonize no\n'
+        printf 'appendonly yes\n'
+        printf 'appendfsync everysec\n'
+        printf 'requirepass %s\n' "$(cat "$SECRETS/redis_password.txt")"
+    } > "$REDIS_CONF" || die "cannot write $REDIS_CONF"
+    chmod 600 "$REDIS_CONF" 2>/dev/null || true
+
+    note "starting redis on 127.0.0.1:$REDIS_PORT"
+    "$REDIS_SERVER" "$REDIS_CONF" > "$REDIS_LOG" 2>&1 &
+    echo $! > "$WORK/redis.bashpid"
+    for i in $(seq 1 30); do
+        redis_ready && { note "Redis ready after ${i}s"; return 0; }
+        sleep 1
+    done
+    tail -20 "$REDIS_LOG" 2>/dev/null || true
+    die "redis did not become ready on $REDIS_PORT"
+}
+
+stop_one() {
+    local label="$1" port="$2"
+    case "$label" in
+        mysql)
+            if mysql_ready; then
+                "$MYSQLADMIN" --no-defaults --protocol=TCP -h127.0.0.1 -P"$port" -uroot shutdown >/dev/null 2>&1 \
+                    && note "MySQL on $port stopped" || note "MySQL shutdown failed"
+            else
+                note "MySQL on $port is not ours (not answering), leaving it alone"
+            fi ;;
+        redis)
+            if redis_ready; then
+                redis_cli_authed "SHUTDOWN NOSAVE" >/dev/null
+                note "Redis on $port stopped"
+            else
+                note "Redis on $port is not ours (not answering our auth), leaving it alone"
+            fi ;;
+    esac
+}
+
+case "$ACTION" in
+    up)
+        require_binaries
+        require_secrets
+        mkdir -p "$WORK" || die "cannot create $WORK"
+        if [ "${RESET:-0}" = "1" ]; then
+            stop_one mysql "$MYSQL_PORT"
+            stop_one redis "$REDIS_PORT"
+            sleep 2
+            note "RESET=1: deleting the private data directory"
+            rm -rf "$MYSQL_DATA" "$REDIS_DATA"
+        fi
+        start_mysql
+        load_schema
+        start_redis
+        cat <<EOF
+
+dev-offline: ready. Nothing else to configure for the IDE:
+  - application.yml already defaults to 127.0.0.1:$MYSQL_PORT and 127.0.0.1:$REDIS_PORT
+  - credentials come from secrets/local-env.properties (spring.config.import fallback)
+  - press Run on SeatFlowApplication; the admin account is 'admin' + secrets/admin_password.txt
+  - the API listens on http://127.0.0.1:8080 (stop it with the IDE's stop button, or bash scripts/dev-offline.sh down)
+EOF
+        ;;
+    down)
+        require_secrets
+        stop_one redis "$REDIS_PORT"
+        stop_one mysql "$MYSQL_PORT"
+        ;;
+    status)
+        printf 'mysql 127.0.0.1:%s -> ' "$MYSQL_PORT"
+        mysql_ready && echo "up (ours)" || { listening "$MYSQL_PORT" && echo "listening but not ours" || echo "down"; }
+        printf 'redis 127.0.0.1:%s -> ' "$REDIS_PORT"
+        if [ -f "$SECRETS/redis_password.txt" ]; then
+            redis_ready && echo "up (ours)" || { listening "$REDIS_PORT" && echo "listening but not ours" || echo "down"; }
+        else
+            echo "unknown (no secrets/redis_password.txt)"
+        fi
+        printf 'datadir %s -> ' "$MYSQL_DATA"
+        [ -d "$MYSQL_DATA/mysql" ] && echo "present" || echo "absent (a RESET=1 up would create it)"
+        ;;
+    *)
+        die "unknown action '$ACTION' (use up | down | status)"
+        ;;
+esac

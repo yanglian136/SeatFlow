@@ -13,6 +13,14 @@ server:
       min-spare: 20
 
 spring:
+  # Containers get their credentials from SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/,
+  # which this line is only a fallback for. The fallback reads a git-ignored local file whose keys
+  # are the same names the placeholders below already use (JWT_SECRET, DB_PASSWORD, ...), so it can
+  # never outrank an explicit environment variable, the profile-specific files, or the container's
+  # own secrets - it just supplies the value those placeholders would otherwise default to empty.
+  # That is what lets an IDE run start without anyone pasting credentials into a run configuration.
+  config:
+    import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}
   application:
     name: seatflow
   datasource:

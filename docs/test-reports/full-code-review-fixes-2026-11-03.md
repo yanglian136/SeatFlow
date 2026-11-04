@@ -14,7 +14,7 @@
 | DDL/迁移一致性门禁 | `bash scripts/test-schema-migration.sh` | ok（46 条具名约束/索引与基线一致）；四类漂移实测各判红一次，已挂进 `verify-release.sh` 静态阶段（见 §8） |
 | Compose 渲染 | `docker compose -f … config` | 基础档与 TLS 档的 `admin` 均渲染为 `host_ip: 127.0.0.1`（`!override` 也生效） |
 | 前端类型检查 | `./node_modules/.bin/vue-tsc --noEmit` | 退出 0（只改 `LoginView.vue` 一行，未产出 dist） |
-| IDE 启动路径 | `java -jar target/…jar`（注入 `idea-env.sh` 的四个变量） | `Started SeatFlowApplication in 30.382 seconds`，日志中**不再出现** `at least 32 bytes`；随后按预期卡在 `Connection refused`（13308 的 dev MySQL 需要引擎） |
+| IDE 启动路径 | 零环境变量 `java -jar target/…jar`（仅换端口）+ `scripts/dev-offline.sh up` | **`Started SeatFlowApplication in 30.195s`**，`at least 32 bytes` 出现 0 次；health UP、验证码写 Redis、注册写 MySQL、登录拿到 327 字符 token、`/api/users/me` 验签通过（详见 §5） |
 | 引擎侧四档 + P95 快照 | `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` | **未跑**，等 Docker |
 
 ## 2. 七项改动
@@ -53,9 +53,31 @@
 
 根因两层，都与本轮改动无关：`application.yml` 的 `secret: ${JWT_SECRET:}` 默认空，容器里靠 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/` 注入，IDE 进程没有这层注入，于是被启动守卫拦下（守卫本身是对的，`check-secrets.sh` 也依赖"配置里不许有非空默认密钥"）。
 
-处理：新增 `scripts/idea-env.sh` 打印一行 `JWT_SECRET=…;DB_PASSWORD=…;REDIS_PASSWORD=…;ADMIN_PASSWORD=…`（缺 secrets 文件时退 1，已在隔离目录反向验证）；`JwtService` 的报错文案改为直接说明两条供给路径；README 补了 IDE 运行小节。**没有**给 `application.yml` 增加 `configtree:./secrets/…` 之类的默认导入——那会让本地卷的属性与集成测试 profile 抢优先级，是更难排查的一类坑。
+**第一版修复不合格**：它只加了 `scripts/idea-env.sh`（打印一行 `JWT_SECRET=…;DB_PASSWORD=…` 供粘进 Run Configuration）并改好报错文案。这等于把动作留给用户——23:27 同一条报错原样复发。把动作留给用户不算修好。
 
-第二层：设好环境变量后应用能起（实测 30.382s 启动），但连不上 `127.0.0.1:13308` ——dev 档的 MySQL/Redis 依赖 Docker，引擎仍不可用。
+**最终做法（零手工步骤）**：
+
+- `application.yml` 增加 `spring.config.import: ${SPRING_CONFIG_IMPORT:optional:file:./secrets/local-env.properties}`。该文件的键名刻意取 `JWT_SECRET` / `DB_PASSWORD` / `REDIS_PASSWORD` / `ADMIN_PASSWORD`——即占位符自己引用的名字，所以它只补默认值的来源，不参与优先级争夺：容器侧由 `SPRING_CONFIG_IMPORT` 环境变量整条替换（`docker compose config` 里仍显示 `optional:configtree:/run/secrets/`），集成 profile 用 `TEST_*` 占位符与之无关，手工设置的环境变量依然优先。
+- `scripts/init-secrets.sh` 从既有 `*.txt` 派生这份 properties（每次重跑重写，不可能与源文件不一致）；`.gitignore` 加 `secrets/local-env.properties`；`check-secrets.sh` 的"secrets 目录只允许 README/.gitignore 入库"自动覆盖它；`.dockerignore` 已排除整个 `secrets/`，文件不会进镜像。
+- `scripts/dev-offline.sh up|down|status`：用私有 datadir（`D:/_tools/seatflow-dev`）在本机起 mysqld(`127.0.0.1:13308`) 与 redis(`127.0.0.1:16380`)，导入 `schema.sql` 并创建应用账号，端口正好是 `application.yml` 的默认值。**不需要 Docker，也不碰 3306**；端口被占而探测不通就拒绝接管，只承认自己起的那个实例。
+
+实测（零环境变量，除 `--server.port=18081` 外与 IDEA 无差别）：
+
+```
+JWT_SECRET/DB_PASSWORD/REDIS_PASSWORD/ADMIN_PASSWORD set: 0
+Started SeatFlowApplication in 30.195 seconds
+"at least 32 bytes" 出现次数: 0
+/actuator/health      -> {"status":"UP"}
+/api/auth/captcha     -> code:0        （Redis 写入成立）
+/api/auth/register    -> code:0 id=2   （MySQL 写入成立）
+/api/auth/login       -> token 长度 327
+/api/users/me         -> code:0        （该 token 验签通过）
+MySQL user 行数       -> 2
+```
+
+回归：集成 29/29、单测 41/41、`check-secrets.sh`、`test-schema-migration.sh` 全过。
+
+**踩到的环境差异**：本机 `D:/Redis` 是 3.2.100，`--no-auth-warning` 与 `REDISCLI_AUTH` 都是 4.0+ 才有的，第一版就绪探测因此恒判"未就绪"（服务其实活着），`redis-cli -a` 又会把口令放进 argv。最终把 `AUTH <pw>` 从 stdin 喂入，口令只出现在生成的 `redis.conf` 里。教训与 §8 同源：**分不清"探测失败"和"服务失败"的脚本，会去修一个没坏的东西**。
 
 ## 6. 事故记录：IDEA 与 Maven 共用 `target/classes`
 

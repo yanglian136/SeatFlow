@@ -36,4 +36,18 @@ else
     echo "keep existing $SECRETS/admin_password.txt"
 fi
 
+# Derived, not a fifth secret: application.yml's placeholders (JWT_SECRET, DB_PASSWORD,
+# REDIS_PASSWORD, ADMIN_PASSWORD) read this file through spring.config.import when no container
+# secrets are mounted, which is the case for an IDE run. Regenerated on every invocation so it can
+# never disagree with the *.txt files above.
+LOCAL_ENV="$SECRETS/local-env.properties"
+{
+    printf 'JWT_SECRET=%s\n' "$(cat "$SECRETS/jwt_secret.txt")"
+    printf 'DB_PASSWORD=%s\n' "$(cat "$SECRETS/mysql_password.txt")"
+    printf 'REDIS_PASSWORD=%s\n' "$(cat "$SECRETS/redis_password.txt")"
+    printf 'ADMIN_PASSWORD=%s\n' "$(cat "$SECRETS/admin_password.txt")"
+} > "$LOCAL_ENV"
+chmod 600 "$LOCAL_ENV" 2>/dev/null || true
+echo "wrote $LOCAL_ENV (git-ignored, regenerated from the files above)"
+
 echo "Secrets are ready under $SECRETS (do not commit *.txt)."

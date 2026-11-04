@@ -33,6 +33,7 @@ hs_err_pid*
 application-local.yml
 application-local.yaml
 secrets/*.txt
+secrets/local-env.properties
 secrets/tls/
 
 # Local runtime files
