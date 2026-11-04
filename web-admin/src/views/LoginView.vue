@@ -153,14 +153,17 @@ onMounted(loadCaptcha)
   place-items: center;
   min-height: 100vh;
   padding: 32px 16px;
-  background: var(--sf-bg);
+  background-color: var(--sf-bg);
+  background-image: radial-gradient(circle, rgba(38, 48, 59, 0.07) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
 .login-card {
   width: min(360px, 100%);
   border: 1px solid var(--sf-border);
   border-radius: 8px;
-  box-shadow: none;
+  box-shadow: 0 1px 2px rgba(38, 48, 59, 0.04);
+  animation: sf-card-in 0.4s var(--sf-ease) backwards;
 }
 
 .login-heading {

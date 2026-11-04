@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, type Component } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -38,6 +38,27 @@ function handleResize(): void {
 
 onMounted(() => window.addEventListener('resize', handleResize))
 onBeforeUnmount(() => window.removeEventListener('resize', handleResize))
+
+// 选中项的高亮条是一块跟着走的实体，而不是每项各自变色——移动本身就在说"你在这里"。
+const menuWrap = ref<HTMLElement>()
+const indicator = ref({ top: 0, height: 0, visible: false })
+
+async function moveIndicator(): Promise<void> {
+  await nextTick()
+  const wrap = menuWrap.value
+  const active = wrap?.querySelector<HTMLElement>('.el-menu-item.is-active')
+  if (!wrap || !active) {
+    indicator.value.visible = false
+    return
+  }
+  indicator.value = { top: active.offsetTop, height: active.offsetHeight, visible: true }
+}
+
+watch(() => route.path, moveIndicator)
+watch(collapsed, () => {
+  window.setTimeout(moveIndicator, 210)
+})
+onMounted(moveIndicator)
 
 const menuItems: MenuItem[] = [
   { path: '/dashboard', label: '统计看板', icon: DataBoard },
@@ -94,21 +115,28 @@ async function handleCommand(command: string): Promise<void> {
         <span v-if="!collapsed" class="brand-name">SeatFlow</span>
       </div>
 
-      <el-menu
-        :default-active="route.path"
-        :collapse="collapsed"
-        :collapse-transition="false"
-        router
-        class="side-menu"
-        background-color="transparent"
-        text-color="#5c6673"
-        active-text-color="#1d6fd0"
-      >
-        <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
-          <el-icon><component :is="item.icon" /></el-icon>
-          <template #title>{{ item.label }}</template>
-        </el-menu-item>
-      </el-menu>
+      <div class="menu-wrap" ref="menuWrap">
+        <span
+          v-show="indicator.visible"
+          class="menu-indicator"
+          :style="{ transform: `translateY(${indicator.top}px)`, height: `${indicator.height}px` }"
+        ></span>
+        <el-menu
+          :default-active="route.path"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          router
+          class="side-menu"
+          background-color="transparent"
+          text-color="#5c6673"
+          active-text-color="#2f6db3"
+        >
+          <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
+            <el-icon><component :is="item.icon" /></el-icon>
+            <template #title>{{ item.label }}</template>
+          </el-menu-item>
+        </el-menu>
+      </div>
     </el-aside>
 
     <el-container class="content-shell">
@@ -206,8 +234,23 @@ async function handleCommand(command: string): Promise<void> {
   font-weight: 600;
 }
 
-.side-menu {
+.menu-wrap {
+  position: relative;
   flex: 1;
+  overflow: hidden;
+}
+
+.menu-indicator {
+  position: absolute;
+  left: 0;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--sf-accent);
+  pointer-events: none;
+  transition: transform 0.26s var(--sf-ease), height 0.26s var(--sf-ease), opacity 0.18s ease;
+}
+
+.side-menu {
   border-right: none;
   padding: 6px 0;
 }
@@ -217,6 +260,7 @@ async function handleCommand(command: string): Promise<void> {
   margin: 1px 8px;
   border-radius: 4px;
   font-size: 13px;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 .side-menu :deep(.el-menu-item:hover) {
@@ -224,18 +268,8 @@ async function handleCommand(command: string): Promise<void> {
 }
 
 .side-menu :deep(.el-menu-item.is-active) {
-  background: #eef4fb;
+  background: #eff5fb;
   font-weight: 600;
-}
-
-.side-menu :deep(.el-menu-item.is-active)::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  background: var(--sf-accent);
 }
 
 .content-shell {
@@ -315,12 +349,13 @@ async function handleCommand(command: string): Promise<void> {
 
 .page-fade-enter-active,
 .page-fade-leave-active {
-  transition: opacity 0.12s ease;
+  transition: opacity 0.16s ease, transform 0.16s var(--sf-ease);
 }
 
 .page-fade-enter-from,
 .page-fade-leave-to {
   opacity: 0;
+  transform: translateY(2px);
 }
 
 @media (max-width: 720px) {

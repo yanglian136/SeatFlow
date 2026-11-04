@@ -76,3 +76,8 @@ export function text(value: unknown): string {
 export function formatTimeRange(start: string, end: string): string {
   return `${start} - ${end}`
 }
+
+/** 表格行的入场错峰序号；超过 12 行不再累加，避免翻页时最后几行等太久 */
+export function rowStagger(data: { rowIndex: number }): Record<string, string> {
+  return { '--row-i': String(Math.min(data.rowIndex, 12)) }
+}

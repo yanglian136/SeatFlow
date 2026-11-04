@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { listUsers, resetUserPassword, unbanUser } from '@/api/users'
 import type { AdminUser } from '@/types/api'
+import { rowStagger } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const users = ref<AdminUser[]>([])
@@ -143,7 +144,13 @@ onMounted(load)
         <el-button :icon="Refresh" @click="reset">重置</el-button>
       </div>
 
-      <el-table v-loading="loading" :data="users" row-key="id" empty-text="暂无用户">
+      <el-table
+        v-loading="loading"
+        :data="users"
+        row-key="id"
+        empty-text="暂无用户"
+        :row-style="rowStagger"
+      >
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="studentNo" label="学号" min-width="150" />
         <el-table-column prop="nickname" label="昵称" min-width="140" />

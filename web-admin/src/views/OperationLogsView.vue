@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { listOperationLogs } from '@/api/logs'
 import type { OperationLog } from '@/types/api'
-import { ACTION_LABELS, ACTION_OPTIONS, TARGET_TYPE_OPTIONS } from '@/utils/display'
+import { ACTION_LABELS, ACTION_OPTIONS, TARGET_TYPE_OPTIONS, rowStagger } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const logs = ref<OperationLog[]>([])
@@ -100,7 +100,13 @@ onMounted(load)
     </el-card>
 
     <el-card class="page-card" shadow="never">
-      <el-table v-loading="loading" :data="logs" row-key="id" empty-text="暂无操作日志">
+      <el-table
+        v-loading="loading"
+        :data="logs"
+        row-key="id"
+        empty-text="暂无操作日志"
+        :row-style="rowStagger"
+      >
         <el-table-column prop="createdAt" label="操作时间" width="180" />
         <el-table-column label="操作人" width="150">
           <template #default="{ row }">

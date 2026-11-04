@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import { createRoom, disableRoom, listRooms, updateRoom } from '@/api/rooms'
 import type { Room, RoomForm } from '@/types/api'
+import { rowStagger } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const loading = ref(false)
@@ -139,7 +140,13 @@ onMounted(load)
         <el-button type="primary" :icon="Plus" @click="openCreate">新增自习室</el-button>
       </div>
 
-      <el-table v-loading="loading" :data="rooms" row-key="id" empty-text="暂无自习室">
+      <el-table
+        v-loading="loading"
+        :data="rooms"
+        row-key="id"
+        empty-text="暂无自习室"
+        :row-style="rowStagger"
+      >
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column prop="location" label="位置" min-width="220" />

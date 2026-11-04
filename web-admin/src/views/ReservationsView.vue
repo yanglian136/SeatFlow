@@ -5,7 +5,7 @@ import { Refresh, Search } from '@element-plus/icons-vue'
 import { listRooms } from '@/api/rooms'
 import { listReservations, manualCheckIn } from '@/api/reservations'
 import type { Reservation, Room } from '@/types/api'
-import { RESERVATION_STATUS, formatTimeRange, todayString } from '@/utils/display'
+import { RESERVATION_STATUS, formatTimeRange, rowStagger, todayString } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const rooms = ref<Room[]>([])
@@ -135,7 +135,13 @@ onMounted(async () => {
         <el-button :icon="Refresh" @click="reset">重置</el-button>
       </div>
 
-      <el-table v-loading="loading" :data="reservations" row-key="reservationId" empty-text="暂无预约记录">
+      <el-table
+        v-loading="loading"
+        :data="reservations"
+        row-key="reservationId"
+        empty-text="暂无预约记录"
+        :row-style="rowStagger"
+      >
         <el-table-column prop="reservationId" label="预约 ID" width="100" />
         <el-table-column label="学生" min-width="150">
           <template #default="{ row }">

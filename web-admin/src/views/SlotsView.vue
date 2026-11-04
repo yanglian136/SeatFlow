@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
+import UsageBar from '@/components/UsageBar.vue'
 import { listRooms } from '@/api/rooms'
 import { batchCreateSlots, listSlots, updateSlotCapacity } from '@/api/slots'
 import type { Room, Slot } from '@/types/api'
@@ -10,6 +11,7 @@ import {
   WEEKDAY_OPTIONS,
   addDays,
   formatTimeRange,
+  rowStagger,
   todayString
 } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
@@ -207,12 +209,24 @@ onMounted(async () => {
         <el-button type="primary" :icon="Plus" @click="openBatchDialog">批量生成时段</el-button>
       </div>
 
-      <el-table v-loading="loading" :data="slots" row-key="slotId" :empty-text="rooms.length ? '当天暂无时段' : '请先新增自习室'">
+      <el-table
+        v-loading="loading"
+        :data="slots"
+        row-key="slotId"
+        :empty-text="rooms.length ? '当天暂无时段' : '请先新增自习室'"
+        :row-style="rowStagger"
+      >
         <el-table-column label="时间" min-width="150">
           <template #default="{ row }">{{ formatTimeRange(row.startTime, row.endTime) }}</template>
         </el-table-column>
-        <el-table-column prop="capacity" label="容量" width="100" />
-        <el-table-column prop="remaining" label="余量" width="100" />
+        <el-table-column label="容量 / 余量" min-width="190">
+          <template #default="{ row }">
+            <div class="capacity-cell">
+              <span class="capacity-num">{{ row.capacity }} / {{ row.remaining }}</span>
+              <UsageBar :used="row.capacity - row.remaining" :total="row.capacity" />
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="120">
           <template #default="{ row }">
             <span class="status" :class="statusMeta(row.status).tone">
@@ -311,6 +325,24 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.capacity-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.capacity-num {
+  color: var(--sf-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.capacity-cell .usage-track {
+  flex: 1;
+  min-width: 60px;
+}
+
 .date-range {
   display: flex;
   align-items: center;
