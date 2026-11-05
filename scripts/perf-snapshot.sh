@@ -89,16 +89,46 @@ MD="${SNAPSHOT_MD:-$REPORT_DIR/perf-snapshot$LANE_SUFFIX.md}"
 # this makes the snapshot side consistent with it.
 HIST="${SNAPSHOT_HISTORY:-${TSV%.tsv}-history.tsv}"
 REGRESSION_N="${SNAPSHOT_REGRESSION_N:-5}"
-HISTORY_KEEP="${SNAPSHOT_HISTORY_KEEP:-400}"
+# Row cap, not run cap: one run writes ${#URIS_ARRAY[@]} rows (currently 6), so 60 rows is about ten
+# gate runs of history. The median wants at least a couple of eligible rows per uri, so this is the
+# floor of usefulness, not a comfortable window - raise it if regression judgements start reporting
+# "of 1 run(s)" too often.
+HISTORY_KEEP="${SNAPSHOT_HISTORY_KEEP:-60}"
 # Which traffic scale to read. Every series carries a `scale` label added by monitoring/prometheus.yml
 # ("smoke" for the Compose container, "load" for the JVM run-jmeter.sh drives). PROM_SCALE="" reads
 # every instance, which mixes the scales - only use that when it is what you want.
 PROM_SCALE="${PROM_SCALE-smoke}"
 if [ -n "$PROM_SCALE" ]; then
     SCALE_SEL=",scale=\"$PROM_SCALE\""
+    SCALE_ONLY_SEL="{scale=\"$PROM_SCALE\"}"
 else
     SCALE_SEL=""
+    SCALE_ONLY_SEL=""
 fi
+
+cache_counter() {
+    # cache_counter <hits|misses> -> how many of that kind the window saw, empty when the counter
+    # is not being scraped. The slots row is judged alongside this because 30 probes of the same
+    # room would otherwise read as a mixed load while measuring a warm cache.
+    local query enc body
+    query="sum(increase(seatflow_slot_remain_cache_$1_total$SCALE_ONLY_SEL[$WINDOW]))"
+    enc="$(encode_query "$query")"
+    body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
+    printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
+}
+
+cache_note_for_slots() {
+    # -> a human-readable hit/back-to-source split for the window, or empty if either side is missing
+    local h m
+    h="$(cache_counter hits)"
+    m="$(cache_counter misses)"
+    case "$h$m" in
+        *[!0-9.]*) return 0 ;;
+        '') return 0 ;;
+    esac
+    [ -n "$h" ] && [ -n "$m" ] && [ "$h" != "NaN" ] && [ "$m" != "NaN" ] || return 0
+    awk -v h="$h" -v m="$m" 'BEGIN { printf "slot-remain cache %d hits / %d back-to-source in window", h + 0, m + 0 }'
+}
 
 if ! timeout 20 curl -s -o /dev/null "$PROM/-/ready"; then
     echo "perf: Prometheus is not reachable at $PROM" >&2
@@ -242,6 +272,7 @@ THIN=0
 # first snapshot with a history already has something honest to compare against. Doing it here (not
 # after the write) also keeps the seed from being this run's own numbers.
 seed_history
+SLOTS_NOTE="$(cache_note_for_slots)"
 for uri in "${URIS_ARRAY[@]}"; do
     raw="$(p95_seconds "$uri")"
     budget="$(budget_for "$uri")"
@@ -314,6 +345,10 @@ for uri in "${URIS_ARRAY[@]}"; do
     else
         detail="$detail, no comparable baseline (${prev_n} eligible history row(s) today)"
     fi
+    if [ "$uri" = "/api/rooms/{id}/slots" ] && [ -n "$SLOTS_NOTE" ]; then
+        # Say out loud what the probes actually hit, so nobody reads this row as mixed load.
+        detail="$detail, $SLOTS_NOTE"
+    fi
     ROWS="$ROWS$uri	$ms	$budget	$status	$count_int	$detail"$'\n'
 done
 
@@ -375,7 +410,10 @@ append_history
     printf '   只取同日：本机实测同形状两次压测差 <=10%%，跨天能差到 36%%，那是机器的状态不是构建。\n'
     printf '   冒烟末尾的固定探针让 `/api/users/me`、`/api/rooms/{id}/slots`、`/api/reservations/my`、\n'
     printf '   `/api/notifications/my` 每轮各得 30 笔（`PERF_PROBE_COUNT` 可调；多给 10 笔是因为抓取间隔 15s，\n'
-    printf '   最后一批常赶不上快照前那次抓取），这四行真判回归；`/api/auth/login`（5 次/分钟·每 IP）与\n'
+    printf '   最后一批常赶不上快照前那次抓取），这四行真判回归。时段那行会轮换 2~3 个有未来时段的房间，\n'
+    printf '   并在说明里附窗口内的 `slot-remain cache hits / back-to-source` 比例（`seatflow_slot_remain_cache_*`\n'
+    printf '   计数器）——只打一个房间时首笔之后全是缓存命中，读成"混合负载"是错的。\n'
+    printf '   `/api/auth/login`（5 次/分钟·每 IP）与\n'
     printf '   `POST /api/reservations`（10 次/分钟 + 每日限约）不去凑数，因为它们够到门槛的唯一办法是绕过限流\n'
     printf '   或伪造预约。个位数样本的 P95 抖动本来就大于 20%%，之前一次误报（+28.8%%）就是这么来的。\n'
     printf '3. **绝对差死区**：过了百分比阈值还不够，绝对差要 `>= MIN_REGRESSION_MS`（默认 %s 毫秒，设 0 关闭）\n' "$MIN_REGRESSION_MS"

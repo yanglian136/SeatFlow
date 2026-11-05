@@ -305,6 +305,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
   - *回归比对*要求本轮与基线轮都 `>= MIN_SAMPLES`（默认 20），否则显示 `regression check skipped (< 20 samples)`。
     两轮各几笔请求时，估计量自身的抖动就大于 20%——第 9 步第一次报的那个 `+28.8%` FAIL 就是这么来的假警。
 - **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的四种读**各打 30 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me`、`GET /api/rooms/{id}/slots?date=`、`GET /api/reservations/my`、`GET /api/notifications/my`；给 30 而不是 20，是因为 `increase()` 只算已抓取的增量，最后一批常赶不上快照前那次 15s 抓取。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到门槛只有绕过限流一条路，那一行继续只判绝对预算。
+- **时段探针轮换 2~3 个房间，快照说明列写清缓存命中比例**：30 笔全打在同一房间时，第一笔把 Redis 余量缓存填热，之后全是命中，那一行量的其实是"热缓存读"而不是现场分布。现在 `perf_traffic` 从库里取最多 `PERF_PROBE_ROOMS`（默认 3）个"有未来时段的房间+日期"配对，按请求序号轮转；`perf-snapshot.sh` 把窗口内的 `seatflow_slot_remain_cache_hits_total / ..._misses_total` 增量附在该行说明里（实测形如 `slot-remain cache 216 hits / 40 back-to-source in window`），以后谁把这行当混合负载读都会看见这句话。轮换是**被检查守着**的：模板里把房间写死成 `/rooms/7/slots` 会破坏"路径推导的模式 == 声明的模式"这条不变量，`check-perf-uris.sh` 直接判红。
 - **绝对差死区是探针逼出来的**：这四行进入回归比对后，第一次门禁就报四行全红（`+117%`、`+109%`、`+60%`、`+53%`）。原因是那一轮 `src/test` 变了 → 镜像重建 → 应用容器被替换，探针量到的是冷 JIT + 空连接池 + 冷余量缓存。同一份代码连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms：**每一步都过 20%，但最大只有 15.7ms**。所以判定改成"百分比 + 绝对差"两条都过才红，`MIN_REGRESSION_MS=0` 可退回只看百分比；双向验过：同一份伪造基线（16ms/10ms）下，死区 50ms 时两行显示 `within 50ms dead band (+4.1ms / +16.5ms)` 且退出 0，把死区降到 2ms 后同一批读数立刻 `regression over 20% and 2ms` 且退出 1。压测尺度（P95 秒级）上 50ms 只占 1.7%，不会掩盖真回归。
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
 - **只有真测出来的行才能当基线**：历史里的行要状态是 `PASS`/`FAIL`、同尺度、同日、样本达标才会被算进中位数；`SKIP`、`carried forward`、薄样本与旧格式行一律排除，全被排除时显示 `no comparable baseline (N eligible history row(s) today)`。tsv 的第 5 列 `samples` 就是为这个判断存在的。
@@ -312,7 +313,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 - uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
 - **两条流量尺度分开存基线**：`PROM_SCALE`（默认 `smoke`）决定读哪一路序列，基线文件也跟着分开——门禁读 `docs/test-reports/perf-snapshot.tsv`，压测读 `perf-snapshot-load.tsv`。拿 100ms 的冒烟行去和 4000ms 的压测行互相当基线不是"回退"，是两个实验。序列上的 `scale` 标签由 `monitoring/prometheus.yml` 打（`app:8080 → smoke`，压测 JVM `host.docker.internal:18082 → load`）。
 - `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
-- 产物：`perf-snapshot.md`（人看的表）、`perf-snapshot.tsv`（最近一轮，滚动覆盖）与 `perf-snapshot-history.tsv`（追加式历史，判定读它；滚动保留最近 `SNAPSHOT_HISTORY_KEEP=400` 行），都随仓库提交，历史 diff 即趋势。
+- 产物：`perf-snapshot.md`（人看的表）、`perf-snapshot.tsv`（最近一轮，滚动覆盖）与 `perf-snapshot-history.tsv`（追加式历史，判定读它）。历史是**行**封顶而不是轮：每轮写 6 行，`SNAPSHOT_HISTORY_KEEP` 默认 60，也就是约十轮门禁的记录；中位数需要每个 uri 至少有几行合格记录，跑到只剩 `of 1 run(s)` 就该把它调大。三份都随仓库提交（历史留在仓库才能跨机比对，代价是每轮门禁都会产生一次 diff），只写合格（`PASS`/`FAIL`）的行。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
 
 ### 压测历史可比较
@@ -428,6 +429,7 @@ SMOKE_WAIT_EXPIRE=1 bash scripts/smoke-container.sh  # 夜间档，含真实超�
 - 任一步失败即停止并打印已完成步骤的 PASS/FAIL 与耗时；退出码非 0。
 - 步骤里包含“只有 `seatflow-admin` 发布宿主端口”的运行期断言，专门拦 dev 覆盖文件被误用到生产启动这种回退。
 - **`SMOKEUSERA` / `SMOKEUSERB` 是冒烟脚本自管的固定账号，不是脏数据，别手删**：注册限流是 3 次/小时/IP，删号后下一次门禁要么等窗口、要么直接红。脚本本身有自愈——先登录、失败才注册，所以账号在时不消耗注册额度；清理时会复位它们的 `violation_count/ban_until` 与每日/待签到计数键，并断言残留为 0。
+- **同一次复位现在在开头也做一次**（`reset_smoke_account_state`）：上一轮如果在断言中途被 Ctrl-C 或引擎打断，结尾的清理不会跑，于是封禁与计数被留给下一次。而封禁**不拦登录**——实测照样拿到 323 字符的 token——只在下单时返回 `30008`（这条由冒烟既有断言 `violation: banned booking refused with 30008` 守着），所以下一次门禁会表现为"预约接口坏了"。现在开头就复位并断言无残留，复位失败直接 `SMOKE FAIL (fixture accounts could not be reset)`；端到端验过：给 `SMOKEUSERA` 注入 `violation_count=2` + 7 天封禁后跑冒烟，开头复位把它清成 `vc=0 ban=null` 且整轮 PASS。
 - 分档：`SMOKE_FAST=1` 跳过"等调度器触发"这类时间断言（状态断言全留，约 83 秒）；`SMOKE_WAIT_EXPIRE=1` 额外验证真实超时取消（通过管理端动态规则把签到延后分钟数临时调到 1 分钟，跑完自动复原，约数分钟）；`bash scripts/verify-release.sh --fast` 走前者并跳过备份演练，适合 push 前自检。
 
 本机实测：full 档 `RELEASE VERIFY: PASS（390s）`；`--fast` 档两次分别 **285s / 319s**（构建与部署两步受 Docker 当时负载影响有 ±35s 抖动，集成阶段固定为 ~122-143s）。也就是说 fast 档实际约 **5 分钟**，不是我先前估的 3~4 分钟。冒烟 fast 子档 82s、full 139s；`SMOKE_WAIT_EXPIRE=1` 夜间档另需 ~278s。明细见验收记录。

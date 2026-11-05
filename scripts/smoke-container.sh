@@ -772,6 +772,32 @@ gateway_headers() {
     step "gateway security headers present"
 }
 
+render_probe_path() {
+    # render_probe_path <template> <index> -> a concrete request path, cycling ROOM_PAIRS for
+    # templates that carry PROBE_ROOM so consecutive probes walk different rooms.
+    # Diagnostics go to stderr and the caller does the counting: this runs inside $( ), where a
+    # fail() would print its reason but lose the FAILURES increment, i.e. the run still passes.
+    local tpl="$1" k="$2" pair
+    case "$tpl" in
+        *PROBE_*)
+            if [ "${#ROOM_PAIRS[@]}" -eq 0 ]; then
+                echo "perf traffic: '$tpl' needs a room to probe, but none was found" >&2
+                return 1
+            fi
+            pair="${ROOM_PAIRS[$(( k % ${#ROOM_PAIRS[@]} ))]}"
+            tpl="${tpl//PROBE_ROOM/${pair%% *}}"
+            tpl="${tpl//PROBE_DATE/${pair##* }}"
+            ;;
+    esac
+    case "$tpl" in
+        *PROBE_*)
+            echo "perf traffic: placeholder left unresolved in probe path '$tpl'" >&2
+            return 1
+            ;;
+    esac
+    printf '%s' "$tpl"
+}
+
 perf_traffic() {
     # scripts/perf-snapshot.sh only compares P95 with the previous snapshot once the window held
     # MIN_SAMPLES (20) requests for that uri; one smoke run left 1-10, so the light judged the
@@ -783,53 +809,56 @@ perf_traffic() {
     # 30 per uri, not 20: `increase()` can only count what Prometheus has already scraped (15s), and
     # the gate snapshots ~2s after the smoke ends, so the last batches of the burst can fall outside
     # the visible delta. Measured at 20 the rows landed 14~32 - under the bar for the uri fired third.
-    local n="${PERF_PROBE_COUNT:-30}" batch=4 uri room_id slot_date row left i code bad tmp fired
-    local -a PERF_URIS
+    local n="${PERF_PROBE_COUNT:-30}" batch=4 room_id slot_date row left i idx code bad tmp fired rendered
+    local -a ROOM_PAIRS=() PERF_TPL=()
     [ "$n" -gt 0 ] || return 0
-    # A room with a future slot date, so the probes measure the real payload rather than an empty
-    # list; `date` is a required parameter. The Smoke rooms created earlier in this run still exist
-    # because cleanup has not run yet.
-    row="${PERF_PROBE_ROOM:-$(mysql_sql "SELECT CONCAT(s.room_id, ' ', DATE_FORMAT(s.slot_date, '%Y-%m-%d')) FROM time_slot s JOIN room r ON r.id = s.room_id WHERE r.status = 1 AND s.slot_date >= CURDATE() ORDER BY s.slot_date, s.id LIMIT 1")}"
-    room_id="${row%% *}"
-    slot_date="${row##* }"
-    if [ -z "$room_id" ] || [ "$room_id" = "$row" ] || [ -z "$slot_date" ]; then
+    # Rooms to rotate the slots probe over, each with a date that actually has slots. `date` is a
+    # required parameter, and the Smoke rooms created earlier in this run still exist because
+    # cleanup has not run yet.
+    # Rotation matters for what the number means: 30 probes against one room warm the Redis remain
+    # cache on the first request and the rest are cache hits, so the row measured "hot cache read",
+    # not the mixed load the endpoint actually serves. Cycling 2-3 rooms keeps a miss in every pass.
+    if [ -n "${PERF_PROBE_ROOM:-}" ]; then
+        ROOM_PAIRS=("$PERF_PROBE_ROOM")
+    else
+        while IFS= read -r row; do
+            [ -n "$row" ] && ROOM_PAIRS+=("$row")
+        done < <(mysql_sql "SELECT room_date FROM (SELECT CONCAT(s.room_id, ' ', DATE_FORMAT(s.slot_date, '%Y-%m-%d')) AS room_date FROM time_slot s JOIN room r ON r.id = s.room_id WHERE r.status = 1 AND s.slot_date >= CURDATE() GROUP BY s.room_id, s.slot_date ORDER BY s.slot_date, s.room_id LIMIT ${PERF_PROBE_ROOMS:-3}) t")
+    fi
+    if [ "${#ROOM_PAIRS[@]}" -eq 0 ]; then
         fail "perf traffic: no bookable room/date to probe, the snapshot cannot judge /api/rooms/{id}/slots"
         return 1
     fi
     # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
     # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
     # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.
-    local -a PERF_URIS=()
-    local path
-    while IFS= read -r path; do
-        [ -n "$path" ] || continue
-        case "$path" in
-            # A room-requiring probe with no bookable room cannot be fired. Without this guard the
-            # placeholder survives substitution and every probe on that uri 404s - and the burst
-            # still reports a plausible "N of M requests" failure that points at the endpoint.
-            *PROBE_ROOM*) [ -n "$room_id" ] || { fail "perf traffic: no room to probe, cannot build '$path'"; return 1; } ;;
-        esac
-        path="${path//PROBE_ROOM/$room_id}"
-        path="${path//PROBE_DATE/$slot_date}"
-        case "$path" in
-            *PROBE_*) fail "perf traffic: placeholder left unresolved in probe path '$path'"; return 1 ;;
-        esac
-        PERF_URIS+=("$path")
+    while IFS= read -r row; do
+        [ -n "$row" ] && PERF_TPL+=("$row")
     done < <(perf_probe_paths)
     tmp="$(mktemp)"
-    for uri in "${PERF_URIS[@]}"; do
+    fired=0
+    idx=0
+    while [ "$idx" -lt "${#PERF_TPL[@]}" ]; do
         left="$n"
         while [ "$left" -gt 0 ]; do
             for i in 1 2 3 4; do
                 [ "$left" -gt 0 ] || break
                 left=$((left - 1))
+                # A fresh counter per request, so consecutive probes walk the room list instead of
+                # hammering one room 30 times.
+                rendered="$(render_probe_path "${PERF_TPL[$idx]}" "$fired")" || {
+                    fail "perf traffic: could not render the probe path '${PERF_TPL[$idx]}'"
+                    return 1
+                }
+                fired=$((fired + 1))
                 {
-                    code="$($CURL -o /dev/null -s -w '%{http_code}' "$API$uri" -H "Authorization: Bearer $TOK_A")"
+                    code="$($CURL -o /dev/null -s -w '%{http_code}' "$API$rendered" -H "Authorization: Bearer $TOK_A")"
                     printf '%s\n' "$code" >>"$tmp"
                 } &
             done
             wait
         done
+        idx=$((idx + 1))
     done
     bad="$(grep -cv '^200$' "$tmp" 2>/dev/null)"
     bad="${bad:-0}"
@@ -839,17 +868,23 @@ perf_traffic() {
         fail "perf traffic: $bad of $fired probe requests did not answer HTTP 200"
         return 1
     fi
-    step "perf traffic: $n probes each (4 at a time) for ${#PERF_URIS[@]} read uris, $fired requests in total"
+    step "perf traffic: $n probes each (4 at a time) for ${#PERF_TPL[@]} read uris over ${#ROOM_PAIRS[@]} room(s), $fired requests in total"
 }
 
-cleanup_redis_counters() {
-    # The Lua fast-path enforces daily/pending/duplicate counters in Redis, and cancelling a
-    # reservation does NOT return those counts. Remove the smoke accounts' own counters so the
-    # next run starts from the same state, otherwise the gate would fail only on a re-run.
-    local uids uid
+reset_smoke_account_state() {
+    # Put the three fixture accounts back into the state the assertions assume: no daily/pending/
+    # duplicate counters in Redis, no violation count, no ban.
+    # Why this also runs at the START: a run that aborted before cleanup leaves a banned account
+    # behind, and a ban does not block login - it blocks booking with 30008. So the next run fails
+    # inside flow_basic looking like a broken endpoint. Same reasoning as the password-constant
+    # self-heal: reset the fixture up front instead of only tidying up at the end.
+    local uids uid left
     uids="$(mysql_sql "SELECT id FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C')")"
     [ -z "$uids" ] && return 0
     for uid in $uids; do
+        case "$uid" in
+            '' | *[!0-9]*) continue ;;
+        esac
         redis_cmd "--scan --pattern \"seatflow:user:daily:$uid:*\"" | tr -d '\r' | while read -r k; do
             [ -n "$k" ] && redis_cmd "del \"$k\"" >/dev/null
         done
@@ -858,16 +893,29 @@ cleanup_redis_counters() {
         done
         redis_cmd "del seatflow:user:pending:$uid" >/dev/null
     done
+    # A late cancel inside the free-cancel window records a violation, and three violations ban the
+    # account for 7 days. Clearing the violation rows alone left `ban_until` set, which made the
+    # very next run fail with 30008 - reset the account state, not just the audit rows.
+    mysql_sql "UPDATE user SET violation_count=0, ban_until=NULL WHERE student_no IN ('$USER_A','$USER_B','$USER_C');" >/dev/null
+    left="$(mysql_sql "SELECT COUNT(*) FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C') AND (ban_until IS NOT NULL OR violation_count>0)")"
+    if [ "${left:-0}" != "0" ]; then
+        fail "smoke accounts still flagged after reset: $left row(s) banned or carrying violations"
+        return 1
+    fi
+    return 0
+}
+
+cleanup_redis_counters() {
+    # The Lua fast-path enforces daily/pending/duplicate counters in Redis, and cancelling a
+    # reservation does NOT return those counts. Remove the smoke accounts' own counters so the
+    # next run starts from the same state, otherwise the gate would fail only on a re-run.
+    reset_smoke_account_state || return 1
     # The smoke registers two students on its first run; registration is limited per hour per
     # IP, so without clearing its own window the gate could only run once an hour. This only
     # affects the local demo stack and runs after every assertion has already passed.
     redis_cmd "--scan --pattern \"seatflow:limit:register:*\"" | tr -d '\r' | while read -r k; do
         [ -n "$k" ] && redis_cmd "del \"$k\"" >/dev/null
     done
-    # A late cancel inside the free-cancel window records a violation, and three violations ban
-    # the account for 7 days. Clearing the violation rows alone left `ban_until` set, which made
-    # the very next run fail with 30008 - reset the account state, not just the audit rows.
-    mysql_sql "UPDATE user SET violation_count=0, ban_until=NULL WHERE student_no IN ('$USER_A','$USER_B','$USER_C');" >/dev/null
     # Drop the per-slot remain counters for slots this run deleted, so no dead keys accumulate.
     local sid
     for sid in "${SLOT_IDS[@]}"; do
@@ -926,6 +974,13 @@ pick_base || { echo "SMOKE FAIL (stack unreachable)"; exit 1; }
 for c in seatflow-app seatflow-redis seatflow-mysql seatflow-admin; do
     require_running "$c" || { echo "SMOKE FAIL"; exit 1; }
 done
+
+# Up front, next to the password-constant self-heal: an aborted earlier run can leave these
+# accounts banned, and a ban surfaces as 30008 on the first booking - not as a login error - so
+# without this the next gate reads like the reservation endpoint broke overnight. Failing here is
+# deliberate: every later assertion assumes an unflagged account.
+reset_smoke_account_state || { echo "SMOKE FAIL (fixture accounts could not be reset)"; exit 1; }
+step "smoke accounts' counters, violations and bans reset before the flows"
 
 if admin_token; then
     TOK_A="$(register_and_login "$USER_A")" || TOK_A=""

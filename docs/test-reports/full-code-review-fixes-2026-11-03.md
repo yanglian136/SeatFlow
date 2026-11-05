@@ -880,3 +880,55 @@ RELEASE VERIFY: PASS  (total 376s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 ```
 
 中位数基线此时已在跑：四行探针分别是 `median 20.4ms of 4 run(s) (-26.5%)`、`27.2ms (-18.7%)`、`29.8ms (-13.1%)`、`23.6ms (-7.6%)`。
+
+## 36. 探针轮换房间、封号在开头复位、历史按行封顶（2026-11-05，V2.7 最后一条）
+
+### 1. 时段探针不再只打一个房间
+
+30 笔全落在同一房间时，第一笔把 Redis 余量缓存填热，之后 29 笔都是命中——那一行量的是"热缓存读"，不是现场分布。`perf_traffic` 现在从库里取最多 `PERF_PROBE_ROOMS`（默认 3）个"有未来时段的房间 + 日期"配对，按请求序号取模轮转：
+
+```
+[smoke] perf traffic: 30 probes each (4 at a time) for 4 read uris over 3 room(s), 120 requests in total
+```
+
+`perf-snapshot.sh` 同时查窗口内 `seatflow_slot_remain_cache_hits_total` / `..._misses_total` 的增量，附到该行说明里，读的人不会再把它当混合负载：
+
+```
+/api/rooms/{id}/slots  18.0ms  33 样本  median 23.6ms of 5 run(s) (-23.7%),
+                         slot-remain cache 216 hits / 40 back-to-source in window
+```
+
+轮换不是靠自觉：模板里把房间写死就破坏了"路径推导的模式 == 声明的模式"这条不变量。实测注入 `/rooms/7/slots` → `FAIL: ... records under '/api/rooms/7/slots', but the entry claims '/api/rooms/{id}/slots'`，退出 1。
+
+**关于这个数字的两点诚实说明**：连着两轮读到同样的 `216 / 40`，我先怀疑是取到陈旧值。两次原始返回是 `216.87558781004785` 与 `216.87026034958924`——小数位不同，说明它是随 5 分钟窗口滚动实时计算的，只是每轮窗口里都恰好只有一次同样确定性的冒烟负载；显示层做了取整，所以看起来"一模一样"。我另外试图用 12 次额外时段读把它推高来证伪，但那批请求因为**我自己脚本里的引号写错**（在单引号包裹的 `sh -c` 里又用了 `\"`）导致房间号为空、打到 `/rooms//slots`，所以"数值没动"是测试无效，不能当结论——这台机器上这类引号已经第三次咬到我了。
+
+### 2. 封号与计数在开头也复位一次
+
+`reset_smoke_account_state` 从 `cleanup_redis_counters` 里抽出来，开头与结尾各跑一次；开头那次还断言"复位后没有账号仍带封禁或违约"，做不到就整轮终止：
+
+```
+[smoke] smoke accounts' counters, violations and bans reset before the flows
+SMOKE FAIL (fixture accounts could not be reset)      ← 复位失败时的样子
+```
+
+为什么必须在开头：上一轮被 Ctrl-C 或引擎打断时结尾清理不跑，封禁就留给下一次；而封禁**不拦登录**——实测 `violation_count=2 + ban_until=+7d` 的账号照样拿到 323 字符 token——只在下单时返回 `30008`（这条由冒烟既有断言 `violation: banned booking refused with 30008` 守着，本轮没有重造一次封号下单的场景，所以引用出处而不是自称新测）。现场表现就是"预约接口坏了"，而真正坏的只是夹具状态。端到端验过：注入 `vc=2 + ban=2026-11-12` → 跑冒烟 → `vc=0 ban=null` 且 `SMOKE PASS`。
+
+### 3. 历史行数封顶 60，只写合格行
+
+`SNAPSHOT_HISTORY_KEEP` 从 400 降到 60，并说清它是**行**而不是轮：每轮 6 行，所以约十轮门禁的记录；中位数需要每个 uri 有几行合格记录，若报告常出现 `of 1 run(s)` 就该调大。追加时只写 `PASS`/`FAIL` 的行，`SKIP` 与零样本不可信行不入历史。裁剪实测：临时把 `SNAPSHOT_HISTORY_KEEP=8` 指到副本文件上跑一轮 → 结果正好保留 8 行。
+
+### 4. 验收
+
+```
+static checks (secrets + compose)  PASS  17s   含 perf uri sync passed (4 probed, 2 budget-only)
+image build                        PASS  10s
+deploy + health                    PASS  18s   [lane=smoke]
+published ports                    PASS   3s
+container smoke                    PASS 150s   含 4 uri × 30 笔、3 个房间轮转、开头复位
+perf snapshot (P95 budgets)        PASS  27s   [lane=smoke]
+RELEASE VERIFY: PASS  (total 228s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only]
+```
+
+本轮只改 shell 与文档，没有 Java/前端文件变动，所以按 README 的档位口径跑 `--smoke-only`；`[43 tests]` / `[32 tests]` 的实测值来自改动前那一次 `--fast`（PASS 376s），未冒充本轮所跑。
+
+四行探针的回归比对此时都基于 5 行历史中位数：`-21.7%`、`-23.7%`、`-24.3%`、`-25.7%`。
