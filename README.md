@@ -201,7 +201,7 @@
 
 - 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
 - 端口：生产 Compose 只发布管理端 `8081` 且绑定 `127.0.0.1`（基础 HTTP 与 TLS 覆盖一致），MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑 `127.0.0.1`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
-- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；两者都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
+- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存、Compose `secrets:` 引用的文件是否都存在且未被跟踪（管理员那份必须指向 `.container`）；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；`bash scripts/check-perf-uris.sh` 检查冒烟探针列表与快照判定列表是不是同一份来源。都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
 - TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
@@ -297,6 +297,8 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 ```
 
 - 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot-history.tsv` 里**最近 `SNAPSHOT_REGRESSION_N`（默认 5）行合格记录的中位数**比对（不再是"上一轮那一个数"），回退超过 20% **且绝对差 ≥ `MIN_REGRESSION_MS`（默认 50 毫秒）** 才判红。合格 = 状态 `PASS`/`FAIL`、同尺度、**同一 UTC 日**、样本 `>= MIN_SAMPLES`；这与 `run-jmeter.sh` 的中位数口径一致。历史文件在首次使用时会把现有 `perf-snapshot.tsv` 收养为自己的第一行。
+- **有读数但零样本 = 不可信行**：容器刚重建时 micrometer 计数器是从零开始的，窗口里可能只落进一次抓取，于是 `histogram_quantile()` 给出一个数而 `increase()` 数出 0 笔（冷车道实测出现过 `PASS + 32.7ms + 0 样本`）。这类行现在**既不判红也不写进历史**，按"本轮无样本"处理：沿用上一轮数值、样本记 0、标注 `p95 read 32.7ms but the window counted 0 requests; untrustworthy, value carried forward`。历史文件因此只含真判过的行，越滚越干净。
+- **测试数量为 0 直接判红**：`unit tests PASS 50s [43 tests]` 这个数字现在只朝一个方向可信——若哪天某个 profile 又把 surefire 跳过，阶段照样返回 0 而计数会是 `[0 tests]`，所以两个阶段都加了反向断言："阶段成功但一条结果都没写"就是失败，并提示去查 `skipTests` / `TEST_SKIPPED_BY_PROFILE`。
 - 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或整轮无样本（不给结论）。
 - **两条检查对样本量的要求不一样**（本机实测：没有固定探针时一轮完整冒烟每个 uri 只有 1~10 笔，一轮压测 39~47 笔）：
   - *绝对预算*有样本就判定——个位数样本的 P95 近似"最慢那一笔"，仍能抓到接口本身变慢；
@@ -334,12 +336,14 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 ```bash
 SWEEP=full bash scripts/test-slot-window.sh        # 时刻矩阵，约 5s / 1792 例
 bash scripts/test-schema-migration.sh              # schema.sql 改了哪条约束、迁移脚本跟没跟上
+bash scripts/check-perf-uris.sh                    # 冒烟探针列表 == 快照判定列表
 bash scripts/calibrate-perf-thresholds.sh          # 用实测噪声带回答阈值该是多少
 ```
 
 - `scripts/lib-slot-window.sh` 把时段窗口算成纯函数（`future_grid <步长> <想要点数> <至少几个点> [伪造 now]`），冒烟三条"相对现在"的链路都用它；批量接口拒绝 `endTime <= startTime`（`30014`），跨零点的窗口就是这么炸的。
 - `scripts/test-slot-window.sh` 对 22:40~00:40 逐分钟、23:55~00:05 逐 5 秒、并额外跑一遍"昨天同一刻"，断言五条不变量：① 窗口头与 `endTime` 同一天；② 至少领先 120s；③ `head % step == 0`（栅格对齐）；④ 点数够该链路消费（提醒 1、超时 2、违约 4）；⑤ 领先不超过**实测上限**（全量扫描两天、13 秒步长得 reminder 1320s、violation 1620s、expire 1020s、single 720s，断言值各留一档余量）。已反向验证两次会红：去掉 `(room - 1) / step` 的 `-1` → 42 例判红并打印出错窗口；把上限写成我自推的 `count*step+120` → 立刻在 23:50 的 `single-slot-head` 上判红（实测 600s > 420s），说明矩阵卡的是真实行为而不是我的推测。
 - 这个矩阵跑在 `verify-release.sh` 的**静态阶段**（`SWEEP=fast`，约 1.5s），三档验收都覆盖；纯 bash 不碰 Docker 与网络。
+- **探针与快照共用一份清单**：`scripts/lib-perf-uris.sh` 里每条写成 `"<micrometer 模式>|<请求路径>"`，冒烟只 `perf_probe_paths` 取路径打，快照只 `perf_snapshot_uris` 取模式判。此前两边各存一份手写列表，不一致时要么打了不查、要么查了永远没样本，而且**没有任何退出码会报这件事**。`scripts/check-perf-uris.sh` 双向盯：路径推导出的模式必须等于声明的模式（`{roomId}` 这类写错的模式以前就是让该行永远 `SKIP`）、模式不得重复、标成"只判预算"的 uri 不得同时是探针目标、两个消费方必须走共享清单而不是把 `URIS_DEFAULT=(...)` / `PERF_URIS=(...)` 再硬编码回去。反例逐个验过：把模式改成 `/api/rooms/{roomId}/slots` → `records under ... but the entry claims ...`；给快照塞回硬编码数组 → `hardcodes URIS_DEFAULT ... again`；把一个只判预算的 uri 加进探针 → `listed as budget-only AND as a probe - pick one`；重复一条 → `duplicate pattern`。都退出 1。
 - 冒烟本身还会用**伪造时钟**打一次真接口：把模拟 23:20 / 23:50 得到的两种窗口（当天裁剪、次日顺延）交给批量接口，断言各自建成（实测 `created:6` 与 `created:10`），而旧代码那种 `23:50 -> 00:40` 直接返回 `30014`。深夜那条分支不再只能等真到深夜才被发现。
 - `calibrate-perf-thresholds.sh` 按 `threads×capacity` 分组算"偏离中位数"与"两两相差"，再列出 Prometheus 各 uri 在窗口内的真实样本数。当前实测：压测两两相差 ≤8.1%、偏离中位数 ≤4.0%（每组仅 2 行，只能当下界）；快照侧一轮冒烟每 uri 只有 1~15 笔。所以 20% 约为实测噪声带的 2.5 倍、`MIN_SAMPLES=20` 在冒烟档位会跳过回归比对——**这两个数现在是"有数据但样本薄"，不是拍脑袋，也不是已校准定论**；等每组攒到 ≥5 行再按同一脚本重算。
 
@@ -728,6 +732,9 @@ SeatFlow/
 │   ├── seed-demo.sh              # 演示数据（Demo 房 / demo 账号），PURGE=1 清除
 │   ├── lib-admin-auth.sh         # 冒烟/seed 共用的管理员登录（含首登强制改密轮换）
 │   ├── lib-slot-window.sh        # 纯函数：把"从现在起 n 个栅格点"算成同一天的时段窗口
+│   ├── lib-perf-uris.sh          # 探针路径与 micrometer 模式的唯一来源（冒烟与快照共用）
+│   ├── check-perf-uris.sh        # 两份列表必须同源：模式错、重复、硬编码回潮都判红
+│   ├── lib-test-counts.sh        # 从 surefire/failsafe 汇总数本次真正执行的用例数
 │   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
 │   ├── test-schema-migration.sh  # schema.sql 的约束/索引改动必须有对应迁移步骤（门禁静态阶段跑）
 │   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）

@@ -187,6 +187,9 @@ static_checks() {
     # only gets exercised at whatever minute the run happens to start - which is how a window
     # straddling midnight stayed invisible until someone verified a release at 23:1x.
     SWEEP=fast bash scripts/test-slot-window.sh || return 1
+    # Same idea for the perf side: the smoke's probe list and the snapshot's judged list must stay
+    # the same list. Cheap, fork-free, and it catches the drift no exit code would ever show.
+    bash scripts/check-perf-uris.sh || return 1
     # ~3s. schema.sql only runs on an empty data directory, so a constraint added after the first
     # release silently does not exist on the volume the stack is actually serving - a fresh-volume
     # integration test stays green while the deployed system keeps the old rule.
@@ -201,6 +204,13 @@ unit_tests() {
     tc_marker
     mvn -B -ntp -q test || return 1
     STEP_DETAIL="$(tc_count "$ROOT/target/surefire-reports") tests"
+    # The count is only trustworthy one way: if a profile starts skipping surefire again, the stage
+    # still exits 0 and the summary would cheerfully read "[0 tests]". Zero means nothing ran.
+    if [ "${STEP_DETAIL%% *}" -eq 0 ]; then
+        echo "unit tests: the stage succeeded but surefire wrote no results - nothing was executed" >&2
+        echo "            check that no profile sets skipTests, and that target/surefire-reports exists" >&2
+        return 1
+    fi
 }
 
 integration_tests() {
@@ -208,6 +218,11 @@ integration_tests() {
     tc_marker
     bash scripts/test-integration.sh || return 1
     STEP_DETAIL="$(tc_count "$ROOT/target/failsafe-reports") tests"
+    if [ "${STEP_DETAIL%% *}" -eq 0 ]; then
+        echo "integration tests: the stage succeeded but failsafe wrote no results - nothing was executed" >&2
+        echo "                  check TEST_SKIPPED_BY_PROFILE in scripts/test-integration.sh" >&2
+        return 1
+    fi
 }
 
 build_images() {

@@ -51,10 +51,16 @@ MIN_SAMPLES="${MIN_SAMPLES:-20}"
 MIN_REGRESSION_MS="${MIN_REGRESSION_MS:-50}"
 # An array, not a space-separated string: unquoted expansion of "/api/rooms/{id}/slots ..."
 # lets bash brace-expand the list and silently corrupts two entries.
-# These are micrometer uri *patterns*, read from Prometheus' own /api/v1/label/uri/values. The
-# placeholder text comes from the mapping, so the slots path is {id} here; querying {roomId}, as an
-# earlier revision did, matches nothing and the row is SKIP forever.
-URIS_DEFAULT=("/api/users/me" "/api/rooms/{id}/slots" "/api/reservations/my" "/api/notifications/my" "/api/reservations" "/api/auth/login")
+# The set itself lives in scripts/lib-perf-uris.sh, shared with the smoke's probe burst - the two
+# lists used to be hand-maintained copies and drifted out of step. scripts/check-perf-uris.sh keeps
+# them honest, including the rule that a {roomId} pattern matches nothing and would leave the row
+# SKIP forever.
+# shellcheck source=scripts/lib-perf-uris.sh
+. "$ROOT/scripts/lib-perf-uris.sh"
+URIS_DEFAULT=()
+while IFS= read -r default_uri; do
+    [ -n "$default_uri" ] && URIS_DEFAULT+=("$default_uri")
+done < <(perf_snapshot_uris)
 if [ -n "${URIS:-}" ]; then
     URIS_ARRAY=()
     for u in $URIS; do URIS_ARRAY+=("$u"); done
@@ -185,6 +191,13 @@ append_history() {
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status count detail; do
         [ -z "$uri" ] && continue
+        # Only judged rows go into the history. A SKIP row is either a carried-forward placeholder
+        # or an untrustworthy zero-sample reading; storing it would grow the file without ever being
+        # eligible as a baseline.
+        case "$status" in
+            PASS | FAIL) : ;;
+            *) continue ;;
+        esac
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "${PROM_SCALE:-all}" "$uri" "$ms" "$status" "$count" >> "$HIST"
     done
     # Trim to the newest HISTORY_KEEP data rows: the file is a rolling window, not an archive.
@@ -244,16 +257,28 @@ for uri in "${URIS_ARRAY[@]}"; do
     prev="$(printf '%s\n' "$prev_list" | median_value)"
     prev_n="$(printf '%s\n' "$prev_list" | grep -c .)"
 
-    if [ -z "$raw" ] || [ "$raw" = "NaN" ]; then
+    if [ -z "$raw" ] || [ "$raw" = "NaN" ] || [ "$count_int" -eq 0 ]; then
         SKIPPED=$((SKIPPED + 1))
         # Do not lose the baseline just because this window happened to be quiet: carry the last
         # value forward, with a 0 sample count so the next run knows it is a placeholder and must
         # not compare against it.
+        # A count of 0 with a real quantile is its own case: right after the container is recreated
+        # the micrometer counters start from nothing, one scrape lands in the window, and
+        # histogram_quantile() happily returns a number for a delta that increase() counts as zero
+        # (measured on the cold lane: PASS, 32.7ms, 0 samples). Judging that would let a window with
+        # no counted request turn the light red, so it is treated as no data at all.
         carry="$(last_row_value "$uri")"
-        if [ -n "$carry" ] && [ "$carry" != "NaN" ]; then
-            ROWS="$ROWS$uri	$carry	$budget	SKIP	0	carried forward from the previous snapshot (no samples in ${WINDOW})"$'\n'
+        if [ "$count_int" -eq 0 ] && [ -n "$raw" ] && [ "$raw" != "NaN" ]; then
+            note="p95 read $(awk -v s="$raw" 'BEGIN { printf "%.1f", s * 1000 }')ms but the window counted 0 requests; untrustworthy, value carried forward"
+        elif [ "$count_int" -eq 0 ]; then
+            note="no samples in ${WINDOW}"
         else
-            ROWS="$ROWS$uri	NaN	$budget	SKIP	0	no samples in ${WINDOW}"$'\n'
+            note="carried forward from the previous snapshot (no samples in ${WINDOW})"
+        fi
+        if [ -n "$carry" ] && [ "$carry" != "NaN" ]; then
+            ROWS="$ROWS$uri	$carry	$budget	SKIP	0	$note"$'\n'
+        else
+            ROWS="$ROWS$uri	NaN	$budget	SKIP	0	$note"$'\n'
         fi
         continue
     fi
@@ -362,7 +387,9 @@ append_history
     printf '   所以车道体现在文件上，不体现在序列上。\n'
     printf '5. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
     printf '   `carried forward`；这类行、样本不足的行、`SKIP` 行与旧格式行都进不了基线。\n'
-    printf '6. 整轮都没有样本时不覆盖基线文件 `%s`，也不追加历史，直接以退出码 2 结束。\n' "${TSV#"$ROOT"/}"
+    printf '6. **有读数但窗口数出 0 笔**（容器刚重建、计数器从零开始、窗口里只有一次抓取）同样按无样本处理：\n'
+    printf '   不判红、不写进历史，数值沿用上一轮并标注 `untrustworthy, value carried forward`。\n'
+    printf '7. 整轮都没有样本时不覆盖基线文件 `%s`，也不追加历史，直接以退出码 2 结束。\n' "${TSV#"$ROOT"/}"
 } > "$MD"
 
 printf '%s' "$ROWS"

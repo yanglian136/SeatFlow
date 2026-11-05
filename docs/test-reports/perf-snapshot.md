@@ -1,6 +1,6 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-05 21:11:42 +0800
+- 生成时间：2026-11-05 21:57:19 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
 - 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
@@ -9,11 +9,11 @@
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 20.6 | 500 | PASS | 34 | budget 500ms, 34 samples, median 23.8ms of 2 run(s) (-13.4%) |
-| `/api/rooms/{id}/slots` | 27.5 | 500 | PASS | 33 | budget 500ms, 33 samples, median 30.8ms of 2 run(s) (-10.7%) |
-| `/api/reservations/my` | 32.2 | 500 | PASS | 32 | budget 500ms, 32 samples, median 38.4ms of 2 run(s) (-16.1%) |
-| `/api/notifications/my` | 22.2 | 500 | PASS | 34 | budget 500ms, 34 samples, median 30.4ms of 2 run(s) (-27.0%) |
-| `/api/reservations` | 106.3 | 500 | PASS | 11 | budget 500ms, 11 samples, regression check skipped (< 20 samples) |
+| `/api/users/me` | 15.0 | 500 | PASS | 67 | budget 500ms, 67 samples, median 20.4ms of 4 run(s) (-26.5%) |
+| `/api/rooms/{id}/slots` | 22.1 | 500 | PASS | 64 | budget 500ms, 64 samples, median 27.2ms of 4 run(s) (-18.7%) |
+| `/api/reservations/my` | 25.9 | 500 | PASS | 63 | budget 500ms, 63 samples, median 29.8ms of 4 run(s) (-13.1%) |
+| `/api/notifications/my` | 21.8 | 500 | PASS | 65 | budget 500ms, 65 samples, median 23.6ms of 4 run(s) (-7.6%) |
+| `/api/reservations` | 64.3 | 500 | PASS | 11 | budget 500ms, 11 samples, regression check skipped (< 20 samples) |
 | `/api/auth/login` | 242.7 | 500 | PASS | 3 | budget 500ms, 3 samples, regression check skipped (< 20 samples) |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。
@@ -42,4 +42,6 @@
    所以车道体现在文件上，不体现在序列上。
 5. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注
    `carried forward`；这类行、样本不足的行、`SKIP` 行与旧格式行都进不了基线。
-6. 整轮都没有样本时不覆盖基线文件 `docs/test-reports/perf-snapshot.tsv`，也不追加历史，直接以退出码 2 结束。
+6. **有读数但窗口数出 0 笔**（容器刚重建、计数器从零开始、窗口里只有一次抓取）同样按无样本处理：
+   不判红、不写进历史，数值沿用上一轮并标注 `untrustworthy, value carried forward`。
+7. 整轮都没有样本时不覆盖基线文件 `docs/test-reports/perf-snapshot.tsv`，也不追加历史，直接以退出码 2 结束。

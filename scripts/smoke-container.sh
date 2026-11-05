@@ -27,6 +27,8 @@ ADMIN_PASSWORD_FILE="${ADMIN_PASSWORD_FILE:-admin_password.container.txt}"
 . "$ROOT/scripts/lib-admin-auth.sh"
 # shellcheck source=scripts/lib-slot-window.sh
 . "$ROOT/scripts/lib-slot-window.sh"
+# shellcheck source=scripts/lib-perf-uris.sh
+. "$ROOT/scripts/lib-perf-uris.sh"
 KEEP_DATA="${KEEP_DATA:-0}"
 # SMOKE_FAST=1  - skip assertions that only prove a scheduler eventually fires (reminder scan).
 #                 State assertions (booking, counters, waitlist promotion, check-in) all stay.
@@ -794,9 +796,26 @@ perf_traffic() {
         fail "perf traffic: no bookable room/date to probe, the snapshot cannot judge /api/rooms/{id}/slots"
         return 1
     fi
-    # The four reads `scripts/perf-snapshot.sh` can safely judge: plain GETs with a student token,
-    # none of them covered by RateLimitInterceptor, so firing 20 of each violates no limit.
-    PERF_URIS=("/users/me" "/rooms/$room_id/slots?date=$slot_date" "/reservations/my" "/notifications/my")
+    # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
+    # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
+    # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.
+    local -a PERF_URIS=()
+    local path
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        case "$path" in
+            # A room-requiring probe with no bookable room cannot be fired. Without this guard the
+            # placeholder survives substitution and every probe on that uri 404s - and the burst
+            # still reports a plausible "N of M requests" failure that points at the endpoint.
+            *PROBE_ROOM*) [ -n "$room_id" ] || { fail "perf traffic: no room to probe, cannot build '$path'"; return 1; } ;;
+        esac
+        path="${path//PROBE_ROOM/$room_id}"
+        path="${path//PROBE_DATE/$slot_date}"
+        case "$path" in
+            *PROBE_*) fail "perf traffic: placeholder left unresolved in probe path '$path'"; return 1 ;;
+        esac
+        PERF_URIS+=("$path")
+    done < <(perf_probe_paths)
     tmp="$(mktemp)"
     for uri in "${PERF_URIS[@]}"; do
         left="$n"

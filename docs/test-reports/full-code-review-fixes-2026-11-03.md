@@ -813,3 +813,70 @@ RELEASE VERIFY: PASS  (total 384s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 冷车道另有一次真实门禁记录：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` → PASS 202s，`deploy + health PASS 17s [lane=cold]`、`perf snapshot PASS 22s [lane=cold]`，产物 `perf-snapshot-cold.{tsv,md}` 与 `perf-snapshot-cold-history.tsv`。
 
 至此 README/文档里已经没有"人记得的测试数量"，P95 红绿灯也不再被单一异常窗口牵着走。
+
+## 35. 探针与快照同源、零用例判红、零样本行不可信（2026-11-05，V2.7 收尾）
+
+### 1. `scripts/lib-perf-uris.sh`：两份列表合成一份
+
+冒烟要打的请求路径与快照要判的 micrometer 模式此前各写各的，不一致时"打了不查"或"查了永远没样本"都**不会让任何退出码变红**。现在一条声明同时给出两侧：
+
+```
+"/api/rooms/{id}/slots|/rooms/PROBE_ROOM/slots?date=PROBE_DATE"
+        模式（快照判）              路径（冒烟打，占位符运行时替换）
+```
+
+`scripts/check-perf-uris.sh` 挂在 `verify-release.sh` 的静态阶段（与时刻矩阵、schema 迁移同步检查并列），规则与反例逐个验过：
+
+| 注入的反例 | 检查输出 | 退出 |
+| --- | --- | --- |
+| 模式写成 `/api/rooms/{roomId}/slots`（历史上真犯过） | `'/rooms/PROBE_ROOM/slots?date=PROBE_DATE' records under '/api/rooms/{id}/slots', but the entry claims ...` | 1 |
+| 把 `URIS_DEFAULT=(...)` 硬编码回快照里 | `scripts/perf-snapshot.sh hardcodes URIS_DEFAULT ... instead of deriving it` | 1 |
+| 将只判预算的 `/api/auth/login` 也列为探针 | `'…' is listed as budget-only AND as a probe - pick one` | 1 |
+| 重复一条探针 | `duplicate pattern '/api/users/me'` | 1 |
+| 正常状态 | `perf uri sync passed (4 probed, 2 budget-only)` | 0 |
+
+冒烟侧另有一条运行时守卫：路径里残留未解析的 `PROBE_*` 就当场 FAIL 并把那条路径打出来。注入 `/reservations/PROBE_UNKNOWN` 实测：
+
+```
+[smoke] FAIL: perf traffic: placeholder left unresolved in probe path '/reservations/PROBE_UNKNOWN'
+SMOKE FAIL (1 step(s) failed)
+```
+
+**这一轮我自己的反例测试有两次是无效的**，值得记下来免得下次也这样：第一次用 `s|"/api/reservations/my"|...|` 做 sed，`|` 与列表分隔符撞车，什么都没改，"检查通过"其实是因为文件原封未动；第二次给 `/users/me` 的 query 里塞 `PROBE_ROOM`，而 `derive_pattern` 会剥掉 query，那条路径本来就该等价于 `/api/users/me`——检查不报是**正确行为**，我误当成漏检。两次都是"看退出码不看输出"才会犯的错，所以每条反例现在都要求看到具体的 FAIL 文案。
+
+### 2. `[0 tests]` 现在判红
+
+数量只朝一个方向可信：若某个 profile 又把 surefire 跳过，阶段照样返回 0，摘要会变成 `unit tests PASS 45s [0 tests]`。两个阶段都加了反向断言：
+
+```
+unit tests: the stage succeeded but surefire wrote no results - nothing was executed
+            check that no profile sets skipTests, and that target/surefire-reports exists
+```
+
+实测门禁仍是 `[43 tests]` / `[32 tests]`，非零路径没被误伤。
+
+### 3. 有读数但窗口数出 0 笔 = 不可信行
+
+冷车道出现过 `PASS + 32.7ms + 0 样本`：容器刚重建时 micrometer 计数器从零开始，`rate()` 窗口里只落进一次抓取，`histogram_quantile()` 照样给出数而 `increase()` 数出 0 笔。现在这类行按"本轮无样本"处理——不判红、**不写进历史**、数值沿用上一轮并标注：
+
+```
+p95 read 32.7ms but the window counted 0 requests; untrustworthy, value carried forward
+```
+
+历史文件因此只存真判过的行；生成的 `perf-snapshot.md` 判定规则也补到 7 条，并重新跑了一轮冒烟+快照让产物与生成器一致（这条是上一轮"读生成文件"教训的直接延续：改了 footer 却不重生成，仓库里就会留着旧文案）。
+
+### 4. 最终验收
+
+```
+static checks (secrets + compose)  PASS  17s   含 perf uri sync passed (4 probed, 2 budget-only)
+unit tests                         PASS  45s   [43 tests]
+integration tests + gate           PASS 127s   [32 tests]
+image build                        PASS  11s
+deploy + health                    PASS  17s   [lane=smoke]
+published ports                    PASS   3s
+container smoke                    PASS 128s
+perf snapshot (P95 budgets)        PASS  25s   [lane=smoke]
+RELEASE VERIFY: PASS  (total 376s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+中位数基线此时已在跑：四行探针分别是 `median 20.4ms of 4 run(s) (-26.5%)`、`27.2ms (-18.7%)`、`29.8ms (-13.1%)`、`23.6ms (-7.6%)`。
