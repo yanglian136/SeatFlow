@@ -1,7 +1,7 @@
 uri	p95_ms	budget_ms	status	samples	note
-/api/users/me	12.3	500	PASS	34	budget 500ms, 34 samples, median 15.7ms of 5 run(s) (-21.7%)
-/api/rooms/{id}/slots	18.0	500	PASS	33	budget 500ms, 33 samples, median 23.6ms of 5 run(s) (-23.7%), slot-remain cache 216 hits / 40 back-to-source in window
-/api/reservations/my	19.6	500	PASS	32	budget 500ms, 32 samples, median 25.9ms of 5 run(s) (-24.3%)
-/api/notifications/my	16.5	500	PASS	34	budget 500ms, 34 samples, median 22.2ms of 5 run(s) (-25.7%)
+/api/users/me	14.3	500	PASS	34	budget 500ms, 34 samples, median 15ms of 5 run(s) (-4.7%)
+/api/rooms/{id}/slots	21.8	500	PASS	33	budget 500ms, 33 samples, median 22.1ms of 5 run(s) (-1.4%), slot-remain cache 174 hits / 35 back-to-source in window
+/api/reservations/my	21.7	500	PASS	32	budget 500ms, 32 samples, median 25.2ms of 5 run(s) (-13.9%)
+/api/notifications/my	24.6	500	PASS	34	budget 500ms, 34 samples, median 21.8ms of 5 run(s) (+12.8%)
 /api/reservations	64.3	500	PASS	11	budget 500ms, 11 samples, regression check skipped (< 20 samples)
-/api/auth/login	200.2	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)
+/api/auth/login	242.7	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)

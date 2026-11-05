@@ -83,16 +83,16 @@ LANE_SUFFIX=""
 [ "$LANE" = "smoke" ] || LANE_SUFFIX="-$LANE"
 TSV="${SNAPSHOT_TSV:-$REPORT_DIR/perf-snapshot$LANE_SUFFIX.tsv}"
 MD="${SNAPSHOT_MD:-$REPORT_DIR/perf-snapshot$LANE_SUFFIX.md}"
-# Append-only history, one row per uri per run. The regression baseline is the median of the last
-# N eligible rows, not the single previous run: one anomalous window (a cold container, a busy disk)
-# used to become the yardstick for the next three. run-jmeter.sh has judged on medians all along;
-# this makes the snapshot side consistent with it.
-HIST="${SNAPSHOT_HISTORY:-${TSV%.tsv}-history.tsv}"
+# Append-only history, one file per UTC day. A single rolling file capped the trend at
+# SNAPSHOT_HISTORY_KEEP rows total - a few hours of running the gate several times a day - while a
+# per-day file keeps a full day of runs, keeps each diff small and local, and leaves older days as
+# the trend. The regression baseline still reads only today's file, which is the same-day rule the
+# measurements demanded (two runs of one shape differ <=10% within a day, up to 36% across days).
+HIST="${SNAPSHOT_HISTORY:-${TSV%.tsv}-history-$(date -u +%Y-%m-%d).tsv}"
 REGRESSION_N="${SNAPSHOT_REGRESSION_N:-5}"
-# Row cap, not run cap: one run writes ${#URIS_ARRAY[@]} rows (currently 6), so 60 rows is about ten
-# gate runs of history. The median wants at least a couple of eligible rows per uri, so this is the
-# floor of usefulness, not a comfortable window - raise it if regression judgements start reporting
-# "of 1 run(s)" too often.
+# Rows kept per day file, not runs: one run writes ${#URIS_ARRAY[@]} rows (currently 6), so 60 rows
+# is about ten gate runs on the same day. Raising it only matters if you run the gate far more often
+# than that; the median needs a handful of eligible rows, not hundreds.
 HISTORY_KEEP="${SNAPSHOT_HISTORY_KEEP:-60}"
 # Which traffic scale to read. Every series carries a `scale` label added by monitoring/prometheus.yml
 # ("smoke" for the Compose container, "load" for the JVM run-jmeter.sh drives). PROM_SCALE="" reads
@@ -345,8 +345,9 @@ for uri in "${URIS_ARRAY[@]}"; do
     else
         detail="$detail, no comparable baseline (${prev_n} eligible history row(s) today)"
     fi
-    if [ "$uri" = "/api/rooms/{id}/slots" ] && [ -n "$SLOTS_NOTE" ]; then
-        # Say out loud what the probes actually hit, so nobody reads this row as mixed load.
+    if [ "$uri" = "$PERF_SLOTS_PATTERN" ] && [ -n "$SLOTS_NOTE" ]; then
+        # Bound to the declared pattern, not to a copy of the string here: scripts/check-perf-uris.sh
+        # fails if the probe set stops containing it, so this row can no longer lose its note silently.
         detail="$detail, $SLOTS_NOTE"
     fi
     ROWS="$ROWS$uri	$ms	$budget	$status	$count_int	$detail"$'\n'

@@ -27,6 +27,25 @@ PERF_THIN_URIS=(
     "/api/auth/login"
 )
 
+# The micrometer pattern for the slot query, declared once because two other places have to agree
+# on it: perf-snapshot.sh attaches the cache-hit ratio note to exactly this row (a hot-cache read
+# must not be read as mixed load), and scripts/check-perf-uris.sh asserts the probe set contains
+# exactly one "/slots" pattern and that it is this one. A literal in each file would drift silently.
+PERF_SLOTS_PATTERN="/api/rooms/{id}/slots"
+
+# How many probe entries target a slots path. Zero means the cache note vanished without anybody
+# noticing; more than one makes "the hot-cache row" ambiguous.
+perf_slots_pattern_count() {
+    local entry pattern n=0
+    for entry in "${PERF_PROBES[@]}"; do
+        pattern="${entry%%|*}"
+        case "$pattern" in
+            */slots) n=$((n + 1)) ;;
+        esac
+    done
+    printf '%s' "$n"
+}
+
 perf_probe_patterns() {
     local entry
     for entry in "${PERF_PROBES[@]}"; do

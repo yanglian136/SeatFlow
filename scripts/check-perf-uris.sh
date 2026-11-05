@@ -88,9 +88,23 @@ while IFS= read -r pattern; do
     fi
 done < <(perf_probe_patterns)
 
+# 6. The cache-ratio note is attached to one specific row. Bind it to a declared pattern and keep
+#    that declaration honest: exactly one "/slots" probe, it is the declared one, and the snapshot
+#    compares against the variable rather than a copy of the string.
+slots_count="$(perf_slots_pattern_count)"
+if [ "$slots_count" -ne 1 ]; then
+    fail "$LIB: expected exactly 1 slots probe for the cache note, found $slots_count"
+fi
+if ! printf '%s\n' "$(perf_probe_patterns)" | grep -qxF "$PERF_SLOTS_PATTERN"; then
+    fail "$LIB: PERF_SLOTS_PATTERN='$PERF_SLOTS_PATTERN' is not among the probe patterns"
+fi
+if ! grep -q 'PERF_SLOTS_PATTERN' "$SNAP"; then
+    fail "$SNAP binds the cache note to a literal instead of PERF_SLOTS_PATTERN"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     printf '\nperf uri sync FAILED\n'
     exit 1
 fi
-printf '\nperf uri sync passed (%d probed, %d budget-only)\n' \
-    "${#PERF_PROBES[@]}" "${#PERF_THIN_URIS[@]}"
+printf '\nperf uri sync passed (%d probed, %d budget-only, cache note bound to %s)\n' \
+    "${#PERF_PROBES[@]}" "${#PERF_THIN_URIS[@]}" "$PERF_SLOTS_PATTERN"

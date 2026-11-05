@@ -829,6 +829,19 @@ perf_traffic() {
         fail "perf traffic: no bookable room/date to probe, the snapshot cannot judge /api/rooms/{id}/slots"
         return 1
     fi
+    # Rotation over a single room is the thing this burst exists to avoid: the first probe warms
+    # that room's remain cache and the other 29 are hits, so the row silently stops being
+    # representative. Today the pool is exactly the rooms this run created, so a flow losing its
+    # room would shrink it without any other assertion noticing.
+    min_rooms="${PERF_PROBE_MIN_ROOMS:-2}"
+    if [ "${#ROOM_PAIRS[@]}" -lt "$min_rooms" ]; then
+        if [ -n "${PERF_PROBE_ROOM:-}" ]; then
+            step "perf traffic: PERF_PROBE_ROOM pins one room, the slots row is a single-room warm-cache read by choice"
+        else
+            fail "perf traffic: rotation pool is ${#ROOM_PAIRS[@]} room(s) but needs $min_rooms - /api/rooms/{id}/slots would measure one room's warm cache, not a representative read"
+            return 1
+        fi
+    fi
     # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
     # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
     # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.

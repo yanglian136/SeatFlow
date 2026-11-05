@@ -1,20 +1,20 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-05 22:41:54 +0800
+- 生成时间：2026-11-05 23:16:06 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
-- 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history.tsv`）
+- 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history-2026-11-05.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
 
 - 判定：**PASS**（超预算或回退 0 项，无样本 0 项，样本过少未做回归比对 2 项）
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 12.3 | 500 | PASS | 34 | budget 500ms, 34 samples, median 15.7ms of 5 run(s) (-21.7%) |
-| `/api/rooms/{id}/slots` | 18.0 | 500 | PASS | 33 | budget 500ms, 33 samples, median 23.6ms of 5 run(s) (-23.7%), slot-remain cache 216 hits / 40 back-to-source in window |
-| `/api/reservations/my` | 19.6 | 500 | PASS | 32 | budget 500ms, 32 samples, median 25.9ms of 5 run(s) (-24.3%) |
-| `/api/notifications/my` | 16.5 | 500 | PASS | 34 | budget 500ms, 34 samples, median 22.2ms of 5 run(s) (-25.7%) |
+| `/api/users/me` | 14.3 | 500 | PASS | 34 | budget 500ms, 34 samples, median 15ms of 5 run(s) (-4.7%) |
+| `/api/rooms/{id}/slots` | 21.8 | 500 | PASS | 33 | budget 500ms, 33 samples, median 22.1ms of 5 run(s) (-1.4%), slot-remain cache 174 hits / 35 back-to-source in window |
+| `/api/reservations/my` | 21.7 | 500 | PASS | 32 | budget 500ms, 32 samples, median 25.2ms of 5 run(s) (-13.9%) |
+| `/api/notifications/my` | 24.6 | 500 | PASS | 34 | budget 500ms, 34 samples, median 21.8ms of 5 run(s) (+12.8%) |
 | `/api/reservations` | 64.3 | 500 | PASS | 11 | budget 500ms, 11 samples, regression check skipped (< 20 samples) |
-| `/api/auth/login` | 200.2 | 500 | PASS | 3 | budget 500ms, 3 samples, regression check skipped (< 20 samples) |
+| `/api/auth/login` | 242.7 | 500 | PASS | 3 | budget 500ms, 3 samples, regression check skipped (< 20 samples) |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。
 

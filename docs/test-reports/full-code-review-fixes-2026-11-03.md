@@ -932,3 +932,51 @@ RELEASE VERIFY: PASS  (total 228s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 本轮只改 shell 与文档，没有 Java/前端文件变动，所以按 README 的档位口径跑 `--smoke-only`；`[43 tests]` / `[32 tests]` 的实测值来自改动前那一次 `--fast`（PASS 376s），未冒充本轮所跑。
 
 四行探针的回归比对此时都基于 5 行历史中位数：`-21.7%`、`-23.7%`、`-24.3%`、`-25.7%`。
+
+## 37. 三处"会静默失效"的地方换成会说话的（2026-11-05，V2.7 完结）
+
+### 1. 缓存比例说明不再靠字面量挂着
+
+`perf-snapshot.sh` 原先用字面量 `/api/rooms/{id}/slots` 决定把 `slot-remain cache …` 附到哪一行——只要有人改了模式名，那句话就**没声没息地消失**，那行重新变回"没人知道它是热缓存读"。现在模式名唯一声明在 `lib-perf-uris.sh` 的 `PERF_SLOTS_PATTERN`，快照比较的是变量，`check-perf-uris.sh` 补三条断言：探针集合里 `/slots` 模式恰好一条、它就是声明那条、快照没有退回字面量。三条反例都先 `grep` 确认注入落地再跑（这一条是前几轮"假反例"教训的直接结果）：
+
+```
+(injection confirmed) OK  A -> rc=1, matched: is not among the probe patterns
+(injection confirmed) OK  B -> rc=1, matched: expected exactly 1 slots probe
+(injection confirmed) OK  C -> rc=1, matched: binds the cache note to a literal
+restore: perf uri sync passed (4 probed, 2 budget-only, cache note bound to /api/rooms/{id}/slots)
+```
+
+### 2. 轮换池不足 2 间就判红，不再悄悄退化
+
+轮换用的房间恰好是冒烟自己建的（本轮 3 间）。哪条流程少建一间，`/api/rooms/{id}/slots` 那行就退回"单房间热缓存"，而且没有任何断言会红。现在池小于 `PERF_PROBE_MIN_ROOMS`（默认 2）直接 FAIL，显式 `PERF_PROBE_ROOM` 钉住单房间时降级为提示（操作者知情）：
+
+```
+PERF_PROBE_MIN_ROOMS=99                                    → FAIL: rotation pool is 3 room(s) but needs 99 - … not a representative read   rc=1
+PERF_PROBE_MIN_ROOMS=99 PERF_PROBE_ROOM="1 2030-01-01"     → step: PERF_PROBE_ROOM pins one room, … by choice（池检查放行）
+                                                               随后 FAIL: 30 of 120 probe requests did not answer HTTP 200（那间房没有该日时段）
+```
+
+第二个用例顺带再次证明"非 200 就计数"的断言有效：30 笔打在不存在的房间/日期上全部被抓出。
+
+### 3. 历史从"单个滚动文件"改成"每天一个文件"
+
+`perf-snapshot-history.tsv` 按行封顶 60，等于每轮 6 行了十轮——一天跑几次门禁，趋势就只剩几小时。现在文件名带 UTC 日期（`perf-snapshot-history-2026-11-05.tsv`，冷车道 `perf-snapshot-cold-history-<日>.tsv`），**当天文件自成窗口**：中位数只读它（与"同日才可比"的实测口径天然一致），`SNAPSHOT_HISTORY_KEEP` 变成单个日文件的上限，旧日文件即趋势档案，每轮 diff 小而局部。已有的两份文件用 `git mv` 迁到当天名下，今天已经攒下的 18 行没有丢：
+
+```
+median 15ms of 5 run(s) (-4.7%)      /api/users/me
+median 22.1ms of 5 run(s) (-1.4%), slot-remain cache 174 hits / 35 back-to-source in window
+```
+
+### 4. 验收
+
+```
+static checks (secrets + compose)  PASS  18s   含 perf uri sync passed (…, cache note bound to /api/rooms/{id}/slots)
+image build                        PASS  11s
+deploy + health                    PASS  20s   [lane=smoke]
+published ports                    PASS   3s
+container smoke                    PASS 164s   开头复位 + 4 uri × 30 笔 over 3 room(s)
+perf snapshot (P95 budgets)        PASS  29s   [lane=smoke]，历史写入当天文件
+RELEASE VERIFY: PASS  (total 250s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only]
+```
+
+本轮无 Java/前端文件改动，跑 `--smoke-only` 档；单测/集成显示 SKIP 是档位行为，不是被跳过——两阶段的 `[43 tests] / [32 tests]` 实测记录在上面 §35（`--fast` PASS 376s）。
