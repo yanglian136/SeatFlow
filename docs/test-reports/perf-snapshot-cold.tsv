@@ -1,0 +1,7 @@
+uri	p95_ms	budget_ms	status	samples	note
+/api/users/me	23.6	500	PASS	33	budget 500ms, 33 samples, no comparable baseline (0 eligible history row(s) today)
+/api/rooms/{id}/slots	37.6	500	PASS	33	budget 500ms, 33 samples, no comparable baseline (0 eligible history row(s) today)
+/api/reservations/my	32.7	500	PASS	0	budget 500ms, 0 samples, regression check skipped (< 20 samples)
+/api/notifications/my	41.4	500	PASS	34	budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today)
+/api/reservations	317.6	500	PASS	9	budget 500ms, 9 samples, regression check skipped (< 20 samples)
+/api/auth/login	222.6	500	PASS	0	budget 500ms, 0 samples, regression check skipped (< 20 samples)

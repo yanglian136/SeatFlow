@@ -178,12 +178,18 @@ export TEST_ADMIN_PASSWORD="${TEST_ADMIN_PASSWORD:-Admin@123456}"
 export TEST_JWT_SECRET="integration-test-secret-change-me-0123456789abcdef"
 
 echo "Running integration tests..."
+# shellcheck source=scripts/lib-test-counts.sh
+. "$REPO_ROOT/scripts/lib-test-counts.sh"
+tc_marker
 set +e
 mvn -B -ntp -Pintegration verify
 MVN_EXIT=$?
 set -e
 
-echo "Integration test exit code: $MVN_EXIT"
+# Printed, not typed into the docs: the "N integration tests" figure in README drifted twice because
+# nothing ever derived it from the build.
+IT_COUNT="$(tc_count "$REPO_ROOT/target/failsafe-reports")"
+echo "Integration test exit code: $MVN_EXIT ($IT_COUNT integration tests executed)"
 
 # Credential/port-exposure gate: cheap, and catches config regressions the ITs cannot see.
 bash "$REPO_ROOT/scripts/check-secrets.sh" || MVN_EXIT=1

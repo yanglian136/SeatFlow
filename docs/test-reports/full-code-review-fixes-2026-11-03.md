@@ -739,3 +739,77 @@ RELEASE VERIFY: PASS  (total 349s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 快照四行探针全部参与回归比对且为绿：`/api/users/me` 16.4ms(34，`-13.7%`)、`/api/rooms/{id}/slots` 22.1ms(33，`+1.8%`)、`/api/reservations/my` 23.8ms(32，`-8.1%`)、`/api/notifications/my` 21.5ms(34，`-3.2%`)；`/api/reservations` 78.3ms(11 笔) 与 `/api/auth/login` 222.0ms(3 笔) 仍只判绝对预算。注意 `+1.8%` 那行：判定不是只会显示改善，涨上去也会照样算进比对，只是没过线。
 
 README 的测试数量口径一并纠偏：单测 35→**43**、集成 26→**32**（旧数字是历史值，脚本从没断言过它，所以一直是靠人肉记的——这是个会再次过期的写法，已在报告里记下）。
+
+## 34. 数量由机器报、基线换成中位数、冷启动单独一条道（2026-11-05，V2.7 完）
+
+### 1. 测试数量不再手写进文档
+
+新增 `scripts/lib-test-counts.sh`：数 surefire / failsafe 的 per-class 汇总（`Tests run: N`），并且**只数本次运行新写的报告**——先 `mktemp` 打时间戳，再 `find -newer`。不留时间戳的话，`mvn test` 不带 `clean` 时会把上一个已删除测试类的残留文件继续算进去。
+
+接线点与实测输出：
+
+```
+unit tests                         PASS  50s [43 tests]
+integration tests + gate           PASS 131s [32 tests]
+Integration test exit code: 0 (32 integration tests executed)
+```
+
+README 里"当前 35 个单元测试""当前 26 个集成用例"两处手写数字改成"数量见验收输出"。这两个常量此前已经错过（写 35 实为 43、写 26 实为 32），而且没有任何脚本断言过它们——本轮是靠人肉比对才发现的，所以把它交给机器。
+
+### 2. 回归基线：从"上一轮那一个数"改成历史中位数
+
+`perf-snapshot.sh` 每轮把六行追加进 `docs/test-reports/perf-snapshot-history.tsv`（`captured_at / scale / uri / p95_ms / status / samples`，滚动保留 `SNAPSHOT_HISTORY_KEEP=400` 行），判定读**最近 `SNAPSHOT_REGRESSION_N`（默认 5）行合格记录的中位数**。合格 = 状态 `PASS`/`FAIL`、同尺度、**同一 UTC 日**、样本 `>= MIN_SAMPLES`。同日这条直接沿用 `run-jmeter.sh` 已实测的口径（同形状同日差 <=10%，跨天能到 36%）。两侧口径此前是不一致的，现在对齐了。
+
+首次使用时把现有 `perf-snapshot.tsv` 的行**收养**为历史第一批，时间戳取该文件自己的 mtime——所以昨天留下的基线会被同日规则自然排除，不会假装是今天的读数。收养发生在**基线被覆盖之前**，否则第一条历史就是本轮自己。实测：
+
+```
+/api/users/me  20.6ms  34 样本  median 23.8ms of 2 run(s) (-13.4%)
+/api/rooms/{id}/slots  …        median 25.5ms of 2 run(s) (+5.5%)
+```
+
+### 3. 冷启动单独一条道（`PERF_LANE`）
+
+Prometheus 的 `scale` 是**按抓取目标**的静态 relabel，同一个进程没法既是 `smoke` 又是 `cold`，所以"按时间分道"只能体现在文件上：`PERF_LANE=cold` → 基线与历史都换成 `perf-snapshot-cold.tsv` / `-cold-history.tsv`，重建过容器那一轮只跟其它冷启动轮比。`deploy_stack` 用 `docker inspect` 的 `State.StartedAt` 判断容器是否 `COLD_WINDOW_S`（默认 180 秒）内新起，摘要行把 `lane=…` 打出来。
+
+这条判断**第一版是错的**，而且是"看起来正常"的错：
+
+```
+app container up for 28868s -> perf lane: smoke (warm)     ← 我刚重启过容器
+```
+
+`28868 ≈ 8 小时 + 68 秒`：我把 `State.StartedAt` 的小数部分用 `${started%.*}` 截掉了，连带截掉了结尾的 `Z`，`date -d` 遂按本地时区（Asia/Shanghai）解析，epoch 差 28800 秒。保留 `Z` 后同一条判断变成：
+
+```
+app container started 67s ago -> perf lane: cold
+```
+
+冷车道那一次的读数 `23.6 / 37.6ms`，而暖车道同一天是 `13~20ms` —— 这就是分道的理由。另外冷启动后计数器是新起的，序列在窗口里可能只被 scrape 到一次，`increase()` 会给出 0 样本（那一轮 `/api/reservations/my` 就是 `PASS + 32.7ms + 0 样本`），这类行按既有规则不能当基线。
+
+### 4. 我这轮写出来的三个缺陷，都不是退出码告诉我的
+
+三次都是"门禁全绿、产物是错的"，靠**读生成的文件**才发现：
+
+1. `median_value` 把空输入算成一个 0 值（`printf '%s\n' ""` 产生一行空行），于是所有行显示 `median 0ms of 0 run(s) (n/a%)`，还绕过了"无基线"分支。改成跳过空行。
+2. `seed_history` 原先在基线文件被覆盖之后才跑，收养到的是本轮自己的六行——历史第一份就是自己抄自己（日志里 12 行而不是 6+6 的差别就是这么来的）。移到判定循环之前。
+3. MD 生成里最后一条 `printf` 的参数比占位符多，POSIX printf 会**重复整条格式串**，于是规则 6 被印了两遍，第一遍把基线文件名印成 `50`。这个 bug 在上一轮就已经进了提交产物，本轮读 MD 时才发现；已修，规则 4~6 重写。
+
+另外保留一条判断说明：`2026-11-05T12:59:40Z` 那 6 行暖道历史，是时区 bug 还在时被误标成 warm 的真实读数（`/api/users/me` 27.4ms）。**我没有删它**——删掉不方便的历史记录正是让这类文件失去可信度的做法；它在 5 行中位数里只占一票，且死区本来就会吸收十几毫秒的抖动。
+
+### 5. 最终验收
+
+```
+static checks (secrets + compose)  PASS  14s
+unit tests                         PASS  50s   [43 tests]
+integration tests + gate           PASS 131s   [32 tests]
+image build                        PASS  10s
+deploy + health                    PASS  18s   [lane=smoke]
+published ports                    PASS   3s
+container smoke                    PASS 129s
+backup + restore drill             SKIP  -
+perf snapshot (P95 budgets)        PASS  25s   [lane=smoke]
+RELEASE VERIFY: PASS  (total 384s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+冷车道另有一次真实门禁记录：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` → PASS 202s，`deploy + health PASS 17s [lane=cold]`、`perf snapshot PASS 22s [lane=cold]`，产物 `perf-snapshot-cold.{tsv,md}` 与 `perf-snapshot-cold-history.tsv`。
+
+至此 README/文档里已经没有"人记得的测试数量"，P95 红绿灯也不再被单一异常窗口牵着走。

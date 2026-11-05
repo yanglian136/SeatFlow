@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Performance snapshot with a red/green budget check, read from Prometheus.
 #
-# Functional regressions already have a gate; this is the same idea for latency: every run writes
-# a machine-readable snapshot and compares it against the previous one, so "P95 got worse" is a
-# failing command rather than someone noticing in a dashboard weeks later.
+# Functional regressions already have a gate; this is the same idea for latency: every run writes a
+# machine-readable snapshot, appends it to a rolling history, and compares the current P95 with the
+# median of the recent eligible runs - so "P95 got worse" is a failing command rather than someone
+# noticing in a dashboard weeks later, and one weird window cannot become the yardstick.
 #
 # Usage:
 #   bash scripts/perf-snapshot.sh                                  # needs the observability overlay
@@ -11,12 +12,14 @@
 #   P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh                # tighten every uri
 #   MIN_SAMPLES=5 bash scripts/perf-snapshot.sh                    # judge on thinner traffic
 #   MIN_REGRESSION_MS=0 bash scripts/perf-snapshot.sh              # judge on percentage alone
+#   SNAPSHOT_REGRESSION_N=3 bash scripts/perf-snapshot.sh          # median over fewer past runs
+#   PERF_LANE=cold bash scripts/perf-snapshot.sh                  # own baseline + history file
 #   URIS="/api/users/me" bash scripts/perf-snapshot.sh             # narrow the set
 #
 # Exit codes: 0 = nothing over budget and no regression; 1 = budget breach or >PCT regression;
 #             2 = Prometheus unreachable, or no uri had any sample in the window (no verdict).
-#             Traffic thinner than MIN_SAMPLES still judges the budget, only the comparison with
-#             the previous snapshot is skipped and says so in the note.
+#             Traffic thinner than MIN_SAMPLES still judges the budget, only the comparison with the
+#             history is skipped and says so in the note.
 #
 # ASCII only on purpose: this runs under Git Bash on a zh-CN Windows host.
 set -uo pipefail
@@ -59,12 +62,28 @@ else
     URIS_ARRAY=("${URIS_DEFAULT[@]}")
 fi
 REPORT_DIR="$ROOT/docs/test-reports"
+# Which lane this measurement belongs to. Prometheus' `scale` label is a static per-target value, so
+# a *time*-based distinction (freshly recreated container vs warm one) cannot live in the series
+# labels - it lives here, as its own baseline and history file. verify-release.sh sets PERF_LANE=cold
+# when the deploy stage actually recreated the app container, so cold readings only compare against
+# other cold readings instead of becoming three runs of poisoned warm baseline.
+LANE="${PERF_LANE:-smoke}"
 # Overridable because two traffic scales share this script and must not poison each other's
 # baseline: the gate runs it on smoke-scale traffic (single-digit samples), run-jmeter.sh runs it
 # right after a load run (tens of samples). Comparing a 100ms smoke row with a 3400ms load row is
-# not a regression, it is a different experiment.
-TSV="${SNAPSHOT_TSV:-$REPORT_DIR/perf-snapshot.tsv}"
-MD="${SNAPSHOT_MD:-$REPORT_DIR/perf-snapshot.md}"
+# not a regression, it is a different experiment. The lane suffix stays empty for "smoke" so the
+# long-standing file names do not move.
+LANE_SUFFIX=""
+[ "$LANE" = "smoke" ] || LANE_SUFFIX="-$LANE"
+TSV="${SNAPSHOT_TSV:-$REPORT_DIR/perf-snapshot$LANE_SUFFIX.tsv}"
+MD="${SNAPSHOT_MD:-$REPORT_DIR/perf-snapshot$LANE_SUFFIX.md}"
+# Append-only history, one row per uri per run. The regression baseline is the median of the last
+# N eligible rows, not the single previous run: one anomalous window (a cold container, a busy disk)
+# used to become the yardstick for the next three. run-jmeter.sh has judged on medians all along;
+# this makes the snapshot side consistent with it.
+HIST="${SNAPSHOT_HISTORY:-${TSV%.tsv}-history.tsv}"
+REGRESSION_N="${SNAPSHOT_REGRESSION_N:-5}"
+HISTORY_KEEP="${SNAPSHOT_HISTORY_KEEP:-400}"
 # Which traffic scale to read. Every series carries a `scale` label added by monitoring/prometheus.yml
 # ("smoke" for the Compose container, "load" for the JVM run-jmeter.sh drives). PROM_SCALE="" reads
 # every instance, which mixes the scales - only use that when it is what you want.
@@ -105,22 +124,76 @@ samples_in_window() {
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
 }
 
-# The previous snapshot carries two things: the value and whether that value was ever measured.
-# Column 5 is the sample count of the window the value came from, so a row that was carried forward
-# or judged too quiet (count 0/low) cannot pose as a regression baseline.
-previous_ms() {
+# The regression baseline is the median of the recent eligible history rows for this uri, not the
+# single previous run. A row is eligible when it was judged (PASS/FAIL), came from the same scale,
+# was measured on the same UTC day, and carried at least MIN_SAMPLES requests - anything else
+# (carried forward, thin, skipped) would let a window with no real measurement set the yardstick.
+# Same-day only follows the measurement already documented for run-jmeter.sh: two runs of the same
+# shape on one day differ by <=10% here, the same shape across days by up to 36%. That band is the
+# machine's state, not the build's.
+history_values() {
+    # history_values <uri> -> up to REGRESSION_N recent eligible p95 values, oldest first
+    [ -f "$HIST" ] || return 0
+    awk -F '\t' -v uri="$1" -v scale="$PROM_SCALE" -v day="$(date -u +%Y-%m-%d)" \
+        -v min="$MIN_SAMPLES" -v n="$REGRESSION_N" '
+        NR > 1 && $3 == uri && substr($1, 1, 10) == day && ($5 == "PASS" || $5 == "FAIL") \
+            && $6 + 0 >= min && (scale == "" || $2 == scale) { print $4 }
+    ' "$HIST" | tail -n "$REGRESSION_N"
+}
+
+median_value() {
+    # median_value <- numbers on stdin -> the median (empty when there is nothing to sort). Blank
+    # lines are skipped: an empty history query arrives as one blank line, and counting it as a zero
+    # would invent a 0ms baseline.
+    awk '
+        /^[[:space:]]*$/ { next }
+        { a[++k] = $1 + 0 }
+        END {
+            if (k == 0) { exit }
+            for (i = 1; i <= k; i++)
+                for (j = i + 1; j <= k; j++)
+                    if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
+            if (k % 2) print a[(k + 1) / 2]
+            else printf "%.1f\n", (a[k / 2] + a[k / 2 + 1]) / 2
+        }'
+}
+
+last_row_value() {
+    # last_row_value <uri> -> the value sitting in the rolling baseline file right now. Used only to
+    # carry a measurement forward when this window has no samples of its own.
     [ -f "$TSV" ] || return 0
     awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $2 }' "$TSV" | head -1
 }
 
-previous_status() {
+seed_history() {
+    # Adopt the rows already in the baseline file so the very first run with a history has something
+    # to compare against. They are dated with that file's own mtime, so a baseline from yesterday is
+    # filtered out by the same-day rule instead of pretending to be fresh.
+    [ -f "$HIST" ] && return 0
     [ -f "$TSV" ] || return 0
-    awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $4 }' "$TSV" | head -1
+    local stamped
+    stamped="$(date -u -r "$TSV" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || stamped="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'captured_at\tscale\turi\tp95_ms\tstatus\tsamples\n' > "$HIST"
+    awk -F '\t' -v d="${stamped:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" -v s="${PROM_SCALE:-all}" '
+        NR > 1 && $1 != "" { printf "%s\t%s\t%s\t%s\t%s\t%s\n", d, s, $1, $2, $4, $5 }' "$TSV" >> "$HIST"
+    echo "history: seeded ${HIST#"$ROOT"/} from the previous baseline file"
 }
 
-previous_samples() {
-    [ -f "$TSV" ] || return 0
-    awk -F '\t' -v uri="$1" 'NR > 1 && $1 == uri { print $5 }' "$TSV" | head -1
+append_history() {
+    local now
+    [ -s "$HIST" ] || printf 'captured_at\tscale\turi\tp95_ms\tstatus\tsamples\n' > "$HIST"
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status count detail; do
+        [ -z "$uri" ] && continue
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "${PROM_SCALE:-all}" "$uri" "$ms" "$status" "$count" >> "$HIST"
+    done
+    # Trim to the newest HISTORY_KEEP data rows: the file is a rolling window, not an archive.
+    local total
+    total="$(grep -c . "$HIST" 2>/dev/null || printf '0')"
+    if [ "${total:-0}" -gt $((HISTORY_KEEP + 1)) ]; then
+        { head -1 "$HIST"; tail -n "$HISTORY_KEEP" "$HIST"; } > "$HIST.tmp" && mv "$HIST.tmp" "$HIST"
+    fi
+    echo "history: ${HIST#"$ROOT"/} now holds $(( $(grep -c . "$HIST") - 1 )) row(s)"
 }
 
 # Force a numeric comparison: awk compares two -v values as *strings* when one side is not a number,
@@ -152,6 +225,10 @@ FAILURES=0
 SKIPPED=0
 MEASURED=0
 THIN=0
+# Adopt the previous baseline file into the history before the first comparison runs, so the very
+# first snapshot with a history already has something honest to compare against. Doing it here (not
+# after the write) also keeps the seed from being this run's own numbers.
+seed_history
 for uri in "${URIS_ARRAY[@]}"; do
     raw="$(p95_seconds "$uri")"
     budget="$(budget_for "$uri")"
@@ -160,25 +237,19 @@ for uri in "${URIS_ARRAY[@]}"; do
         ""|NaN) count_int=0 ;;
         *) count_int="$(awk -v n="$count" 'BEGIN { printf "%.0f", n }')" ;;
     esac
-    # A previous row may only act as a regression baseline when it was itself judged from enough
-    # requests. Carried-forward rows (samples 0), thin rows and legacy 5-column rows are disqualified.
-    prev="$(previous_ms "$uri")"
-    prev_status="$(previous_status "$uri")"
-    prev_count="$(previous_samples "$uri")"
-    case "$prev_status" in
-        PASS|FAIL) : ;;
-        *) prev="" ;;
-    esac
-    if [ -z "$prev_count" ] || ! at_least "$prev_count" "$MIN_SAMPLES"; then
-        prev=""
-    fi
+    # Baseline = median of the recent eligible history rows. Eligibility (judged status, same scale,
+    # same UTC day, >= MIN_SAMPLES) is applied inside history_values, so a carried-forward placeholder
+    # or a too-quiet window can never set the yardstick.
+    prev_list="$(history_values "$uri")"
+    prev="$(printf '%s\n' "$prev_list" | median_value)"
+    prev_n="$(printf '%s\n' "$prev_list" | grep -c .)"
 
     if [ -z "$raw" ] || [ "$raw" = "NaN" ]; then
         SKIPPED=$((SKIPPED + 1))
         # Do not lose the baseline just because this window happened to be quiet: carry the last
         # value forward, with a 0 sample count so the next run knows it is a placeholder and must
         # not compare against it.
-        carry="$(previous_ms "$uri")"
+        carry="$(last_row_value "$uri")"
         if [ -n "$carry" ] && [ "$carry" != "NaN" ]; then
             ROWS="$ROWS$uri	$carry	$budget	SKIP	0	carried forward from the previous snapshot (no samples in ${WINDOW})"$'\n'
         else
@@ -204,7 +275,7 @@ for uri in "${URIS_ARRAY[@]}"; do
     elif [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
         delta="$(awk -v a="$ms" -v b="$prev" 'BEGIN { if (b <= 0) { print "n/a" } else { printf "%+.1f", (a - b) * 100 / b } }')"
         delta_ms="$(awk -v a="$ms" -v b="$prev" 'BEGIN { printf "%+.1f", a - b }')"
-        detail="$detail, previous ${prev}ms (${delta}%)"
+        detail="$detail, median ${prev}ms of ${prev_n} run(s) (${delta}%)"
         if [ "$delta" != "n/a" ] && awk -v d="$delta" -v p="$REGRESSION_PCT" 'BEGIN { exit !(d > p) }'; then
             # Over the percentage threshold: still needs the absolute dead band before it can be red.
             if awk -v d="$delta_ms" -v m="$MIN_REGRESSION_MS" 'BEGIN { exit !(d >= m) }'; then
@@ -216,7 +287,7 @@ for uri in "${URIS_ARRAY[@]}"; do
             fi
         fi
     else
-        detail="$detail, no comparable baseline"
+        detail="$detail, no comparable baseline (${prev_n} eligible history row(s) today)"
     fi
     ROWS="$ROWS$uri	$ms	$budget	$status	$count_int	$detail"$'\n'
 done
@@ -253,12 +324,15 @@ fi
 
 printf 'uri\tp95_ms\tbudget_ms\tstatus\tsamples\tnote\n' > "$TSV"
 printf '%s' "$ROWS" >> "$TSV"
+# Appended after judgement, so this run can never be its own baseline.
+append_history
 
 {
     printf '# 性能快照（Prometheus P95）\n\n'
     printf -- '- 生成时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
     printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`，回归最少样本 `%s`，绝对死区 `%sms`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT" "$MIN_SAMPLES" "$MIN_REGRESSION_MS"
-    printf -- '- 流量尺度：`scale=%s`（基线文件 `%s`，只与同一尺度的上一轮比对）\n' "${PROM_SCALE:-<all>}" "${TSV#"$ROOT"/}"
+    printf -- '- 流量尺度：`scale=%s`，车道 `%s`（基线 `%s`，历史 `%s`）\n' "${PROM_SCALE:-<all>}" "$LANE" "${TSV#"$ROOT"/}" "${HIST#"$ROOT"/}"
+    printf -- '- 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= %s** 的最近 %s 行的**中位数**（不再是"上一轮那一个数"）\n\n' "$MIN_SAMPLES" "$REGRESSION_N"
     printf -- '- 判定：**%s**（超预算或回退 %d 项，无样本 %d 项，样本过少未做回归比对 %d 项）\n\n' "$VERDICT" "$FAILURES" "$SKIPPED" "$THIN"
     printf '| uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n'
     printf '%s' "$ROWS" | while IFS=$'\t' read -r uri ms budget status count detail; do
@@ -270,26 +344,30 @@ printf '%s' "$ROWS" >> "$TSV"
     printf '\n判定规则（绝对预算看样本量、回归比对看样本量加绝对差，都是本机实测出来的）：\n\n'
     printf '1. **绝对预算**：窗口里有样本就判定。没有固定探针的 uri 在冒烟级流量下只有个位数样本，此时 P95\n'
     printf '   实际接近最慢一笔，仍然能抓到"接口本身变慢"，这也是这些行唯一的判定依据。\n'
-    printf '2. **回归比对**：本轮与上一轮都要 `>= MIN_SAMPLES`（默认 %s）。冒烟末尾的固定探针让\n' "$MIN_SAMPLES"
-    printf '   `/api/users/me`、`/api/rooms/{id}/slots`、`/api/reservations/my`、`/api/notifications/my` 每轮各得\n'
-    printf '   30 笔（`PERF_PROBE_COUNT` 可调；多给 10 笔是因为抓取间隔 15s，最后一批常赶不上快照前那\n'
-    printf '   次抓取），这四行真判回归；`/api/auth/login`（5 次/分钟·每 IP）与\n'
+    printf '2. **回归比对**：基线是**本车道历史里最近 %s 行合格记录的中位数**（`SNAPSHOT_REGRESSION_N`），不再是\n' "$REGRESSION_N"
+    printf '   "上一轮那一个数"——一次异常读数当三轮 yardstick 是这个判定最容易烂掉的方式，和 `run-jmeter.sh`\n'
+    printf '   的中位数口径对齐。合格 = 状态 `PASS`/`FAIL`、同尺度、**同一天（UTC）**、样本 `>= MIN_SAMPLES`（默认 %s）。\n' "$MIN_SAMPLES"
+    printf '   只取同日：本机实测同形状两次压测差 <=10%%，跨天能差到 36%%，那是机器的状态不是构建。\n'
+    printf '   冒烟末尾的固定探针让 `/api/users/me`、`/api/rooms/{id}/slots`、`/api/reservations/my`、\n'
+    printf '   `/api/notifications/my` 每轮各得 30 笔（`PERF_PROBE_COUNT` 可调；多给 10 笔是因为抓取间隔 15s，\n'
+    printf '   最后一批常赶不上快照前那次抓取），这四行真判回归；`/api/auth/login`（5 次/分钟·每 IP）与\n'
     printf '   `POST /api/reservations`（10 次/分钟 + 每日限约）不去凑数，因为它们够到门槛的唯一办法是绕过限流\n'
     printf '   或伪造预约。个位数样本的 P95 抖动本来就大于 20%%，之前一次误报（+28.8%%）就是这么来的。\n'
     printf '3. **绝对差死区**：过了百分比阈值还不够，绝对差要 `>= MIN_REGRESSION_MS`（默认 %s 毫秒，设 0 关闭）\n' "$MIN_REGRESSION_MS"
     printf '   才判红。同一份代码、同一套容器连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms，每一步都过\n'
     printf '   20%%，但最大也只有 15.7ms——那是 JIT、连接池与冷缓存，不是回归。这条死区是探针把这几行送进回归\n'
     printf '   比对之后才暴露出来的：之前样本不够、比对根本不跑，所以没人看见阈值在这个量级上过紧。\n'
-    printf '4. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
-    printf '   `carried forward`。\n'
-    printf '5. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'
-    printf '   `no comparable baseline`。\n'
-    printf '6. 整轮都没有样本时不覆盖基线文件 `%s`，直接以退出码 2 结束。\n' "${MIN_REGRESSION_MS}" "${TSV#"$ROOT"/}"
+    printf '4. **冷启动单列一条道**：`PERF_LANE=cold` 时基线与历史都换成 `perf-snapshot-cold.*`，重建过容器的\n'
+    printf '   那一轮只跟其它冷启动轮比。Prometheus 的 `scale` 是按抓取目标的静态标签，做不了"按时间分道"，\n'
+    printf '   所以车道体现在文件上，不体现在序列上。\n'
+    printf '5. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
+    printf '   `carried forward`；这类行、样本不足的行、`SKIP` 行与旧格式行都进不了基线。\n'
+    printf '6. 整轮都没有样本时不覆盖基线文件 `%s`，也不追加历史，直接以退出码 2 结束。\n' "${TSV#"$ROOT"/}"
 } > "$MD"
 
 printf '%s' "$ROWS"
 echo "uri=UNKNOWN: $UNKNOWN_NOTE"
-echo "wrote: ${MD#"$ROOT"/} and ${TSV#"$ROOT"/}"
+echo "wrote: ${MD#"$ROOT"/}, ${TSV#"$ROOT"/} and ${HIST#"$ROOT"/}"
 
 if [ "$MEASURED" -eq 0 ]; then
     exit 2

@@ -291,10 +291,12 @@ rate(jvm_gc_pause_seconds_sum[1m])
 bash scripts/perf-snapshot.sh                     # 默认查 6 个 uri，预算 500ms
 P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh    # 收紧预算
 MIN_SAMPLES=5 bash scripts/perf-snapshot.sh        # 允许在更薄的流量上做回归比对
+SNAPSHOT_REGRESSION_N=3 bash scripts/perf-snapshot.sh   # 中位数只取最近 3 行
+PERF_LANE=cold bash scripts/perf-snapshot.sh       # 另开一条道：自己的基线与历史
 WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 ```
 
-- 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% **且绝对差 ≥ `MIN_REGRESSION_MS`（默认 50 毫秒）** 才判红。
+- 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot-history.tsv` 里**最近 `SNAPSHOT_REGRESSION_N`（默认 5）行合格记录的中位数**比对（不再是"上一轮那一个数"），回退超过 20% **且绝对差 ≥ `MIN_REGRESSION_MS`（默认 50 毫秒）** 才判红。合格 = 状态 `PASS`/`FAIL`、同尺度、**同一 UTC 日**、样本 `>= MIN_SAMPLES`；这与 `run-jmeter.sh` 的中位数口径一致。历史文件在首次使用时会把现有 `perf-snapshot.tsv` 收养为自己的第一行。
 - 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或整轮无样本（不给结论）。
 - **两条检查对样本量的要求不一样**（本机实测：没有固定探针时一轮完整冒烟每个 uri 只有 1~10 笔，一轮压测 39~47 笔）：
   - *绝对预算*有样本就判定——个位数样本的 P95 近似"最慢那一笔"，仍能抓到接口本身变慢；
@@ -303,11 +305,12 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 - **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的四种读**各打 30 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me`、`GET /api/rooms/{id}/slots?date=`、`GET /api/reservations/my`、`GET /api/notifications/my`；给 30 而不是 20，是因为 `increase()` 只算已抓取的增量，最后一批常赶不上快照前那次 15s 抓取。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到门槛只有绕过限流一条路，那一行继续只判绝对预算。
 - **绝对差死区是探针逼出来的**：这四行进入回归比对后，第一次门禁就报四行全红（`+117%`、`+109%`、`+60%`、`+53%`）。原因是那一轮 `src/test` 变了 → 镜像重建 → 应用容器被替换，探针量到的是冷 JIT + 空连接池 + 冷余量缓存。同一份代码连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms：**每一步都过 20%，但最大只有 15.7ms**。所以判定改成"百分比 + 绝对差"两条都过才红，`MIN_REGRESSION_MS=0` 可退回只看百分比；双向验过：同一份伪造基线（16ms/10ms）下，死区 50ms 时两行显示 `within 50ms dead band (+4.1ms / +16.5ms)` 且退出 0，把死区降到 2ms 后同一批读数立刻 `regression over 20% and 2ms` 且退出 1。压测尺度（P95 秒级）上 50ms 只占 1.7%，不会掩盖真回归。
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
-- **沿用值不当回归基线**：只有上一轮那行本身是 `PASS`/`FAIL` 且样本达标，本轮才和它比；`SKIP`、样本不足的薄行、以及旧格式/损坏行一律显示 `no comparable baseline`。tsv 的第 5 列 `samples` 就是为此存在的。
+- **只有真测出来的行才能当基线**：历史里的行要状态是 `PASS`/`FAIL`、同尺度、同日、样本达标才会被算进中位数；`SKIP`、`carried forward`、薄样本与旧格式行一律排除，全被排除时显示 `no comparable baseline (N eligible history row(s) today)`。tsv 的第 5 列 `samples` 就是为这个判断存在的。
+- **冷启动单独一条车道**：`PERF_LANE=cold` 时基线与历史都换成 `perf-snapshot-cold.tsv` / `-cold-history.tsv`，重建过容器的那一轮只跟其它冷启动轮比，不再把十几毫秒的冷读数塞进 warm 基线。`verify-release.sh` 的部署阶段会读 `docker inspect` 的 `State.StartedAt`，容器是 180 秒内新起的就自动把这一轮标成 cold（摘要行显示 `[lane=cold]`）。之所以是文件级车道而不是 Prometheus 标签：`scale` 是**按抓取目标**的静态标签，做不了"按时间分道"。
 - uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
 - **两条流量尺度分开存基线**：`PROM_SCALE`（默认 `smoke`）决定读哪一路序列，基线文件也跟着分开——门禁读 `docs/test-reports/perf-snapshot.tsv`，压测读 `perf-snapshot-load.tsv`。拿 100ms 的冒烟行去和 4000ms 的压测行互相当基线不是"回退"，是两个实验。序列上的 `scale` 标签由 `monitoring/prometheus.yml` 打（`app:8080 → smoke`，压测 JVM `host.docker.internal:18082 → load`）。
 - `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
-- 产物：`docs/test-reports/perf-snapshot.md`（人看的表）与 `.tsv`（机器比对的基线），随仓库提交，diff 即趋势。
+- 产物：`perf-snapshot.md`（人看的表）、`perf-snapshot.tsv`（最近一轮，滚动覆盖）与 `perf-snapshot-history.tsv`（追加式历史，判定读它；滚动保留最近 `SNAPSHOT_HISTORY_KEEP=400` 行），都随仓库提交，历史 diff 即趋势。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
 
 ### 压测历史可比较
@@ -618,7 +621,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 mvn clean test
 ```
 
-当前 43 个单元测试全部通过：
+单元测试数量**由脚本自己报**（`verify-release.sh` 从 surefire 汇总统计，摘要行显示 `PASS 42s [43 tests]`），本文不再手写这个数字——它以前写着写着就过期了两次。覆盖范围：
 
 - JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验、`pwd`（待改密）声明往返
 - 鉴权拦截器：Bearer 认证、缺失/非法令牌、已登出令牌拒绝、无 `jti` 拒绝、待改密令牌的放行白名单、管理员路径拦截、CORS 预检
@@ -643,7 +646,7 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 32 个集成用例通过（`mvn -Pintegration verify` 汇总 `Tests run: 32, Failures: 0`），覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，**服务端登出（deny 键内容与 TTL、旧令牌 10002、重复登出、另一会话不受影响、删除 deny 键后令牌恢复）**，**首登强制改密（受限令牌只能读自己/改密/登出、原密码错误 20007、改密后旧令牌仍受限、重新登录恢复；管理员重置密码后学生被迫先改密）**，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+集成用例数量同样**由脚本自己报**：`test-integration.sh` 结束时打印 `Integration test exit code: 0 (N integration tests executed)`，`verify-release.sh` 的摘要行也带 `[N tests]`，都是从 failsafe 的 per-class 汇总里数出来的（只数本次运行新写的报告文件，所以删掉的测试类不会被上一次运行的残留算进来）。覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，**服务端登出（deny 键内容与 TTL、旧令牌 10002、重复登出、另一会话不受影响、删除 deny 键后令牌恢复）**，**首登强制改密（受限令牌只能读自己/改密/登出、原密码错误 20007、改密后旧令牌仍受限、重新登录恢复；管理员重置密码后学生被迫先改密）**，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 

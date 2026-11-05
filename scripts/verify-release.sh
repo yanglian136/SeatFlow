@@ -11,8 +11,13 @@ cd "$ROOT"
 SECRETS="$ROOT/secrets"
 # shellcheck source=scripts/lib-db-probe.sh
 . "$ROOT/scripts/lib-db-probe.sh"
+# shellcheck source=scripts/lib-test-counts.sh
+. "$ROOT/scripts/lib-test-counts.sh"
 SKIP_TESTS="${SKIP_TESTS:-0}"
 PERF_SNAPSHOT="${PERF_SNAPSHOT:-0}"
+# Which perf lane the snapshot step writes into; deploy_stack overwrites it with "cold" when the app
+# container was recreated in this run. See scripts/perf-snapshot.sh (PERF_LANE).
+PERF_LANE="smoke"
 JAVA_HOME="${JAVA_HOME:-}"
 MODE="full"
 case "${1:-}" in
@@ -34,6 +39,9 @@ esac
 START_MS="$(date +%s)"
 
 RESULTS=""
+# A step may publish one machine-derived detail (e.g. "43 tests"); run_step appends it to the
+# summary line so the table carries real numbers instead of a number someone typed into README.
+STEP_DETAIL=""
 
 add_result() {
     RESULTS="$RESULTS$1|$2|$3"$'\n'
@@ -41,20 +49,23 @@ add_result() {
 
 run_step() {
     local name="$1"; shift
-    local start end rc
+    local start end rc detail
     echo
     echo "==== $name ===="
     start="$(date +%s)"
+    STEP_DETAIL=""
     "$@"
     rc=$?
     end="$(date +%s)"
+    detail="$STEP_DETAIL"
+    STEP_DETAIL=""
     if [ $rc -eq 0 ]; then
-        add_result "$name" "PASS" "$((end - start))s"
+        add_result "$name" "PASS" "$((end - start))s${detail:+ [$detail]}"
     elif [ $rc -eq 99 ]; then
         # Convention for "this step could not judge anything" (e.g. no traffic to measure).
-        add_result "$name" "SKIP" "$((end - start))s"
+        add_result "$name" "SKIP" "$((end - start))s${detail:+ [$detail]}"
     else
-        add_result "$name" "FAIL" "$((end - start))s"
+        add_result "$name" "FAIL" "$((end - start))s${detail:+ [$detail]}"
         finish 1 "$name"
     fi
 }
@@ -187,12 +198,16 @@ unit_tests() {
     if [ -z "$JAVA_HOME" ] && [ -x "/d/Yang/bin/java" ]; then
         export JAVA_HOME="D:/Yang"
     fi
-    mvn -B -ntp -q test
+    tc_marker
+    mvn -B -ntp -q test || return 1
+    STEP_DETAIL="$(tc_count "$ROOT/target/surefire-reports") tests"
 }
 
 integration_tests() {
     [ "$SKIP_TESTS" = "1" ] && { echo "SKIP_TESTS=1"; return 0; }
-    bash scripts/test-integration.sh
+    tc_marker
+    bash scripts/test-integration.sh || return 1
+    STEP_DETAIL="$(tc_count "$ROOT/target/failsafe-reports") tests"
 }
 
 build_images() {
@@ -222,6 +237,30 @@ deploy_stack() {
     wait_healthy seatflow-app || return 1
     wait_healthy seatflow-admin || return 1
     echo "four containers healthy"
+    # The perf step compares against history, so it needs to know whether the process it measures is
+    # the same one that served the previous run. A freshly recreated container means cold JIT, empty
+    # pools and an empty remain cache - honest numbers, but not comparable with warm ones, and one
+    # such window used to become the yardstick for the next runs.
+    local started now_s since
+    started="$(timeout "$PROBE_TIMEOUT" docker inspect -f '{{.State.StartedAt}}' seatflow-app 2>/dev/null | tr -d '\r')"
+    PERF_LANE="smoke"
+    if [ -n "$started" ]; then
+        now_s="$(date +%s)"
+        # Keep the trailing Z: `date -d '2026-11-05T12:55:50'` is read as local time here, and the
+        # resulting 8-hour skew made every run look warm (measured: "up for 28868s" right after a
+        # restart).
+        since="$(date -d "$started" +%s 2>/dev/null)" || since=""
+        if [ -n "$since" ]; then
+            since=$((now_s - since))
+            if [ "$since" -lt "${COLD_WINDOW_S:-180}" ]; then
+                PERF_LANE="cold"
+                echo "app container started ${since}s ago -> perf lane: cold"
+            else
+                echo "app container up for ${since}s -> perf lane: smoke (warm)"
+            fi
+        fi
+    fi
+    STEP_DETAIL="lane=$PERF_LANE"
 }
 
 run_smoke() {
@@ -239,12 +278,13 @@ backup_and_drill() {
 # report SKIP. Enabling it turns latency regressions into a failing release step.
 perf_snapshot_stage() {
     local rc
-    bash scripts/perf-snapshot.sh
+    PERF_LANE="$PERF_LANE" bash scripts/perf-snapshot.sh
     rc=$?
     if [ "$rc" -eq 2 ]; then
         echo "no Prometheus or no samples in the window; nothing to judge"
         return 99
     fi
+    STEP_DETAIL="lane=$PERF_LANE"
     return "$rc"
 }
 
