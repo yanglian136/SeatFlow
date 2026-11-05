@@ -101,6 +101,32 @@ echo "up-demo: compose ${FILES[*]}"
 # MySQL first: an existing volume can predate the columns the current image expects.
 compose_up "start mysql/redis" "${FILES[@]}" up -d mysql redis || exit 1
 wait_healthy seatflow-mysql || exit 1
+
+# Re-assert the app account's password from the secret the container itself mounts. A volume is
+# initialised once, so rotating secrets/mysql_password.txt afterwards leaves the server holding the
+# old value while every new container gets the new one - the app then dies in Hikari with
+# "Access denied for user 'seatflow'" and the health wait times out. Reading the secret in-container
+# (not from the host) also means we align to what the server was given, exactly like migrate-db.sh.
+compose_reassert_app_user() {
+    timeout "$COMPOSE_TIMEOUT" docker exec -i seatflow-mysql sh -s <<'EOS'
+P=$(cat /run/secrets/mysql_password)
+R=$(cat /run/secrets/mysql_root_password)
+# The client's "Using a password" warning must not decide the exit status: under pipefail a
+# filtering grep returns 1 when mysql printed nothing, which reads as "the ALTER failed".
+if mysql -uroot -p"$R" -e "CREATE USER IF NOT EXISTS 'seatflow'@'%'; ALTER USER 'seatflow'@'%' IDENTIFIED BY '$P'; GRANT ALL PRIVILEGES ON \`seatflow\`.* TO 'seatflow'@'%'; FLUSH PRIVILEGES;" 2>/tmp/reassert.err; then
+    exit 0
+fi
+echo "re-assert failed:" >&2
+grep -vi 'using a password' /tmp/reassert.err >&2 || true
+exit 1
+EOS
+}
+if compose_reassert_app_user; then
+    echo "up-demo: app account password aligned with the mounted secret"
+else
+    echo "up-demo: WARNING - could not re-assert the 'seatflow' account; the app may fail to start" >&2
+fi
+
 bash scripts/migrate-db.sh || exit 1
 compose_up "up -d (all services)" "${FILES[@]}" up -d || exit 1
 

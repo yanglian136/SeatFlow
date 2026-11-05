@@ -538,3 +538,29 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 实测（真库，admin 会话）：`/slots?room=104&date=2026-11-06` → 选择框显示 `DemoHistoryRoom`、日期 `2026-11-06`、摘要"7 个时段 · 余量合计 140"、轴上 7 段；`?room=999999&date=not-a-date` → 双双回落到 103 与今天，页面正常出数；点选择框第二个房间 → URL 变成 `/slots?room=104`（今天不写 date）。
 
 顺带记一条操作层面的坑：给无头浏览器注入会话时，**`seatflow_admin_token` 和 `seatflow_admin_user` 必须一起写**——只写令牌时路由守卫因为本地没有 role 信息而把人弹回 `/login?redirect=...`，我一度以为令牌过期，白刷了两次。
+
+## 31. 补跑引擎侧四档：一路都是凭据漂移，不是代码问题（2026-11-05，#56 关闭）
+
+Docker Desktop 起来之后跑 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only`，第一次停在 container smoke，最终 **PASS**：
+
+```
+static checks (secrets + compose)  PASS  12s
+image build                        PASS  10s
+deploy + health                    PASS  16s
+published ports                    PASS   3s
+container smoke                    PASS 112s
+perf snapshot (P95 budgets)        PASS  15s
+RELEASE VERIFY: PASS  (total 171s)
+```
+
+快照读数：`/api/users/me` 16.8ms(1 样本)、`/api/reservations` 252.5ms(10 样本)、`/api/auth/login` 237.1ms(8 样本)，都在 500ms 预算内；样本数 <20 所以回归对比按既定规则跳过，`/api/rooms/{id}/slots` 无新样本、沿用上一份快照。写入 `docs/test-reports/perf-snapshot.md` 与 `.tsv`。
+
+**三次失败全是同一类：卷/账号比密钥文件旧，没有一次是代码坏了。**
+
+1. `seatflow-app` unhealthy，Hikari 报 `Access denied for user 'seatflow'` —— MySQL 卷是在 `secrets/mysql_password.txt` 轮换之前初始化的，卷里还是旧值，而每个新容器拿的是新值。**已在 `up-demo.sh` 里补常驻修复**：`wait_healthy seatflow-mysql` 之后，用容器自己挂载的 secret 重新 `ALTER USER`（口令只在容器内读取，不进宿主机 argv），和 `dev-offline.sh` 早就做的"每次重断言"一致。
+2. `admin login failed 20002` —— 根因更结构性：`lib_admin_login` 会把首登强制改密后的新口令**写回 `secrets/admin_password.txt`**，而这个文件同时是宿主机 IDE 运行（`idea-env.sh`、`setup-host-db.sh`）的管理员口令来源。**一个文件、两个数据库、其中一个还会改写它**——谁最后跑谁就把文件改成自己那套。这次是容器卷里的管理员早被轮换过，文件后来又被改成 Admin@123。本轮用应用自己的 BCrypt（spring-security-crypto 6.2.4，roundtrip 自检通过）把容器管理员对齐到文件值，没有再触发轮换。
+3. `student tokens unavailable` —— 容器里 `SMOKEUSERA/B/C` 是上一轮用旧常量 `Smoke@123456` 建的（口令简化那轮改成了 `Smoke@123`），冒烟脚本"先登录再注册"两条路都堵死。把三个账号对齐到当前常量后通过。
+
+**顺带修掉一个报障缺陷**：`fail()` 原本写 stdout，而它在 `$(register_and_login …)` 里被命令替换吞掉——最需要看原因的时候原因不见了。现在 `fail()` 写 stderr；并且注册返回 20001 而登录又失败时，直接说明"账号已存在但不认当前口令常量，是上一轮旧常量留下的夹具"，不再只丢一句"student tokens unavailable"。
+
+**待办**：管理员口令应当按栈分开存（例如容器用 `secrets/admin_password.container.txt`），或者让冒烟辅助程序不再改写共享密钥文件——这属于交付链设计变更，等确认后再动。

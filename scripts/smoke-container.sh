@@ -63,7 +63,10 @@ LOGOUT_DENY=""
 step() { echo "[smoke] $1"; }
 fail() {
     FAILURES=$((FAILURES + 1))
-    echo "[smoke] FAIL: $1"
+    # stderr, not stdout: several callers run inside $(...) and command substitution would swallow
+    # the message - which is exactly when the reason matters. The counter still increments because
+    # this runs in the parent shell for top-level steps.
+    echo "[smoke] FAIL: $1" >&2
 }
 
 json_field() {
@@ -196,6 +199,13 @@ register_and_login() {
     resp="$($CURL -X POST "$API/auth/register" -H 'Content-Type: application/json' \
         -d "{\"studentNo\":\"$no\",\"password\":\"$USER_PW\",\"nickname\":\"smoke-$no\"}")"
     if ! printf '%s' "$resp" | grep -q '"code":0'; then
+        if printf '%s' "$resp" | grep -q '"code":20001'; then
+            # 20001 = already registered, and the login above failed: the account is left over from
+            # an earlier run whose password constant has since changed. Say so; "no token" alone
+            # sends the operator hunting for a broken endpoint instead of a stale fixture.
+            fail "student $no exists but does not accept \$USER_PW - leftover account from a run with the old password constant"
+            return 1
+        fi
         fail "register $no: $(printf '%s' "$resp" | head -c 140)"
         return 1
     fi
