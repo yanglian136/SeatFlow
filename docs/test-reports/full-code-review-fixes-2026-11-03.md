@@ -502,3 +502,19 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 **崩溃恢复不再会被误判成僵死进程**：`dev-offline.sh status` 新增一行 `host database`，用应用自己的账号（口令走 `MYSQL_PWD`，不进 argv）探 IDE 端点里记录的 MySQL，分三种回答：`answering as the app user` / `LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld` / `not listening (...)`。当前真库输出是第一行。脚本保持 ASCII。
 
 验证：`bash -n` 三个脚本通过；`init-secrets.sh` 与 `check-secrets.sh` 实跑；`dev-offline.sh status` 实跑；`npm run build`（`vue-tsc --noEmit`）`rc=0`；URL 三种状态用 CDP 探针实测。`secrets/local-env.properties` 本身是 git-ignored，只改本地不入库。
+
+## 28. 页码夹回、管理端时段轴、恢复态前置检查（2026-11-05）
+
+**页码越界夹回**：`requestedPage`（URL 原值）与 `page = Math.min(requestedPage, pages)` 分开，拿到 `total` 之后 `pages` 才成立，watch 再取一次就落到最后一页。实测（临时把 `size` 设成 1 制造多页）：直接访问 `/m/reservations?page=9` → 分页条显示"共 2 条 · 第 2 / 2 页"、内容是第 2 页那条记录，不再出现"这一类还没有预约记录"这种假空态。测完 `size` 改回 10。
+
+**管理端时段页也上轴**：`SlotsView` 在表头下方加了一条 `DayAxis`（`height=12`、`scale=full`、带图例），图例做成组件的 `legend` prop，而不是在页面里再抄一遍三种颜色——两端"什么时候有空位"从此是同一份实现、同一套配色。实测 `/slots` 渲染出 7 段与 15:40 的"现在"竖线。
+
+**恢复态前置检查**：新增 `scripts/lib-db-probe.sh`（`db_probe_verdict` + `db_probe_guard`），`verify-release.sh` 在 Docker 检查之后调用它，`recovering` 就直接退出并给等待指引，`FORCE=1` 才放行；`dev-offline.sh status` 改成共用同一个库，不再自己抄一份。
+
+**判定的实现方式换掉了，这点值得记住。** 最初用 `netstat -ano | grep LISTENING` 判断端口是否开放，但这台机器的 Git Bash 里 netstat 和 `Get-NetTCPConnection` 都会漏掉明明在监听的端口（实测 5173、16399 都不在结果里，而 HTTP/PING 都通）。现在改成读 mysql 客户端自己的错误号：`2013 / Lost connection / Packets out of order` → recovering，`2002 / 2003 / Can't connect` → silent，查询成功或 **`1045 Access denied`** → answering。最后这条是刻意的：口令轮动导致的认证失败绝不能被读成"数据库正在恢复"，否则前置检查会用一个错误的理由把验收拦死。
+
+四种结果实测：`127.0.0.1:3306` → rc=0 无输出；`127.0.0.1:5173`（占着端口但不会说 MySQL 话）→ rc=1 并打印等待指引；`127.0.0.1:1` → rc=0（没起来就没什么可等）；`MYSQL_BIN` 不存在 → 打一行 note 后放行。
+
+**边界**：Docker Desktop 没起，`verify-release.sh` 仍会在第一道 docker 检查就退出，所以本轮验证的是 guard 函数本身——它正是脚本调用的同一段代码，不是另写的副本。真库回归验证的完整链路要等引擎起来再跑。
+
+验证：`bash -n` 四个脚本通过；guard 四态实测；`npm run build`（`vue-tsc --noEmit`）`rc=0`；`/slots` 与 `?page=9` 用 CDP 探针实测。

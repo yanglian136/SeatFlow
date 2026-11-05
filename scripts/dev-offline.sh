@@ -65,6 +65,8 @@ note() { echo "dev-offline: $1"; }
 # whoever happens to hold a port today.
 LOCAL_ENV="$SECRETS/local-env.properties"
 . "$ROOT/scripts/lib-local-endpoints.sh"
+# shellcheck source=scripts/lib-db-probe.sh
+. "$ROOT/scripts/lib-db-probe.sh"
 
 mark_ports() {
     [ -f "$LOCAL_ENV" ] || die "missing $LOCAL_ENV - run: bash scripts/init-secrets.sh"
@@ -120,28 +122,25 @@ redis_ready() {
 }
 
 host_db_probe() {
-    # Tell "not running" apart from "running but still in InnoDB crash recovery". The second one
-    # looks like a hung server (TCP connects, then the query dies with ERROR 2013) and the tempting
-    # reaction is to kill mysqld - which is exactly how a recoverable host database gets destroyed.
-    local file="$SECRETS/local-env.properties" host port pw
+    # Tell "not running" apart from "running but still in InnoDB crash recovery" - see
+    # scripts/lib-db-probe.sh for why that distinction matters before anyone reaches for the kill.
+    local file="$SECRETS/local-env.properties" host port verdict
     [ -f "$file" ] || { echo "unknown (no secrets/local-env.properties)"; return; }
     host="$(grep -m1 '^DB_HOST=' "$file" | cut -d= -f2 | tr -d '\r')"
     port="$(grep -m1 '^DB_PORT=' "$file" | cut -d= -f2 | tr -d '\r')"
-    pw="$(grep -m1 '^DB_PASSWORD=' "$file" | cut -d= -f2- | tr -d '\r')"
     [ -n "$host" ] && [ -n "$port" ] || { echo 'unknown (DB_HOST/DB_PORT not recorded)'; return; }
     if [ "$port" = "$MYSQL_PORT" ]; then
         echo 'same server as above'
         return
     fi
     printf '%s:%s -> ' "$host" "$port"
-    if MYSQL_PWD="$pw" "$MYSQL" --no-defaults --protocol=TCP -h"$host" -P"$port" \
-            -u"$DB_APP_USER" "$DB_NAME" -Nse "SELECT 1" 2>/dev/null | grep -qx "1"; then
-        echo 'answering as the app user'
-    elif listening "$port"; then
-        echo 'LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld'
-    else
-        echo 'not listening (start the Windows service or run scripts/setup-host-db.sh)'
-    fi
+    verdict="$(db_probe_endpoint "$file" "$host" "$port" "$DB_APP_USER" "$DB_NAME")"
+    case "$verdict" in
+        answering) echo 'answering as the app user' ;;
+        recovering) echo 'LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld' ;;
+        silent) echo 'not listening (start the Windows service or run scripts/setup-host-db.sh)' ;;
+        *) echo 'unknown (no mysql client at MYSQL_BIN)' ;;
+    esac
 }
 
 start_mysql() {

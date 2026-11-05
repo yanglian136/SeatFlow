@@ -30,12 +30,16 @@ const status = computed<number | null>(() => {
   return Number.isInteger(raw) && raw >= 0 && raw <= 3 ? raw : null
 })
 
-const page = computed(() => {
+const requestedPage = computed(() => {
   const raw = Number(route.query.page)
   return Number.isInteger(raw) && raw >= 1 ? raw : 1
 })
 
 const pages = computed(() => Math.max(1, Math.ceil(total.value / size)))
+
+// 手输 ?page=9 时总数还不知道，第一趟按第 1 页取；拿到 total 后这里自动夹到最后一页，
+// watch 再取一次，页面不会出现"这一类还没有记录"这种假空态
+const page = computed(() => Math.min(requestedPage.value, pages.value))
 
 function writeQuery(nextStatus: number | null, nextPage: number): void {
   const query: Record<string, string> = {}

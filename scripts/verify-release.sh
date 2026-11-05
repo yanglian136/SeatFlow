@@ -9,6 +9,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SECRETS="$ROOT/secrets"
+# shellcheck source=scripts/lib-db-probe.sh
+. "$ROOT/scripts/lib-db-probe.sh"
 SKIP_TESTS="${SKIP_TESTS:-0}"
 PERF_SNAPSHOT="${PERF_SNAPSHOT:-0}"
 JAVA_HOME="${JAVA_HOME:-}"
@@ -289,6 +291,16 @@ if ! docker_alive; then
     echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
     echo "  only the JVM suites need no engine: bash scripts/test-integration.sh" >&2
     exit 1
+fi
+
+# Same reason as above, for the database instead of the daemon: a mysqld in crash recovery accepts
+# TCP but kills every query, and it saturates the disk while doing it. Every stage after that -
+# health waits, smoke, perf snapshot - fails for something the code did not do.
+if [ -f "$SECRETS/local-env.properties" ] && [ "${FORCE:-0}" != "1" ]; then
+    HOST_DB_HOST="$(grep -m1 '^DB_HOST=' "$SECRETS/local-env.properties" | cut -d= -f2 | tr -d '\r')"
+    HOST_DB_PORT="$(grep -m1 '^DB_PORT=' "$SECRETS/local-env.properties" | cut -d= -f2 | tr -d '\r')"
+    db_probe_guard "$SECRETS/local-env.properties" "${HOST_DB_HOST:-127.0.0.1}" \
+        "${HOST_DB_PORT:-3306}" seatflow seatflow || exit 1
 fi
 
 run_step "static checks (secrets + compose)" static_checks

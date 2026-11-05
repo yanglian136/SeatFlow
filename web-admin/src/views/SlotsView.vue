@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import UsageBar from '@/components/UsageBar.vue'
+import DayAxis from '@/components/DayAxis.vue'
 import { listRooms } from '@/api/rooms'
 import { batchCreateSlots, listSlots, updateSlotCapacity } from '@/api/slots'
 import type { Room, Slot } from '@/types/api'
@@ -218,6 +219,10 @@ onMounted(async () => {
         <el-button type="primary" :icon="Plus" @click="openBatchDialog">批量生成时段</el-button>
       </div>
 
+      <div v-if="slots.length > 0" class="axis-strip">
+        <DayAxis :slots="slots" :height="12" scale="full" legend />
+      </div>
+
       <el-table
         v-loading="loading"
         :data="slots"
@@ -334,6 +339,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* 时段一览轴：和登录页看板、学生端自习室卡片同一套读法 */
+.axis-strip {
+  padding: 8px 20px 16px;
+  border-bottom: 1px solid var(--sf-border-soft);
+}
+
 .capacity-cell {
   display: flex;
   align-items: center;

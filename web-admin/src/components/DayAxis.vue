@@ -10,8 +10,10 @@ const props = withDefaults(
     /** 画"现在"竖线，并每秒跟着走 */
     now?: boolean
     scale?: 'none' | 'half' | 'full'
+    /** 图例：管理端第一次看到这条轴需要知道颜色是什么意思 */
+    legend?: boolean
   }>(),
-  { height: 8, now: true, scale: 'none' }
+  { height: 8, now: true, scale: 'none', legend: false }
 )
 
 const DAY_MINUTES = 1440
@@ -82,6 +84,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
       <span>00:00</span><span>12:00</span><span>24:00</span>
     </template>
   </div>
+  <div v-if="legend" class="day-legend">
+    <span><i class="lg is-open"></i>可约</span>
+    <span><i class="lg is-full"></i>已满</span>
+    <span><i class="lg is-off"></i>已结束 / 进行中</span>
+  </div>
 </template>
 
 <style scoped>
@@ -136,6 +143,35 @@ onBeforeUnmount(() => window.clearInterval(timer))
   color: var(--sf-faint);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+.day-legend {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  color: var(--sf-muted);
+  font-size: 11px;
+}
+
+.day-legend .lg {
+  display: inline-block;
+  width: 10px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.day-legend .lg.is-open {
+  background: var(--sf-accent);
+}
+
+.day-legend .lg.is-full {
+  background: #c45050;
+}
+
+.day-legend .lg.is-off {
+  background: #c8d2dd;
 }
 
 @media (prefers-reduced-motion: reduce) {
