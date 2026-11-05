@@ -528,3 +528,13 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 **引擎侧四档仍然欠着。** `docker version` 在这台机器上连不上命名管道（`dockerDesktopLinuxEngine` 不存在），也就是 Docker Desktop 还没起来——按约定我没有擅自启动它，所以任务 #56 继续保持未勾选。引擎一起来就跑：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only`。
 
 验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；上述四条 URL 行为与两处浮层都用 CDP 探针实测；截图见 `/m?date=2026-11-08`、`/slots` 悬停。
+
+## 30. 管理端时段页的房间与日期也进 URL（2026-11-05）
+
+学生端做了之后，管理端 `/slots` 是同一类问题的另一半：`roomId` 和 `date` 都是组件里的 `ref`，刷新就回到"第一个房间 + 今天"。**只做日期会做成半个**——刷新后日期保住了、房间被重置，看到的其实是另一个房间的数据。所以这次两个参数一起进 URL：`?room=<id>&date=<YYYY-MM-DD>`，默认值（第一个房间、今天）不写参数。
+
+管理端要能翻历史日期，所以没有沿用学生端那个"7 天窗口"的校验，而是拆出 `isoDateOrToday()`：只保证格式合法，越界不管；`dateFromQuery()` 在它之上加窗口限制，学生端继续用。URL 里手打的房间 id 如果不在列表里，回落到第一个房间，不让选择框显示一个空值。
+
+实测（真库，admin 会话）：`/slots?room=104&date=2026-11-06` → 选择框显示 `DemoHistoryRoom`、日期 `2026-11-06`、摘要"7 个时段 · 余量合计 140"、轴上 7 段；`?room=999999&date=not-a-date` → 双双回落到 103 与今天，页面正常出数；点选择框第二个房间 → URL 变成 `/slots?room=104`（今天不写 date）。
+
+顺带记一条操作层面的坑：给无头浏览器注入会话时，**`seatflow_admin_token` 和 `seatflow_admin_user` 必须一起写**——只写令牌时路由守卫因为本地没有 role 信息而把人弹回 `/login?redirect=...`，我一度以为令牌过期，白刷了两次。

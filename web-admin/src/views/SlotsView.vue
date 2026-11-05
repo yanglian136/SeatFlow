@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import UsageBar from '@/components/UsageBar.vue'
@@ -12,6 +13,7 @@ import {
   WEEKDAY_OPTIONS,
   addDays,
   formatTimeRange,
+  isoDateOrToday,
   rowStagger,
   todayString
 } from '@/utils/display'
@@ -28,9 +30,10 @@ interface BatchForm {
   capacity: number
 }
 
+const route = useRoute()
+const router = useRouter()
+
 const rooms = ref<Room[]>([])
-const roomId = ref<number | undefined>()
-const date = ref(todayString())
 const slots = ref<Slot[]>([])
 const loading = ref(false)
 const batchDialogVisible = ref(false)
@@ -63,6 +66,36 @@ const batchRules: FormRules = {
   capacity: [{ required: true, message: '请输入容量', trigger: 'blur' }]
 }
 
+// 房间与日期都放在 URL 上：刷新、返回、把链接发给别人都能回到同一屏。
+// 默认值（第一个房间、今天）不写进参数，URL 保持干净。
+function writeQuery(nextRoom: number | undefined, nextDate: string): void {
+  const query: Record<string, string> = {}
+  if (nextRoom && nextRoom !== rooms.value[0]?.id) {
+    query.room = String(nextRoom)
+  }
+  if (nextDate !== todayString()) {
+    query.date = nextDate
+  }
+  void router.replace({ query })
+}
+
+const roomId = computed<number | undefined>({
+  get: () => {
+    const raw = Number(route.query.room)
+    // 只认列表里真实存在的房间，手打的 id 一律回落到第一个，免得选择框显示一个空值
+    if (Number.isInteger(raw) && rooms.value.some((room) => room.id === raw)) {
+      return raw
+    }
+    return rooms.value[0]?.id
+  },
+  set: (value) => writeQuery(value, date.value)
+})
+
+const date = computed<string>({
+  get: () => isoDateOrToday(route.query.date),
+  set: (value) => writeQuery(roomId.value, value)
+})
+
 const usedCount = computed(() => {
   if (!selectedSlot.value) {
     return 0
@@ -85,9 +118,6 @@ function statusMeta(status: string) {
 async function loadRooms(): Promise<void> {
   try {
     rooms.value = await listRooms()
-    if (!roomId.value && rooms.value.length > 0) {
-      roomId.value = rooms.value[0].id
-    }
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   }
@@ -191,10 +221,10 @@ async function submitCapacity(): Promise<void> {
   }
 }
 
-onMounted(async () => {
-  await loadRooms()
-  await loadSlots()
-})
+onMounted(loadRooms)
+
+// 房间要等列表回来才有默认值，所以不 immediate；URL 里的 room/date 一旦被解析出来就会触发取数
+watch([roomId, date], () => void loadSlots())
 </script>
 
 <template>
@@ -204,7 +234,7 @@ onMounted(async () => {
         <span class="panel-title">时段管理</span>
         <span class="panel-meta">{{ slotMeta }}</span>
         <span class="head-spacer"></span>
-        <el-select v-model="roomId" placeholder="选择自习室" style="width: 180px" @change="loadSlots">
+        <el-select v-model="roomId" placeholder="选择自习室" style="width: 180px">
           <el-option v-for="room in rooms" :key="room.id" :label="room.name" :value="room.id" />
         </el-select>
         <el-date-picker
@@ -213,7 +243,6 @@ onMounted(async () => {
           value-format="YYYY-MM-DD"
           :clearable="false"
           style="width: 150px"
-          @change="loadSlots"
         />
         <el-button :icon="Refresh" @click="loadSlots">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="openBatchDialog">批量生成时段</el-button>
