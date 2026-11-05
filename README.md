@@ -288,19 +288,20 @@ rate(jvm_gc_pause_seconds_sum[1m])
 指标只有面板不算闭环，`bash scripts/perf-snapshot.sh` 把 P95 变成一条有退出码的命令：
 
 ```bash
-bash scripts/perf-snapshot.sh                     # 默认查 4 个 uri，预算 500ms
+bash scripts/perf-snapshot.sh                     # 默认查 6 个 uri，预算 500ms
 P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh    # 收紧预算
 MIN_SAMPLES=5 bash scripts/perf-snapshot.sh        # 允许在更薄的流量上做回归比对
 WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 ```
 
-- 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% 也判红。
+- 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% **且绝对差 ≥ `MIN_REGRESSION_MS`（默认 50 毫秒）** 才判红。
 - 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或整轮无样本（不给结论）。
 - **两条检查对样本量的要求不一样**（本机实测：没有固定探针时一轮完整冒烟每个 uri 只有 1~10 笔，一轮压测 39~47 笔）：
   - *绝对预算*有样本就判定——个位数样本的 P95 近似"最慢那一笔"，仍能抓到接口本身变慢；
   - *回归比对*要求本轮与基线轮都 `>= MIN_SAMPLES`（默认 20），否则显示 `regression check skipped (< 20 samples)`。
     两轮各几笔请求时，估计量自身的抖动就大于 20%——第 9 步第一次报的那个 `+28.8%` FAIL 就是这么来的假警。
-- **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的两种读**各打 20 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me` 与 `GET /api/rooms/{id}/slots?date=`。实测一轮冒烟后快照样本从 1~10 笔变成 20 笔以上（连跑三轮：46/46/23 与 43/44/22，前两轮的 46/43 含上一轮还没滑出 `5m` 窗口的探针），两行直接给出 `previous 15.8ms (-6.3%)`、`previous 25.0ms (-10.8%)` 这样的可比结论。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到 20 笔只有绕过限流一条路，那一行继续只判绝对预算。
+- **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的四种读**各打 30 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me`、`GET /api/rooms/{id}/slots?date=`、`GET /api/reservations/my`、`GET /api/notifications/my`；给 30 而不是 20，是因为 `increase()` 只算已抓取的增量，最后一批常赶不上快照前那次 15s 抓取。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到门槛只有绕过限流一条路，那一行继续只判绝对预算。
+- **绝对差死区是探针逼出来的**：这四行进入回归比对后，第一次门禁就报四行全红（`+117%`、`+109%`、`+60%`、`+53%`）。原因是那一轮 `src/test` 变了 → 镜像重建 → 应用容器被替换，探针量到的是冷 JIT + 空连接池 + 冷余量缓存。同一份代码连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms：**每一步都过 20%，但最大只有 15.7ms**。所以判定改成"百分比 + 绝对差"两条都过才红，`MIN_REGRESSION_MS=0` 可退回只看百分比；双向验过：同一份伪造基线（16ms/10ms）下，死区 50ms 时两行显示 `within 50ms dead band (+4.1ms / +16.5ms)` 且退出 0，把死区降到 2ms 后同一批读数立刻 `regression over 20% and 2ms` 且退出 1。压测尺度（P95 秒级）上 50ms 只占 1.7%，不会掩盖真回归。
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
 - **沿用值不当回归基线**：只有上一轮那行本身是 `PASS`/`FAIL` 且样本达标，本轮才和它比；`SKIP`、样本不足的薄行、以及旧格式/损坏行一律显示 `no comparable baseline`。tsv 的第 5 列 `samples` 就是为此存在的。
 - uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
@@ -477,7 +478,7 @@ mvn spring-boot:run
 | `REMINDER_BATCH_SIZE` | `200` | 单次扫描最多处理数量 |
 | `RATE_LIMIT_CAPTCHA_PER_MINUTE` | `30` | 验证码获取每 IP 每分钟上限 |
 
-> 管理员密码以 `secrets/admin_password.txt` 为准；首次启动会用它创建管理员，已存在账号不会被自动覆盖。种子管理员**首次登录必须改密**（`ADMIN_FORCE_PASSWORD_CHANGE=true` 时）；`scripts/smoke-container.sh` 与 `scripts/seed-demo.sh` 会自动完成这次改密并把新口令写回该文件，人工改过密码后请同步更新文件或改用 `ADMIN_PASSWORD`。
+> 管理员口令按运行形态各有一份：宿主机 IDE 直连的库用 `secrets/admin_password.txt`，Compose 栈用 `secrets/admin_password.container.txt`（V2.7 分家，此前两套共用一个文件、而 `scripts/lib-admin-auth.sh` 首登改密会改写它，谁最后跑谁就把文件改成自己那套）。首次启动会用它创建管理员，已存在账号不会被自动覆盖。`ADMIN_FORCE_PASSWORD_CHANGE=true`（产品默认）时种子管理员**首次登录必须改密**，`smoke-container.sh` / `seed-demo.sh` 会自动完成这次改密并把新口令写回**该栈自己那份**文件；`up-demo.sh` 为演示栈导出 `false`，于是文件里那行在任何时刻就是当前口令。人工改过密码后请同步对应那份文件，或临时设 `ADMIN_PASSWORD`（它不区分栈，慎用）。
 > `/api/auth/captcha` 有按 IP 的限流（连打几十次会返回 `HTTP 429`，响应里没有 `captchaId`），共享登录库对这种情况退避重试；早期版本会把限流误报成"你是不是在控制台改过密码"。
 
 ### IDE / JDK 兼容性
@@ -577,8 +578,8 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 ```
 
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
-- **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
-- 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。
+- **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它**先跑 `check-secrets.sh` 再碰 Docker**——少一个 `secrets/*.txt` 时脚本直接点名是哪个文件、退出 1，而不是等 compose 抛一句看不懂的 secret 错。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
+- 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。**`up-demo.sh` 起的演示栈会导出 `ADMIN_FORCE_PASSWORD_CHANGE=false`**，种子管理员不需要先改密，`cat` 出来的那行在任何时刻都是当前可用口令；不设这个变量的部署（含直接 `docker compose up`）保持产品默认 `true`，首登必须先改密。
 - **学生端（V2.6）：同一个工程的 `/m/*` 路由，不用另起服务**。浏览器开 <http://localhost:5173/m>（手机访问把 localhost 换成局域网 IP，Vite 已 `host: '0.0.0.0'`），未登录会跳到 `/m/login`。学生登录**不需要验证码**，演示账号 `demo0001..3` 的口令见 `scripts/seed-demo.sh` 的 `DEMO_PASSWORD`；页面覆盖自习室与选时段、下单、我的预约与取消、候补、通知、个人中心。学生端不依赖 Element Plus，是手写的移动层（`src/styles/mobile.css` + `src/layouts/MobileShell.vue`），与管理端共用 `http/session/types`。管理端与学生端在同一浏览器里会互相顶掉会话（只有一份令牌），演示时请用两个浏览器或一个隐身窗口。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
@@ -617,7 +618,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 mvn clean test
 ```
 
-当前 35 个单元测试全部通过：
+当前 43 个单元测试全部通过：
 
 - JWT 签发/解析、篡改拒绝、过期识别、密钥长度校验、`pwd`（待改密）声明往返
 - 鉴权拦截器：Bearer 认证、缺失/非法令牌、已登出令牌拒绝、无 `jti` 拒绝、待改密令牌的放行白名单、管理员路径拦截、CORS 预检
@@ -625,6 +626,7 @@ mvn clean test
 - Redis 余量缓存命中/初始化、Redis 故障降级
 - 接口限流：登录超限拒绝、禁用开关、预约按用户维度计数
 - 统一响应/错误码、schema 静态检查
+- 管理员种子：`ADMIN_FORCE_PASSWORD_CHANGE` 两个方向——默认置 `password_change_required=1`，关闭时置 0 且种子口令当场可校验
 
 ### 集成测试（真实 MySQL + Redis）
 
@@ -641,11 +643,13 @@ bash scripts/test-integration.sh
 3. 运行 `mvn -Pintegration verify`（Failsafe）；
 4. 无论成功失败，关闭实例并删除临时目录。
 
-当前 26 个集成用例通过，覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，**服务端登出（deny 键内容与 TTL、旧令牌 10002、重复登出、另一会话不受影响、删除 deny 键后令牌恢复）**，**首登强制改密（受限令牌只能读自己/改密/登出、原密码错误 20007、改密后旧令牌仍受限、重新登录恢复；管理员重置密码后学生被迫先改密）**，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
+当前 32 个集成用例通过（`mvn -Pintegration verify` 汇总 `Tests run: 32, Failures: 0`），覆盖注册、重复注册、学生登录、错误密码、JWT 鉴权、管理员验证码登录、验证码错误/复用拒绝、资料修改、违约记录查询、管理员种子登录，**服务端登出（deny 键内容与 TTL、旧令牌 10002、重复登出、另一会话不受影响、删除 deny 键后令牌恢复）**，**首登强制改密（受限令牌只能读自己/改密/登出、原密码错误 20007、改密后旧令牌仍受限、重新登录恢复；管理员重置密码后学生被迫先改密）**，自习室创建、时段批量生成幂等、学生余量查询、Redis 缓存写入、学生访问管理端 403、时段重叠拒绝、停用自习室后的查询行为，预约创建/防重、每日/待签到限额、免费取消、签到窗口、迟到取消违约与封禁、延迟队列与数据库扫描两条超时取消路径，管理端筛选、手动核销、解封、重置密码与统计看板，动态配置修改后限约规则即时生效，候补加入、释放通知、确认成单，站内提醒生成/去重/已读/越权拒绝，管理员操作日志成功/失败记录、容量调整与结果筛选，余量对账修正，以及 OpenAPI、Actuator 健康检查和缓存指标端点。
 
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
 脚本默认使用本机 `D:/MySQL/MySQL Server 8.0` 与 `D:/Redis`，可通过 `MYSQL_BASE`、`REDIS_SERVER`、`TEST_MYSQL_PORT`、`TEST_REDIS_PORT` 覆盖；不会连接或改动本机 3306 上的现有 MySQL 服务。
+
+**如果 `integration` 阶段在 `repackage` 挂掉**，报 `Unable to rename 'target\seatflow-0.1.0-SNAPSHOT.jar' to '...jar.original'`，不是代码问题：本机有后端进程正握着那个 jar（`java -jar target/seatflow-…jar` 起的实例，IDEA 的运行或上一轮验证留下的都算）。`scripts/test-integration.sh` 现在会在启动临时实例**之前**先探一次锁并直接点名原因；处理办法是停掉那个 java 进程（先确认它有没有在监听：`Get-NetTCPConnection -OwningProcess <pid>`），或改用 `--smoke-only` 档跳过 JVM 测试。本轮实测就是被一个 14:49 从 Git Bash 起、8080/18080 都不应答的残留实例卡住的。
 
 ### JMeter HTTP 并发验收
 

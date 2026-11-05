@@ -61,6 +61,11 @@ services:
       ADMIN_SEED_ENABLED: "true"
       ADMIN_STUDENT_NO: admin
       ADMIN_NICKNAME: Administrator
+      # Interpolated, not hardcoded: the product default stays "a seeded admin must replace the
+      # bootstrap password on first login". scripts/up-demo.sh sets it to false for the demo host so
+      # that secrets/admin_password.container.txt is both the seed and the working password, which
+      # removes the one actor that rewrites the file.
+      ADMIN_FORCE_PASSWORD_CHANGE: "${ADMIN_FORCE_PASSWORD_CHANGE:-true}"
     secrets:
       - source: spring_datasource_password
         target: spring.datasource.password

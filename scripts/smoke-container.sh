@@ -778,7 +778,11 @@ perf_traffic() {
     # /api/auth/login (5/min per IP) and POST /api/reservations (10/min plus the per-day seat rules)
     # are deliberately NOT forced to 20: reaching that count would mean routing around a security
     # limit or inventing bookings. Those two rows stay budget-only.
-    local n="${PERF_PROBE_COUNT:-20}" batch=4 uri room_id slot_date row left i code bad tmp
+    # 30 per uri, not 20: `increase()` can only count what Prometheus has already scraped (15s), and
+    # the gate snapshots ~2s after the smoke ends, so the last batches of the burst can fall outside
+    # the visible delta. Measured at 20 the rows landed 14~32 - under the bar for the uri fired third.
+    local n="${PERF_PROBE_COUNT:-30}" batch=4 uri room_id slot_date row left i code bad tmp fired
+    local -a PERF_URIS
     [ "$n" -gt 0 ] || return 0
     # A room with a future slot date, so the probes measure the real payload rather than an empty
     # list; `date` is a required parameter. The Smoke rooms created earlier in this run still exist
@@ -790,8 +794,11 @@ perf_traffic() {
         fail "perf traffic: no bookable room/date to probe, the snapshot cannot judge /api/rooms/{id}/slots"
         return 1
     fi
+    # The four reads `scripts/perf-snapshot.sh` can safely judge: plain GETs with a student token,
+    # none of them covered by RateLimitInterceptor, so firing 20 of each violates no limit.
+    PERF_URIS=("/users/me" "/rooms/$room_id/slots?date=$slot_date" "/reservations/my" "/notifications/my")
     tmp="$(mktemp)"
-    for uri in "/users/me" "/rooms/$room_id/slots?date=$slot_date"; do
+    for uri in "${PERF_URIS[@]}"; do
         left="$n"
         while [ "$left" -gt 0 ]; do
             for i in 1 2 3 4; do
@@ -807,12 +814,13 @@ perf_traffic() {
     done
     bad="$(grep -cv '^200$' "$tmp" 2>/dev/null)"
     bad="${bad:-0}"
+    fired="$(wc -l <"$tmp" | tr -d ' ')"
     rm -f "$tmp"
     if [ "$bad" -gt 0 ]; then
-        fail "perf traffic: $bad of $((2 * n)) probe requests did not answer HTTP 200"
+        fail "perf traffic: $bad of $fired probe requests did not answer HTTP 200"
         return 1
     fi
-    step "perf traffic: $n probes each (4 at a time) for /api/users/me and /api/rooms/$room_id/slots"
+    step "perf traffic: $n probes each (4 at a time) for ${#PERF_URIS[@]} read uris, $fired requests in total"
 }
 
 cleanup_redis_counters() {

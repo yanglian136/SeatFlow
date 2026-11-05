@@ -1,5 +1,7 @@
 uri	p95_ms	budget_ms	status	samples	note
-/api/users/me	13.6	500	PASS	23	budget 500ms, 23 samples, previous 14.8ms (-8.1%)
-/api/rooms/{id}/slots	21.7	500	PASS	22	budget 500ms, 22 samples, previous 22.3ms (-2.7%)
-/api/reservations	64.3	500	PASS	11	budget 500ms, 11 samples, regression check skipped (< 20 samples)
-/api/auth/login	242.7	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)
+/api/users/me	16.4	500	PASS	34	budget 500ms, 34 samples, previous 19.0ms (-13.7%)
+/api/rooms/{id}/slots	22.1	500	PASS	33	budget 500ms, 33 samples, previous 21.7ms (+1.8%)
+/api/reservations/my	23.8	500	PASS	32	budget 500ms, 32 samples, previous 25.9ms (-8.1%)
+/api/notifications/my	21.5	500	PASS	34	budget 500ms, 34 samples, previous 22.2ms (-3.2%)
+/api/reservations	78.3	500	PASS	11	budget 500ms, 11 samples, regression check skipped (< 20 samples)
+/api/auth/login	222.0	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)

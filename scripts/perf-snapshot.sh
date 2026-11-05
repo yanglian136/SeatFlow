@@ -10,6 +10,7 @@
 #   PROM_URL=http://127.0.0.1:9091 WINDOW=10m bash scripts/perf-snapshot.sh
 #   P95_BUDGET_MS=200 bash scripts/perf-snapshot.sh                # tighten every uri
 #   MIN_SAMPLES=5 bash scripts/perf-snapshot.sh                    # judge on thinner traffic
+#   MIN_REGRESSION_MS=0 bash scripts/perf-snapshot.sh              # judge on percentage alone
 #   URIS="/api/users/me" bash scripts/perf-snapshot.sh             # narrow the set
 #
 # Exit codes: 0 = nothing over budget and no regression; 1 = budget breach or >PCT regression;
@@ -31,19 +32,26 @@ REGRESSION_PCT="${P95_REGRESSION_PCT:-20}"
 # So the absolute budget is judged on whatever traffic exists, and the relative comparison only
 # runs when this window AND the baseline window both cleared MIN_SAMPLES.
 # Since V2.7 the smoke ends with a fixed burst (scripts/smoke-container.sh, perf_traffic) that puts
-# MIN_SAMPLES requests on the two reads no rate limiter covers - /api/users/me and
-# /api/rooms/{id}/slots - so those two rows judge regression on smoke-scale traffic too. /api/auth/login
-# (5/min per IP) and POST /api/reservations (10/min plus the per-day seat rules) are not forced:
-# reaching the bar there would mean bypassing a security limit or inventing bookings. Login measured
-# 3 and 6 samples, reservations drift around the bar by accident (16, then 21) and only judges when it
-# happens to clear it.
+# MIN_SAMPLES requests on the four reads no rate limiter covers - /api/users/me,
+# /api/rooms/{id}/slots, /api/reservations/my and /api/notifications/my - so those rows judge
+# regression on smoke-scale traffic too. /api/auth/login (5/min per IP) and POST /api/reservations
+# (10/min plus the per-day seat rules) are not forced: reaching the bar there would mean bypassing a
+# security limit or inventing bookings. Login measured 3 and 6 samples, reservations drift around the
+# bar by accident (11, 16, 21) and only judges when it happens to clear it.
 MIN_SAMPLES="${MIN_SAMPLES:-20}"
+# A relative threshold alone is too tight at this scale. Measured on identical code, same container,
+# three consecutive smoke bursts: /api/users/me 13.4 -> 29.1 -> 20.1ms. Each step is a >20% swing
+# (JIT warm-up, Hikari pool, the Redis remain cache being cold after a recreate), and none of them is
+# a regression. So a row only turns red when it also grows by at least this many milliseconds - the
+# smallest absolute change that is worth a developer's attention on a service whose endpoints cost
+# 13-250ms here. Set it to 0 to judge on percentage alone.
+MIN_REGRESSION_MS="${MIN_REGRESSION_MS:-50}"
 # An array, not a space-separated string: unquoted expansion of "/api/rooms/{id}/slots ..."
 # lets bash brace-expand the list and silently corrupts two entries.
 # These are micrometer uri *patterns*, read from Prometheus' own /api/v1/label/uri/values. The
 # placeholder text comes from the mapping, so the slots path is {id} here; querying {roomId}, as an
 # earlier revision did, matches nothing and the row is SKIP forever.
-URIS_DEFAULT=("/api/users/me" "/api/rooms/{id}/slots" "/api/reservations" "/api/auth/login")
+URIS_DEFAULT=("/api/users/me" "/api/rooms/{id}/slots" "/api/reservations/my" "/api/notifications/my" "/api/reservations" "/api/auth/login")
 if [ -n "${URIS:-}" ]; then
     URIS_ARRAY=()
     for u in $URIS; do URIS_ARRAY+=("$u"); done
@@ -195,11 +203,17 @@ for uri in "${URIS_ARRAY[@]}"; do
         detail="$detail, regression check skipped (< ${MIN_SAMPLES} samples)"
     elif [ -n "$prev" ] && [ "$prev" != "NaN" ]; then
         delta="$(awk -v a="$ms" -v b="$prev" 'BEGIN { if (b <= 0) { print "n/a" } else { printf "%+.1f", (a - b) * 100 / b } }')"
+        delta_ms="$(awk -v a="$ms" -v b="$prev" 'BEGIN { printf "%+.1f", a - b }')"
         detail="$detail, previous ${prev}ms (${delta}%)"
         if [ "$delta" != "n/a" ] && awk -v d="$delta" -v p="$REGRESSION_PCT" 'BEGIN { exit !(d > p) }'; then
-            status="FAIL"
-            detail="$detail, regression over ${REGRESSION_PCT}%"
-            FAILURES=$((FAILURES + 1))
+            # Over the percentage threshold: still needs the absolute dead band before it can be red.
+            if awk -v d="$delta_ms" -v m="$MIN_REGRESSION_MS" 'BEGIN { exit !(d >= m) }'; then
+                status="FAIL"
+                detail="$detail, regression over ${REGRESSION_PCT}% and ${MIN_REGRESSION_MS}ms"
+                FAILURES=$((FAILURES + 1))
+            else
+                detail="$detail, within ${MIN_REGRESSION_MS}ms dead band (${delta_ms}ms)"
+            fi
         fi
     else
         detail="$detail, no comparable baseline"
@@ -243,7 +257,7 @@ printf '%s' "$ROWS" >> "$TSV"
 {
     printf '# 性能快照（Prometheus P95）\n\n'
     printf -- '- 生成时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
-    printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`，回归最少样本 `%s`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT" "$MIN_SAMPLES"
+    printf -- '- 数据源：`%s`，`rate()` 窗口 `%s`，回归阈值 `%s%%`，回归最少样本 `%s`，绝对死区 `%sms`\n' "$PROM" "$WINDOW" "$REGRESSION_PCT" "$MIN_SAMPLES" "$MIN_REGRESSION_MS"
     printf -- '- 流量尺度：`scale=%s`（基线文件 `%s`，只与同一尺度的上一轮比对）\n' "${PROM_SCALE:-<all>}" "${TSV#"$ROOT"/}"
     printf -- '- 判定：**%s**（超预算或回退 %d 项，无样本 %d 项，样本过少未做回归比对 %d 项）\n\n' "$VERDICT" "$FAILURES" "$SKIPPED" "$THIN"
     printf '| uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |\n| --- | --- | --- | --- | --- | --- |\n'
@@ -253,19 +267,24 @@ printf '%s' "$ROWS" >> "$TSV"
     done
     printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
     printf '\n机器可读副本：`%s`（同尺度下一轮用它做回归比对）。\n' "${TSV#"$ROOT"/}"
-    printf '\n判定规则（两条检查对样本量的要求不同，都是本机实测出来的）：\n\n'
+    printf '\n判定规则（绝对预算看样本量、回归比对看样本量加绝对差，都是本机实测出来的）：\n\n'
     printf '1. **绝对预算**：窗口里有样本就判定。没有固定探针的 uri 在冒烟级流量下只有个位数样本，此时 P95\n'
     printf '   实际接近最慢一笔，仍然能抓到"接口本身变慢"，这也是这些行唯一的判定依据。\n'
     printf '2. **回归比对**：本轮与上一轮都要 `>= MIN_SAMPLES`（默认 %s）。冒烟末尾的固定探针让\n' "$MIN_SAMPLES"
-    printf '   `/api/users/me` 与 `/api/rooms/{id}/slots` 每轮各得 20 笔（`PERF_PROBE_COUNT` 可调），这两行真判\n'
-    printf '   回归；`/api/auth/login`（5 次/分钟·每 IP）与 `POST /api/reservations`（10 次/分钟 + 每日限约）不去\n'
-    printf '   凑数，因为它们够到门槛的唯一办法是绕过限流或伪造预约。个位数样本的 P95 抖动本来就大于 20%%，\n'
-    printf '   之前一次误报（+28.8%%）就是这么来的。\n'
-    printf '3. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
+    printf '   `/api/users/me`、`/api/rooms/{id}/slots`、`/api/reservations/my`、`/api/notifications/my` 每轮各得\n'
+    printf '   30 笔（`PERF_PROBE_COUNT` 可调；多给 10 笔是因为抓取间隔 15s，最后一批常赶不上快照前那\n'
+    printf '   次抓取），这四行真判回归；`/api/auth/login`（5 次/分钟·每 IP）与\n'
+    printf '   `POST /api/reservations`（10 次/分钟 + 每日限约）不去凑数，因为它们够到门槛的唯一办法是绕过限流\n'
+    printf '   或伪造预约。个位数样本的 P95 抖动本来就大于 20%%，之前一次误报（+28.8%%）就是这么来的。\n'
+    printf '3. **绝对差死区**：过了百分比阈值还不够，绝对差要 `>= MIN_REGRESSION_MS`（默认 %s 毫秒，设 0 关闭）\n' "$MIN_REGRESSION_MS"
+    printf '   才判红。同一份代码、同一套容器连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms，每一步都过\n'
+    printf '   20%%，但最大也只有 15.7ms——那是 JIT、连接池与冷缓存，不是回归。这条死区是探针把这几行送进回归\n'
+    printf '   比对之后才暴露出来的：之前样本不够、比对根本不跑，所以没人看见阈值在这个量级上过紧。\n'
+    printf '4. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
     printf '   `carried forward`。\n'
-    printf '4. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'
+    printf '5. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'
     printf '   `no comparable baseline`。\n'
-    printf '5. 整轮都没有样本时不覆盖基线文件 `%s`，直接以退出码 2 结束。\n' "${TSV#"$ROOT"/}"
+    printf '6. 整轮都没有样本时不覆盖基线文件 `%s`，直接以退出码 2 结束。\n' "${MIN_REGRESSION_MS}" "${TSV#"$ROOT"/}"
 } > "$MD"
 
 printf '%s' "$ROWS"

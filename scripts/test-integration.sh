@@ -32,6 +32,30 @@ if [ ! -f "$SCHEMA" ]; then
     exit 1
 fi
 
+# The integration profile repackages target/seatflow-*.jar. A backend still running from that same
+# jar keeps the file open, and Maven then dies with "Unable to rename ...jar to ...jar.original" -
+# a message that points at the build rather than at the process. Probe the lock here, before any
+# temporary instance is started, and name the real cause.
+BUILD_JAR=""
+for candidate in "$REPO_ROOT"/target/seatflow-*.jar; do
+    case "$candidate" in
+        (*'*'*) continue ;;
+        (*.original) continue ;;
+    esac
+    [ -e "$candidate" ] && BUILD_JAR="$candidate" && break
+done
+if [ -n "$BUILD_JAR" ]; then
+    if ! mv "$BUILD_JAR" "$BUILD_JAR.lockprobe" 2>/dev/null; then
+        echo "Locked build artifact: $BUILD_JAR"
+        echo "A running backend is holding it open - find it with:"
+        echo "  Get-Process java | Select Id,StartTime   (look for: java -jar target/seatflow-...jar)"
+        echo "Stop that process before running the JVM stages, or skip them with:"
+        echo "  bash scripts/verify-release.sh --smoke-only"
+        exit 1
+    fi
+    mv "$BUILD_JAR.lockprobe" "$BUILD_JAR"
+fi
+
 port_in_use() {
     netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
 }

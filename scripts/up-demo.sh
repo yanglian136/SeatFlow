@@ -63,6 +63,21 @@ if [ ! -f "$SECRETS/admin_password.container.txt" ]; then
     bash scripts/init-secrets.sh || { echo "up-demo: init-secrets failed" >&2; exit 1; }
 fi
 
+# Compose answers a missing secret with something like "secret admin_password not found", which
+# names the secret but not the file or the reason. check-secrets.sh already walks every file
+# docker-compose.yml references, so run that gate first: one line of text here instead of a Docker
+# error after the images have already been pulled.
+bash scripts/check-secrets.sh || {
+    echo "up-demo: the secret gate failed; fix each FAIL above before bringing the stack up" >&2
+    exit 1
+}
+
+# The demo host wants `cat secrets/admin_password.container.txt` to be the login credential at every
+# moment, which is only true if seeding does not also mark the account as "must change on first
+# login" (that change rotates and rewrites the file). Opt in here; the application default stays
+# true, so a production deployment that never sets this variable keeps forcing the change.
+export ADMIN_FORCE_PASSWORD_CHANGE="${ADMIN_FORCE_PASSWORD_CHANGE:-false}"
+
 FILES=(-f docker-compose.yml)
 if [ -f "$SECRETS/tls/fullchain.pem" ] && [ -f "$SECRETS/tls/privkey.pem" ]; then
     FILES+=(-f docker-compose.tls.yml)
@@ -158,6 +173,7 @@ echo
 echo "up-demo: stack is up"
 echo "  管理端      ${SCHEME}://127.0.0.1:8081   (${PORT_NOTE})"
 echo "  管理员账号  admin + $( [ -n "${ADMIN_PASSWORD:-}" ] && echo '$ADMIN_PASSWORD' || echo 'cat secrets/admin_password.container.txt' )"
+echo "  首登改密    ADMIN_FORCE_PASSWORD_CHANGE=$ADMIN_FORCE_PASSWORD_CHANGE (演示栈跳过，好让上面那行一直是真话；产品默认 true)"
 if [ "$NO_OBSERVABILITY" != "1" ]; then
     echo "  Prometheus  http://127.0.0.1:9091      (仅回环，第 9 步的数据源)"
 fi
