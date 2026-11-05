@@ -119,6 +119,31 @@ redis_ready() {
     [ "$(redis_cli_authed PING | tail -1)" = "PONG" ]
 }
 
+host_db_probe() {
+    # Tell "not running" apart from "running but still in InnoDB crash recovery". The second one
+    # looks like a hung server (TCP connects, then the query dies with ERROR 2013) and the tempting
+    # reaction is to kill mysqld - which is exactly how a recoverable host database gets destroyed.
+    local file="$SECRETS/local-env.properties" host port pw
+    [ -f "$file" ] || { echo "unknown (no secrets/local-env.properties)"; return; }
+    host="$(grep -m1 '^DB_HOST=' "$file" | cut -d= -f2 | tr -d '\r')"
+    port="$(grep -m1 '^DB_PORT=' "$file" | cut -d= -f2 | tr -d '\r')"
+    pw="$(grep -m1 '^DB_PASSWORD=' "$file" | cut -d= -f2- | tr -d '\r')"
+    [ -n "$host" ] && [ -n "$port" ] || { echo 'unknown (DB_HOST/DB_PORT not recorded)'; return; }
+    if [ "$port" = "$MYSQL_PORT" ]; then
+        echo 'same server as above'
+        return
+    fi
+    printf '%s:%s -> ' "$host" "$port"
+    if MYSQL_PWD="$pw" "$MYSQL" --no-defaults --protocol=TCP -h"$host" -P"$port" \
+            -u"$DB_APP_USER" "$DB_NAME" -Nse "SELECT 1" 2>/dev/null | grep -qx "1"; then
+        echo 'answering as the app user'
+    elif listening "$port"; then
+        echo 'LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld'
+    else
+        echo 'not listening (start the Windows service or run scripts/setup-host-db.sh)'
+    fi
+}
+
 start_mysql() {
     if mysql_ready; then
         note "MySQL already answering on 127.0.0.1:$MYSQL_PORT"
@@ -287,6 +312,7 @@ EOF
         printf 'datadir %s -> ' "$MYSQL_DATA"
         [ -d "$MYSQL_DATA/mysql" ] && echo "present" || echo "absent (a RESET=1 up would create it)"
         printf 'IDE endpoint -> %s\n' "$(endpoint_state)"
+        printf 'host database -> '; host_db_probe
         ;;
     *)
         die "unknown action '$ACTION' (use up | down | status)"

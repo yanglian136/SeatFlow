@@ -147,6 +147,21 @@ if [ -f docker/Dockerfile ]; then
     fi
 fi
 
+LOCAL_ENV="secrets/local-env.properties"
+if [ -f "$LOCAL_ENV" ] && [ -f secrets/admin_password.txt ]; then
+    # local-env.properties is derived, so a stale ADMIN_PASSWORD means an IDE re-seed would create
+    # an admin whose password disagrees with secrets/admin_password.txt and the docs.
+    ENV_ADMIN="$(grep -m1 '^ADMIN_PASSWORD=' "$LOCAL_ENV" | cut -d= -f2- | tr -d '\r')"
+    TXT_ADMIN="$(cat secrets/admin_password.txt | tr -d '\r\n')"
+    if [ "$ENV_ADMIN" = "$TXT_ADMIN" ]; then
+        pass "$LOCAL_ENV agrees with secrets/admin_password.txt"
+    else
+        fail "$LOCAL_ENV carries a stale ADMIN_PASSWORD; run scripts/init-secrets.sh to regenerate it"
+    fi
+else
+    pass "no local-env.properties / admin_password.txt pair to compare"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     echo
     echo "Secret gate FAILED."

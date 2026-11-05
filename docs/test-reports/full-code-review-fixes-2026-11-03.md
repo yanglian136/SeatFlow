@@ -490,3 +490,15 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 **预约分页与筛选**：状态 chips（全部/待签到/已签到/已取消/超时取消）走接口的 `status` 参数，每页 10 条。为了真的跑到分页，临时把 `size` 改成 1 走了一遍：第 1 页显示"共 2 条 · 第 1 / 2 页"且下一页可点，点后变第 2 页且下一页 disabled，点"待签到"得到空态并且分页条隐藏；随后把 `size` 改回 10。
 
 验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；真库下 1440×900 与 390×844 截图，侧栏余量块显示"可约 9 / 21 个时段 · 180 个座位 · 2026-11-05"。
+
+## 27. ADMIN_PASSWORD 漂移的根因、URL 承载筛选、崩溃恢复可观测（2026-11-05）
+
+**"同步 ADMIN_PASSWORD"这件事的根因不是忘了改。** `scripts/init-secrets.sh` 每次都会重写 `secrets/local-env.properties`，而它用的是 `>` 截断——顺手把 `lib-local-endpoints.sh` 维护的端点块（`DB_HOST/DB_PORT/REDIS_HOST/REDIS_PORT`）一起抹掉，IDE 运行就会悄悄退回 `application.yml` 的默认 13308/16380。所以这个"应该每次重生成、永远不会不一致"的派生文件，实际上已经没人敢跑了。现在 `init-secrets.sh` 会先抓回端点块和它原来的注释，写完四行密钥再 `endpoint_apply` 放回去。实测跑一次：`ADMIN_PASSWORD` 与 `secrets/admin_password.txt` 一致、端点块只剩一份、原注释（redis-only 模式那句）保留、`db=127.0.0.1:3306 redis=127.0.0.1:16399` 没变。
+
+**门禁补第 8 条**：`check-secrets.sh` 比较 `local-env.properties` 的 `ADMIN_PASSWORD` 与 `admin_password.txt`，不一致就 FAIL 并提示跑 `init-secrets.sh`。这次是真的 `Secret gate passed.`。
+
+**预约筛选与页码进 URL**：`status/page` 改成从 `route.query` 读的 computed，`pick/go` 只写 URL，`watch` 负责取数——刷新、返回、把链接发给别人都不丢状态（时段页丢 `?date=` 就是同一类问题）。探针实测：`?status=1` → 高亮"已签到"且 1 行；点"已取消" → URL 变 `?status=2`、高亮跟随、显示空态；`?status=3` → 高亮"超时取消"且 1 行。
+
+**崩溃恢复不再会被误判成僵死进程**：`dev-offline.sh status` 新增一行 `host database`，用应用自己的账号（口令走 `MYSQL_PWD`，不进 argv）探 IDE 端点里记录的 MySQL，分三种回答：`answering as the app user` / `LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld` / `not listening (...)`。当前真库输出是第一行。脚本保持 ASCII。
+
+验证：`bash -n` 三个脚本通过；`init-secrets.sh` 与 `check-secrets.sh` 实跑；`dev-offline.sh status` 实跑；`npm run build`（`vue-tsc --noEmit`）`rc=0`；URL 三种状态用 CDP 探针实测。`secrets/local-env.properties` 本身是 git-ignored，只改本地不入库。

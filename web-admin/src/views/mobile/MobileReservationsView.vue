@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cancelReservation, myReservations } from '@/api/student'
 import type { MyReservation } from '@/types/api'
@@ -8,13 +8,12 @@ import { RESERVATION_STATUS, formatTimeRange } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 import { useIsWide } from '@/utils/viewport'
 
+const route = useRoute()
 const router = useRouter()
 const wide = useIsWide()
 const loading = ref(true)
 const rows = ref<MyReservation[]>([])
 const total = ref(0)
-const page = ref(1)
-const status = ref<number | null>(null)
 const size = 10
 
 const filters: { label: string; value: number | null }[] = [
@@ -25,7 +24,29 @@ const filters: { label: string; value: number | null }[] = [
   { label: '超时取消', value: 3 }
 ]
 
+// 筛选与页码只认 URL：刷新、返回、把链接发给同学都保持得住（时段页丢日期就是这个坑）
+const status = computed<number | null>(() => {
+  const raw = Number(route.query.status)
+  return Number.isInteger(raw) && raw >= 0 && raw <= 3 ? raw : null
+})
+
+const page = computed(() => {
+  const raw = Number(route.query.page)
+  return Number.isInteger(raw) && raw >= 1 ? raw : 1
+})
+
 const pages = computed(() => Math.max(1, Math.ceil(total.value / size)))
+
+function writeQuery(nextStatus: number | null, nextPage: number): void {
+  const query: Record<string, string> = {}
+  if (nextStatus !== null) {
+    query.status = String(nextStatus)
+  }
+  if (nextPage > 1) {
+    query.page = String(nextPage)
+  }
+  void router.replace({ query })
+}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -45,17 +66,14 @@ async function load(): Promise<void> {
 }
 
 function pick(value: number | null): void {
-  status.value = value
-  page.value = 1
-  void load()
+  writeQuery(value, 1)
 }
 
 function go(to: number): void {
   if (to < 1 || to > pages.value || to === page.value) {
     return
   }
-  page.value = to
-  void load()
+  writeQuery(status.value, to)
 }
 
 async function cancel(row: MyReservation): Promise<void> {
@@ -78,7 +96,7 @@ async function cancel(row: MyReservation): Promise<void> {
   }
 }
 
-onMounted(load)
+watch([status, page], () => void load(), { immediate: true })
 </script>
 
 <template>
