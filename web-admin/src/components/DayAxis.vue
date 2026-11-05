@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Slot } from '@/types/api'
+import { SLOT_STATUS } from '@/utils/display'
 
 const props = withDefaults(
   defineProps<{
@@ -42,9 +43,27 @@ function tone(slot: Slot): string {
   return slot.bookable ? 'is-open' : 'is-off'
 }
 
-function titleOf(slot: Slot): string {
-  return `${slot.startTime}-${slot.endTime} 余 ${slot.remaining}/${slot.capacity}`
-}
+/** 悬停浮层：原生 title 有半秒延迟、样式不可控，而且说不出"已约几席" */
+const hovered = ref<Slot | null>(null)
+
+const tipText = computed(() => {
+  const slot = hovered.value
+  if (!slot) {
+    return ''
+  }
+  const label = SLOT_STATUS[slot.status]?.label ?? slot.status
+  return `${slot.startTime}-${slot.endTime} · ${label} · 已约 ${slot.capacity - slot.remaining}/${slot.capacity} · 余 ${slot.remaining}`
+})
+
+// 浮层居中于时段，但两端要收进轨道内，否则会被卡片的 overflow:hidden 裁掉
+const tipStyle = computed(() => {
+  const slot = hovered.value
+  if (!slot) {
+    return {}
+  }
+  const center = (minutesOf(slot.startTime) + minutesOf(slot.endTime)) / 2
+  return { left: `clamp(84px, ${(center / DAY_MINUTES) * 100}% , calc(100% - 84px))` }
+})
 
 const nowPct = ref(0)
 let timer = 0
@@ -72,9 +91,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
       :key="slot.slotId"
       :class="tone(slot)"
       :style="styleOf(slot)"
-      :title="titleOf(slot)"
+      @mouseenter="hovered = slot"
+      @mouseleave="hovered = null"
     />
     <span v-if="now" class="day-now" :style="{ left: `${nowPct}%` }" />
+    <span v-if="hovered" class="day-tip" :style="tipStyle">{{ tipText }}</span>
   </div>
   <div v-if="scale !== 'none'" class="day-scale">
     <template v-if="scale === 'full'">
@@ -151,6 +172,23 @@ onBeforeUnmount(() => window.clearInterval(timer))
   margin-top: 6px;
   color: var(--sf-muted);
   font-size: 11px;
+}
+
+/* 悬停浮层：贴着自己的轴，白底细边，不遮指针 */
+.day-tip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  z-index: 4;
+  padding: 4px 8px;
+  border: 1px solid var(--sf-border);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--sf-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .day-legend .lg {

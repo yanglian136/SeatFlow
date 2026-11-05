@@ -65,6 +65,23 @@ export function addDays(dateString: string, days: number): string {
   return `${date.getFullYear()}-${month}-${day}`
 }
 
+/**
+ * 从 URL 取日期：只接受 YYYY-MM-DD，且落在今天起的 7 天内（后端也就给这个窗口）。
+ * 手打的越界值或乱码一律回今天，页面不会因此变成空白或 500。
+ */
+export function dateFromQuery(value: unknown): string {
+  const today = todayString()
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return today
+  }
+  for (let i = 0; i < 7; i++) {
+    if (addDays(today, i) === value) {
+      return value
+    }
+  }
+  return today
+}
+
 export function formatPercent(value: number | null | undefined): string {
   return `${((value ?? 0) * 100).toFixed(1)}%`
 }

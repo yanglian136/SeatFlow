@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { studentRooms, studentSlots } from '@/api/student'
 import type { Room, Slot } from '@/types/api'
-import { addDays, todayString } from '@/utils/display'
+import { addDays, dateFromQuery, todayString } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 import DayAxis from '@/components/DayAxis.vue'
 
+const route = useRoute()
 const router = useRouter()
 
 interface RoomDay {
@@ -19,8 +20,18 @@ interface RoomDay {
 }
 
 const loading = ref(true)
-const date = ref(todayString())
 const rows = ref<RoomDay[]>([])
+
+// 选中的日期写进 URL，刷新和返回都不会掉回今天；今天不带参数，链接保持干净
+const date = computed(() => dateFromQuery(route.query.date))
+
+function pickDate(day: string): void {
+  const query: Record<string, string> = {}
+  if (day !== todayString()) {
+    query.date = day
+  }
+  void router.replace({ query })
+}
 
 const totals = computed(() => ({
   rooms: rows.value.length,
@@ -53,7 +64,7 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(load)
+watch(date, () => void load(), { immediate: true })
 </script>
 
 <template>
@@ -64,7 +75,7 @@ onMounted(load)
         :key="day"
         :class="{ 'is-on': day === date }"
         type="button"
-        @click="((date = day), load())"
+        @click="pickDate(day)"
       >
         {{ day === todayString() ? '今天' : day.slice(5) }}
       </button>

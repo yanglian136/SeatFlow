@@ -518,3 +518,13 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 **边界**：Docker Desktop 没起，`verify-release.sh` 仍会在第一道 docker 检查就退出，所以本轮验证的是 guard 函数本身——它正是脚本调用的同一段代码，不是另写的副本。真库回归验证的完整链路要等引擎起来再跑。
 
 验证：`bash -n` 四个脚本通过；guard 四态实测；`npm run build`（`vue-tsc --noEmit`）`rc=0`；`/slots` 与 `?page=9` 用 CDP 探针实测。
+
+## 29. 日期进 URL、时段浮层、引擎侧四档仍欠（2026-11-05）
+
+**自习室选中的日期写进 URL。** 之前 `date` 是组件里的 `ref`，点 11-08 的胶囊只改内存——刷新就掉回今天，从时段页"返回"也会丢。现在 `date = computed(() => dateFromQuery(route.query.date))`，点胶囊走 `router.replace({ query })`，`watch(date, load, { immediate: true })` 取数；今天不写参数，保持链接干净。新增的 `dateFromQuery()` 只接受 `YYYY-MM-DD` 且必须落在今天起的 7 天内，越界或乱码一律回今天——**不会**把非法值发给后端换 500。实测：点第 4 个胶囊 → `/m?date=2026-11-08` 且胶囊高亮跟随、汇总变成"可约 21 个时段 · 余量 420"；`/m/rooms/103?date=2026-11-08` → 上下文行就是那天；`?date=2025-01-01` → 上下文行回到 `2026-11-05`。时段页也改成同一套写法。
+
+**`DayAxis` 的悬停提示换成组件内浮层。** 原生 `title` 有半秒延迟、样式不可控，而且说不清"已约几席"。现在悬停时段条直接显示 `18:00-20:00 · 可预约 · 已约 0/20 · 余 20`，浮层贴在轴上方，`left: clamp(84px, X%, calc(100% - 84px))` 保证两端不被卡片的 `overflow: hidden` 裁掉，`pointer-events: none` 避免浮层吃掉鼠标造成闪烁。实测管理端 `/slots` 与登录页看板都能出浮层（探针读到文本与 `left: 926.234px`）。
+
+**引擎侧四档仍然欠着。** `docker version` 在这台机器上连不上命名管道（`dockerDesktopLinuxEngine` 不存在），也就是 Docker Desktop 还没起来——按约定我没有擅自启动它，所以任务 #56 继续保持未勾选。引擎一起来就跑：`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only`。
+
+验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；上述四条 URL 行为与两处浮层都用 CDP 探针实测；截图见 `/m?date=2026-11-08`、`/slots` 悬停。

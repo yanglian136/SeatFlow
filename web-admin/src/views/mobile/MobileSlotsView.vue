@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { createReservation, joinWaitlist, studentSlots } from '@/api/student'
 import type { RoomSlots } from '@/types/api'
-import { SLOT_STATUS, formatTimeRange, todayString } from '@/utils/display'
+import { SLOT_STATUS, dateFromQuery, formatTimeRange } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
 
 const route = useRoute()
@@ -13,13 +13,13 @@ const busyId = ref<number | null>(null)
 const data = ref<RoomSlots | null>(null)
 
 const roomId = Number(route.params.roomId)
-// 直接输入地址或刷新时 query 会丢，缺日期就兜底到今天，不能给一张空页
-const date = String(route.query.date || todayString())
+// 日期只认 URL（缺参或越界值回今天），改日期靠 router.replace，刷新和返回都不丢
+const date = computed(() => dateFromQuery(route.query.date))
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    data.value = await studentSlots(roomId, date)
+    data.value = await studentSlots(roomId, date.value)
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -70,7 +70,7 @@ async function queue(slotId: number): Promise<void> {
   }
 }
 
-onMounted(load)
+watch(date, () => void load(), { immediate: true })
 </script>
 
 <template>
