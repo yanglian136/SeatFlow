@@ -6,9 +6,9 @@ import { useAuthStore } from '@/stores/auth'
 import { studentLogin, studentRegister } from '@/api/student'
 import { fetchPublicOverview } from '@/api/public'
 import { getErrorMessage } from '@/utils/http'
-import { SLOT_STATUS } from '@/utils/display'
-import type { PublicOverview, PublicRoomOverview, Slot } from '@/types/api'
+import type { PublicOverview, PublicRoomOverview } from '@/types/api'
 import NumberFlow from '@/components/NumberFlow.vue'
+import DayAxis from '@/components/DayAxis.vue'
 import '@/styles/mobile.css'
 
 const route = useRoute()
@@ -22,7 +22,6 @@ const form = reactive({ studentNo: '', password: '', nickname: '' })
 const overview = ref<PublicOverview | null>(null)
 const overviewFailed = ref(false)
 const clock = ref('')
-const nowPct = ref(0)
 const updatedAt = ref('')
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -71,35 +70,6 @@ const pad = (n: number) => String(n).padStart(2, '0')
 function tick(): void {
   const d = new Date()
   clock.value = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  nowPct.value = ((d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400) * 100
-}
-
-function minutesOf(value: string): number {
-  const [h, m] = value.split(':')
-  return (Number(h) || 0) * 60 + (Number(m) || 0)
-}
-
-function slotStyle(slot: Slot, index: number): Record<string, string> {
-  const start = minutesOf(slot.startTime)
-  const end = minutesOf(slot.endTime)
-  const width = Math.max(((end - start) / 1440) * 100, 0.4)
-  return {
-    left: `${(start / 1440) * 100}%`,
-    width: `calc(${width}% - 2px)`,
-    animationDelay: `${Math.min(index, 12) * 24}ms`
-  }
-}
-
-function tone(slot: Slot): string {
-  if (slot.remaining <= 0 || slot.status === 'FULL') {
-    return 'is-full'
-  }
-  return slot.bookable ? 'is-open' : 'is-off'
-}
-
-function slotTitle(slot: Slot): string {
-  const label = SLOT_STATUS[slot.status]?.label ?? slot.status
-  return `${slot.startTime}-${slot.endTime} ${label}，余 ${slot.remaining}/${slot.capacity}`
 }
 
 async function loadOverview(): Promise<void> {
@@ -205,17 +175,7 @@ onBeforeUnmount(() => {
               <span class="gate-room-name">{{ room.name }}<em>余 {{ roomSeats(room) }} 座</em></span>
               <span class="gate-room-hours">{{ room.openTime.slice(0, 5) }}–{{ room.closeTime.slice(0, 5) }}</span>
             </div>
-            <div class="gate-axis">
-              <i
-                v-for="(slot, index) in room.slots"
-                :key="slot.slotId"
-                class="gate-slot"
-                :class="tone(slot)"
-                :style="slotStyle(slot, index)"
-                :title="slotTitle(slot)"
-              />
-              <span class="gate-now" :style="{ left: `${nowPct}%` }" />
-            </div>
+            <DayAxis :slots="room.slots" :height="10" />
           </div>
           <div v-if="rooms.length === 0" class="gate-empty">
             {{ overviewFailed ? '暂时读不到今日余量' : '今日暂无时段' }}
@@ -439,58 +399,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-/* 24 小时轴：每 6 小时一条竖线，时段按真实起止时间定位 */
-.gate-axis {
-  position: relative;
-  height: 10px;
-  border-radius: 2px;
-  background-color: #eef1f4;
-  background-image: linear-gradient(to right, #e2e7ec 1px, transparent 1px);
-  background-size: 25% 100%;
-}
-
-.gate-slot {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  border-radius: 2px;
-  background: #c8d2dd;
-  transform-origin: left center;
-  animation: gate-bar-grow 0.5s var(--sf-ease) backwards;
-}
-
-.gate-slot.is-open {
-  background: var(--sf-accent);
-}
-
-.gate-slot.is-full {
-  background: #c45050;
-}
-
-.gate-slot.is-off {
-  background: #c8d2dd;
-}
-
-.gate-now {
-  position: absolute;
-  top: -4px;
-  bottom: -4px;
-  width: 1px;
-  background: #26303b;
-  transition: left 0.9s linear;
-}
-
-.gate-now::after {
-  position: absolute;
-  top: -2px;
-  left: -2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #26303b;
-  content: '';
-}
-
+/* 24 小时轴本身在 DayAxis 里；这里只留整块看板共用的刻度行 */
 .gate-scale {
   display: flex;
   justify-content: space-between;
@@ -550,15 +459,6 @@ onBeforeUnmount(() => {
   text-decoration: none;
 }
 
-@keyframes gate-bar-grow {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-
 @media (max-width: 1000px) {
   .gate {
     align-items: flex-start;
@@ -583,16 +483,6 @@ onBeforeUnmount(() => {
 @media (max-height: 700px) {
   .gate {
     align-items: flex-start;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .gate-slot {
-    animation: none;
-  }
-
-  .gate-now {
-    transition: none;
   }
 }
 </style>

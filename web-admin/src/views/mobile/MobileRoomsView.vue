@@ -6,6 +6,7 @@ import { studentRooms, studentSlots } from '@/api/student'
 import type { Room, Slot } from '@/types/api'
 import { addDays, todayString } from '@/utils/display'
 import { getErrorMessage } from '@/utils/http'
+import DayAxis from '@/components/DayAxis.vue'
 
 const router = useRouter()
 
@@ -52,33 +53,6 @@ async function load(): Promise<void> {
   }
 }
 
-function minutesOf(value: string): number {
-  const [h, m] = value.split(':')
-  return (Number(h) || 0) * 60 + (Number(m) || 0)
-}
-
-function segStyle(slot: Slot): Record<string, string> {
-  const start = minutesOf(slot.startTime)
-  const end = minutesOf(slot.endTime)
-  return {
-    left: `${(start / 1440) * 100}%`,
-    width: `calc(${Math.max(((end - start) / 1440) * 100, 0.4)}% - 2px)`
-  }
-}
-
-function tone(slot: Slot): string {
-  if (slot.remaining <= 0 || slot.status === 'FULL') {
-    return 'is-full'
-  }
-  return slot.bookable ? 'is-open' : 'is-off'
-}
-
-/** 现在时刻在 24 小时轴上的位置；每次加载刷新一次就够 */
-const nowPct = computed(() => {
-  const d = new Date()
-  return ((d.getHours() * 60 + d.getMinutes()) / 1440) * 100
-})
-
 onMounted(load)
 </script>
 
@@ -118,17 +92,7 @@ onMounted(load)
             <span class="m-sub">{{ row.room.openTime }} - {{ row.room.closeTime }}</span>
           </div>
           <div class="m-sub">{{ row.room.location || '未填写位置' }}</div>
-          <div class="m-axis">
-            <i
-              v-for="slot in row.slots"
-              :key="slot.slotId"
-              :class="tone(slot)"
-              :style="segStyle(slot)"
-              :title="`${slot.startTime}-${slot.endTime} 余 ${slot.remaining}/${slot.capacity}`"
-            />
-            <span class="m-axis-now" :style="{ left: `${nowPct}%` }" />
-          </div>
-          <div class="m-scale"><span>00:00</span><span>12:00</span><span>24:00</span></div>
+          <DayAxis :slots="row.slots" :height="8" scale="half" />
           <div class="m-row">
             <span class="m-sub">可预约时段 {{ row.bookable }} 个 · 余量 {{ row.remaining }}</span>
             <span class="m-cta">{{ row.remaining > 0 ? '去预约' : '已满/已结束' }}</span>
@@ -168,48 +132,5 @@ onMounted(load)
   margin: 0 2px 10px;
   color: var(--sf-muted);
   font-size: 12px;
-}
-
-/* 卡片里的 24 小时余量条：和登录页同一套读法，只是不画刻度文字 */
-.m-axis {
-  position: relative;
-  height: 8px;
-  margin: 12px 0 4px;
-  border-radius: 2px;
-  background-color: #eef1f4;
-  background-image: linear-gradient(to right, #e2e7ec 1px, transparent 1px);
-  background-size: 25% 100%;
-}
-
-.m-axis i {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  border-radius: 2px;
-  background: #c8d2dd;
-}
-
-.m-axis i.is-open {
-  background: var(--sf-accent);
-}
-
-.m-axis i.is-full {
-  background: #c45050;
-}
-
-.m-axis-now {
-  position: absolute;
-  top: -3px;
-  bottom: -3px;
-  width: 1px;
-  background: #26303b;
-}
-
-.m-scale {
-  display: flex;
-  justify-content: space-between;
-  color: var(--sf-faint);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 </style>

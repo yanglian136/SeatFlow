@@ -4,7 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { revokeSession } from '@/api/auth'
+import { fetchPublicOverview } from '@/api/public'
 import { myProfile, unreadNotificationCount } from '@/api/student'
+import type { PublicOverview } from '@/types/api'
+import { useIsWide } from '@/utils/viewport'
 import '@/styles/mobile.css'
 
 const route = useRoute()
@@ -19,8 +22,22 @@ const tabs = [
 ]
 
 const unread = ref(0)
+const wide = useIsWide()
+const overview = ref<PublicOverview | null>(null)
 const title = computed(() => String(route.meta.title || '自习室预约'))
 let timer = 0
+
+/** 侧栏那块"今日余量"只在桌面显示，手机上不发这个请求 */
+async function refreshOverview(): Promise<void> {
+  if (!wide.value) {
+    return
+  }
+  try {
+    overview.value = await fetchPublicOverview()
+  } catch {
+    overview.value = null
+  }
+}
 
 /** /m/rooms/103 这类子路由也让"自习室"保持选中 */
 function isActive(path: string): boolean {
@@ -71,7 +88,11 @@ async function signOut(): Promise<void> {
 onMounted(() => {
   void refreshUnread()
   void syncProfile()
-  timer = window.setInterval(refreshUnread, 60000)
+  void refreshOverview()
+  timer = window.setInterval(() => {
+    void refreshUnread()
+    void refreshOverview()
+  }, 60000)
 })
 
 onBeforeUnmount(() => window.clearInterval(timer))
@@ -83,6 +104,12 @@ watch(
     void syncProfile()
   }
 )
+
+watch(wide, (value) => {
+  if (value && !overview.value) {
+    void refreshOverview()
+  }
+})
 </script>
 
 <template>
@@ -118,6 +145,12 @@ watch(
             <i v-if="unread > 0" class="m-side-badge">{{ unread }}</i>
           </button>
         </nav>
+
+        <button v-if="overview" class="m-side-stat" type="button" @click="router.push('/m')">
+          <span>今日余量</span>
+          <b>可约 {{ overview.bookableSlots }} / {{ overview.totalSlots }} 个时段</b>
+          <span>{{ overview.bookableSeats }} 个座位 · {{ overview.date }}</span>
+        </button>
 
         <div class="m-side-foot">
           <div class="m-side-user">

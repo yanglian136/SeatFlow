@@ -453,6 +453,36 @@
     text-align: center;
   }
 
+  /* 侧栏的今日余量入口：点一下就是自习室列表 */
+  .m-side-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 16px 4px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--sf-border);
+    border-radius: 6px;
+    background: #fff;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s ease;
+  }
+
+  .m-side-stat:hover {
+    border-color: var(--sf-accent);
+  }
+
+  .m-side-stat b {
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .m-side-stat span {
+    color: var(--sf-muted);
+    font-size: 11px;
+  }
+
   .m-side-foot {
     display: flex;
     flex-direction: column;
@@ -520,7 +550,7 @@
 
   .m-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     align-items: start;
     gap: 14px;
   }

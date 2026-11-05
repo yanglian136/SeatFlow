@@ -460,3 +460,19 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；1440×900 / 1280×800 / 1024×768 / 390×844 四档截图，桌面无底部 tab、三列/两列/单列正确切换，手机仍是原来的移动壳；点击侧栏"候补→我的"路径变为 `/m/me` 且侧栏高亮跟着走，手机点第二个 tab 路径变为 `/m/reservations`；两种宽度下 `scrollWidth == clientWidth`。
 
 **已知边界**：侧栏不做折叠（导航只有 5 项）；1000px 是唯一断点，平板上会看到手机壳。
+
+## 25. 三条建议落地，外加一个只有采样像素才发现的渲染缺陷（2026-11-05）
+
+**先纠正我自己的一句话。** 上一轮建议写的是"把断点提到 1100 就能保持三列"——不成立：列数由网格最小列宽决定，跟壳的断点无关。真正的改法是把 `minmax(330px, 1fr)` 降到 `300px`，1280 的笔记本（主区 1008px）就能排三列；断点仍留在 1000px，因为那是"侧栏 vs 手机壳"的分界，不是列数的分界。
+
+**侧栏的今日余量入口**：`MobileShell` 用新的 `useIsWide()`（`matchMedia` 监听）判断，只有桌面才发 `/api/public/overview`，跟着未读角标每 60 秒刷一次，点它进 `/m`。手机上不发这个请求。
+
+**时间轴抽成共用组件** `components/DayAxis.vue`（props：`slots / height / now / scale`），登录页看板和自习室卡片都用它；两处各自实现的 `minutesOf / slotStyle / tone` 删掉了。
+
+**桌面预约改表格**：房间 / 时段 / 状态 / 签到码（带截止时间）/ 操作，行 hover、数字用 tabular-nums；窄于 1000px 仍是原来的卡片。
+
+**采样像素才发现的问题**：DayAxis 起初带一个 `scaleX(0) → 1` 的入场动画。截图里登录页 16:00–22:00 三段蓝色**根本没画出来**，但 DOM 探针读到的是 `width: 48px`、`transform: none`、`background: rgb(47,109,179)`——也就是说样式全对，像素却是轨道色 `#EEF1F4`。用 `System.Drawing` 逐点采样才看清：条形只画出了开头几个像素，动画被冻在接近 0 的位置。结论是**数据展示不能依赖动画有没有被调度到**，动画删掉后同一行采样得到 `#C8D2DD → #2F6DB3` 的连续色带。
+
+验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；1440×900 / 1280×800 / 390×844 截图——侧栏余量块显示"可约 9 / 21 个时段 · 179 个座位 · 2026-11-05"，自习室三列、预约表格、手机卡片都正常。
+
+**本轮的运行环境**（重要）：这台机器重启过，宿主机 3306 上挂着 3 个 mysqld 进程但握手即断（`ERROR 2013`），那是开发者的真库，没有去动它。为了完成浏览器验收，按 `scripts/test-integration.sh` 同样的方式起了隔离实例：MySQL 13309、Redis 16390、数据目录 `D:/_tools/seatflow-verify`，应用指向它，并注册 `demo0001`、建 3 间自习室 21 个时段、下 2 单取消 1 单。验收完可以这样拆：停 `java -jar` 进程、`redis-cli -p 16390 shutdown nosave`、`mysqladmin -P13309 -uroot shutdown`，再删 `D:/_tools/seatflow-verify`。
