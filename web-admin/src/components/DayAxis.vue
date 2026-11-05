@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Slot } from '@/types/api'
 
 const props = withDefaults(
@@ -16,6 +16,9 @@ const props = withDefaults(
 
 const DAY_MINUTES = 1440
 
+/** 段数一多，2px 间隙会把色带啃成一条虚线，超过 12 段就收到 1px */
+const gap = computed(() => (props.slots.length > 12 ? 1 : 2))
+
 function minutesOf(value: string): number {
   const [h, m] = value.split(':')
   return (Number(h) || 0) * 60 + (Number(m) || 0)
@@ -26,7 +29,7 @@ function styleOf(slot: Slot): Record<string, string> {
   const end = minutesOf(slot.endTime)
   return {
     left: `${(start / DAY_MINUTES) * 100}%`,
-    width: `calc(${Math.max(((end - start) / DAY_MINUTES) * 100, 0.4)}% - 2px)`
+    width: `calc(${Math.max(((end - start) / DAY_MINUTES) * 100, 0.4)}% - ${gap.value}px)`
   }
 }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cancelReservation, myReservations } from '@/api/student'
@@ -12,17 +12,50 @@ const router = useRouter()
 const wide = useIsWide()
 const loading = ref(true)
 const rows = ref<MyReservation[]>([])
+const total = ref(0)
+const page = ref(1)
+const status = ref<number | null>(null)
+const size = 10
+
+const filters: { label: string; value: number | null }[] = [
+  { label: '全部', value: null },
+  { label: '待签到', value: 0 },
+  { label: '已签到', value: 1 },
+  { label: '已取消', value: 2 },
+  { label: '超时取消', value: 3 }
+]
+
+const pages = computed(() => Math.max(1, Math.ceil(total.value / size)))
 
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const page = await myReservations({ page: 1, size: 20 })
-    rows.value = page.records
+    const params: { page: number; size: number; status?: number } = { page: page.value, size }
+    if (status.value !== null) {
+      params.status = status.value
+    }
+    const result = await myReservations(params)
+    rows.value = result.records
+    total.value = result.total
   } catch (error) {
     ElMessage.error(getErrorMessage(error))
   } finally {
     loading.value = false
   }
+}
+
+function pick(value: number | null): void {
+  status.value = value
+  page.value = 1
+  void load()
+}
+
+function go(to: number): void {
+  if (to < 1 || to > pages.value || to === page.value) {
+    return
+  }
+  page.value = to
+  void load()
 }
 
 async function cancel(row: MyReservation): Promise<void> {
@@ -50,9 +83,21 @@ onMounted(load)
 
 <template>
   <div>
+    <div class="m-seg m-filter">
+      <button
+        v-for="item in filters"
+        :key="String(item.value)"
+        :class="{ 'is-on': status === item.value }"
+        type="button"
+        @click="pick(item.value)"
+      >
+        {{ item.label }}
+      </button>
+    </div>
+
     <div v-if="loading" class="skel m-skel" />
     <template v-else>
-      <div v-if="rows.length === 0" class="m-empty">还没有预约记录。</div>
+      <div v-if="rows.length === 0" class="m-empty">这一类还没有预约记录。</div>
 
       <!-- 桌面：一条记录一行，几十条也能扫读 -->
       <div v-else-if="wide" class="m-table-card">
@@ -120,6 +165,12 @@ onMounted(load)
           </div>
         </div>
       </div>
+
+      <div v-if="total > size" class="m-pager">
+        <button class="m-btn ghost" type="button" :disabled="page <= 1" @click="go(page - 1)">上一页</button>
+        <span class="m-sub">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</span>
+        <button class="m-btn ghost" type="button" :disabled="page >= pages" @click="go(page + 1)">下一页</button>
+      </div>
     </template>
   </div>
 </template>
@@ -138,6 +189,18 @@ onMounted(load)
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 1px;
+}
+
+.m-filter {
+  margin-bottom: 12px;
+}
+
+.m-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
 }
 
 .m-table-card {

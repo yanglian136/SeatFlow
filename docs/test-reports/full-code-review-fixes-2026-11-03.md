@@ -476,3 +476,17 @@ PS D:\Java项目\SeatFlow> bash scripts/setup-host-db.sh
 验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；1440×900 / 1280×800 / 390×844 截图——侧栏余量块显示"可约 9 / 21 个时段 · 179 个座位 · 2026-11-05"，自习室三列、预约表格、手机卡片都正常。
 
 **本轮的运行环境**（重要）：这台机器重启过，宿主机 3306 上挂着 3 个 mysqld 进程但握手即断（`ERROR 2013`），那是开发者的真库，没有去动它。为了完成浏览器验收，按 `scripts/test-integration.sh` 同样的方式起了隔离实例：MySQL 13309、Redis 16390、数据目录 `D:/_tools/seatflow-verify`，应用指向它，并注册 `demo0001`、建 3 间自习室 21 个时段、下 2 单取消 1 单。验收完可以这样拆：停 `java -jar` 进程、`redis-cli -p 16390 shutdown nosave`、`mysqladmin -P13309 -uroot shutdown`，再删 `D:/_tools/seatflow-verify`。
+
+## 26. 真库回归、dense 色带与预约分页筛选（2026-11-05）
+
+**原计划"杀进程 + 重启 MySQL80"没有执行，因为不需要。** 3306 之前连不上不是死锁，而是 mysqld 正在做崩溃恢复：握手即断（`ERROR 2013`）、`Get-Service` 显示 Running、`Win32_Service.ProcessId` 已经从 11-02 的 35112 换成了 14:42 的 41884。等它恢复完，`SELECT @@port` 直接返回 3306。核对真库数据与恢复前一致：4 间房、187 个时段、9 条预约、今天 21 个时段、7 个账号。**没有杀任何 mysqld，也没有重启服务**——当时无法确认哪个 PID 持有 3306，盲杀会把真库打死。我起的隔离实例（13309/16390）用 `mysqladmin shutdown` 和 `redis-cli shutdown nosave` 干净关掉，目录已删。
+
+应用回到真库的方式是仓库自己的路径：`DEV_ONLY=redis bash scripts/dev-offline.sh up` 起 16399 的 Redis（AOF 在 `D:/_tools/seatflow-dev`），端点块由 `lib-local-endpoints.sh` 管理，密码行在块外不会被抹掉。
+
+**顺手发现一处配置漂移**：`secrets/local-env.properties` 里的 `ADMIN_PASSWORD` 还是 38 位的旧种子口令，而真库管理员早已改成 `secrets/admin_password.txt` 的值（实测前者 `20002`、后者 `code=0`）。现在不影响使用——`AdminInitializer` 只在管理员行不存在时写入——但谁要是删了管理员行重新种子，就会得到一个和文档不一致的口令。
+
+**dense 色带**：`DayAxis` 在段数 >12 时把间隙从 2px 收到 1px。为了真验证，临时建了一间 47 段半小时时段的房间，探针读到 `n:47, w:11.4px, gapPx:1`，截图里是一条连续色带而不是虚线；其余房间仍是 2px。测完删掉该房间和它的 47 个时段，房间/时段计数回到 4/187。
+
+**预约分页与筛选**：状态 chips（全部/待签到/已签到/已取消/超时取消）走接口的 `status` 参数，每页 10 条。为了真的跑到分页，临时把 `size` 改成 1 走了一遍：第 1 页显示"共 2 条 · 第 1 / 2 页"且下一页可点，点后变第 2 页且下一页 disabled，点"待签到"得到空态并且分页条隐藏；随后把 `size` 改回 10。
+
+验证：`npm run build`（`vue-tsc --noEmit`）`rc=0`；真库下 1440×900 与 390×844 截图，侧栏余量块显示"可约 9 / 21 个时段 · 180 个座位 · 2026-11-05"。
