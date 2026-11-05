@@ -115,5 +115,8 @@ secrets:
     file: ./secrets/redis_password.txt
   seatflow_jwt_secret:
     file: ./secrets/jwt_secret.txt
+  # Dedicated to this stack: scripts/lib-admin-auth.sh rewrites the file it read whenever it
+  # completes the forced first-login change, so sharing admin_password.txt with the host IDE run
+  # made the two databases fight over one file. The host file stays what idea-env.sh seeds with.
   seatflow_admin_password:
-    file: ./secrets/admin_password.txt
+    file: ./secrets/admin_password.container.txt

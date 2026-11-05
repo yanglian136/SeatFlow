@@ -22,6 +22,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
+# seed-demo.sh talks to the compose gateway on 8081, so it belongs to the container stack's
+# credential file, not the host IDE run's.
+ADMIN_PASSWORD_FILE="${ADMIN_PASSWORD_FILE:-admin_password.container.txt}"
 # shellcheck source=scripts/lib-admin-auth.sh
 . "$ROOT/scripts/lib-admin-auth.sh"
 DEMO_PASSWORD="${DEMO_PASSWORD:-Demo@123}"
@@ -398,5 +401,5 @@ if [ "$FAILURES" -gt 0 ]; then
     echo "SEED FAIL ($FAILURES)"
     exit 1
 fi
-echo "SEED OK - admin: see secrets/admin_password.txt; students: demo0001..3 / $DEMO_PASSWORD"
+echo "SEED OK - admin: see secrets/${ADMIN_PASSWORD_FILE}; students: demo0001..3 / $DEMO_PASSWORD"
 exit 0

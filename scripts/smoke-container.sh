@@ -19,6 +19,10 @@ cd "$ROOT"
 
 SECRETS="$ROOT/secrets"
 ADMIN_STUDENT_NO="${ADMIN_STUDENT_NO:-admin}"
+# This script drives the compose stack on 8081, so its admin credential lives in its own file -
+# sharing secrets/admin_password.txt with the host IDE run is what made the two stacks overwrite
+# each other's notion of "the" admin password.
+ADMIN_PASSWORD_FILE="${ADMIN_PASSWORD_FILE:-admin_password.container.txt}"
 # shellcheck source=scripts/lib-admin-auth.sh
 . "$ROOT/scripts/lib-admin-auth.sh"
 # shellcheck source=scripts/lib-slot-window.sh
@@ -61,6 +65,13 @@ TOK_C=""
 LOGOUT_DENY=""
 
 step() { echo "[smoke] $1"; }
+
+step_err() {
+    # Same message, different stream: register_and_login / purge_smoke_account run inside $(...),
+    # so anything they write to stdout becomes part of the captured token and silently produces an
+    # Authorization header that the app refuses with 10002.
+    echo "[smoke] $1" >&2
+}
 fail() {
     FAILURES=$((FAILURES + 1))
     # stderr, not stdout: several callers run inside $(...) and command substitution would swallow
@@ -187,31 +198,80 @@ login_with() {
     return 1
 }
 
+purge_smoke_account() {
+    # purge_smoke_account <studentNo> - drop a leftover fixture account and everything hanging off
+    # it, so a fresh register can recreate it with today's $USER_PW. The row cannot be repaired in
+    # place: `password` is a BCrypt hash, so only the application can write a value that matches the
+    # constant - which is why this deletes instead of UPDATE-ing (the MySQL app-user re-assert in
+    # up-demo.sh could use ALTER USER because that password is not a hash).
+    local no="$1" uid k
+    uid="$(mysql_sql "SELECT id FROM user WHERE student_no='$no'")"
+    [ -z "$uid" ] && return 0
+    case "$uid" in *[!0-9]*) fail "refusing to purge $no: unexpected user id '$uid'"; return 1 ;; esac
+    for k in daily dup; do
+        redis_cmd "--scan --pattern \"seatflow:user:$k:$uid:*\"" | tr -d '\r' | while read -r key; do
+            [ -n "$key" ] && redis_cmd "del \"$key\"" >/dev/null
+        done
+    done
+    redis_cmd "del seatflow:user:pending:$uid" >/dev/null
+    mysql_sql "
+DELETE n FROM notification n LEFT JOIN reservation r ON r.id=n.reservation_id WHERE n.user_id=$uid OR r.user_id=$uid;
+DELETE c FROM check_in c JOIN reservation r ON r.id=c.reservation_id WHERE r.user_id=$uid;
+DELETE v FROM violation v LEFT JOIN reservation r ON r.id=v.reservation_id WHERE v.user_id=$uid OR r.user_id=$uid;
+DELETE FROM waitlist WHERE user_id=$uid;
+DELETE FROM reservation WHERE user_id=$uid;
+DELETE FROM user WHERE id=$uid;" >/dev/null
+    [ -z "$(mysql_sql "SELECT id FROM user WHERE student_no='$no'")" ] || { fail "purge $no: the account row is still there"; return 1; }
+    return 0
+}
+
+token_ok() {
+    # token_ok <value> -> 0 when the value could be one JWT and nothing else. The length check alone
+    # is not enough: a diagnostic written to stdout inside $(register_and_login …) is captured with
+    # the token, and that two-line "token" then fails every later call with 10002.
+    case "$1" in
+        '') return 1 ;;
+        *[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    [ "${#1}" -ge 40 ]
+}
+
 register_and_login() {
     # register_and_login <studentNo> -> prints token.
     # Login is attempted first so repeated runs do not burn the 3/hour/IP register quota.
-    local no="$1" tok resp
+    local no="$1" tok resp attempt
     tok="$(login_with "$no")"
-    if [ ${#tok} -ge 40 ]; then
+    if token_ok "$tok"; then
         printf '%s' "$tok"
         return 0
     fi
-    resp="$($CURL -X POST "$API/auth/register" -H 'Content-Type: application/json' \
-        -d "{\"studentNo\":\"$no\",\"password\":\"$USER_PW\",\"nickname\":\"smoke-$no\"}")"
-    if ! printf '%s' "$resp" | grep -q '"code":0'; then
-        if printf '%s' "$resp" | grep -q '"code":20001'; then
-            # 20001 = already registered, and the login above failed: the account is left over from
-            # an earlier run whose password constant has since changed. Say so; "no token" alone
-            # sends the operator hunting for a broken endpoint instead of a stale fixture.
-            fail "student $no exists but does not accept \$USER_PW - leftover account from a run with the old password constant"
-            return 1
+    for attempt in 1 2; do
+        resp="$($CURL -X POST "$API/auth/register" -H 'Content-Type: application/json' \
+            -d "{\"studentNo\":\"$no\",\"password\":\"$USER_PW\",\"nickname\":\"smoke-$no\"}")"
+        if printf '%s' "$resp" | grep -q '"code":0'; then
+            tok="$(login_with "$no")"
+            token_ok "$tok" || { fail "login $no returned no usable token"; return 1; }
+            printf '%s' "$tok"
+            return 0
+        fi
+        if printf '%s' "$resp" | grep -q '"code":20001' && [ "$attempt" = "1" ]; then
+            # 20001 = already registered, and the login above failed: the row comes from an earlier
+            # run whose password constant no longer matches $USER_PW. Reset the fixture now instead
+            # of failing deep inside a flow later; the accounts hold no history worth keeping.
+            step_err "student $no rejects \$USER_PW (leftover from a run with the old password constant) - resetting it"
+            # The register limiter is per IP per hour and this path needs 3 fresh slots; a run that
+            # aborted before cleanup_redis_counters would otherwise block the re-register.
+            redis_cmd "--scan --pattern \"seatflow:limit:register:*\"" | tr -d '\r' | while read -r key; do
+                [ -n "$key" ] && redis_cmd "del \"$key\"" >/dev/null
+            done
+            purge_smoke_account "$no" || return 1
+            continue
         fi
         fail "register $no: $(printf '%s' "$resp" | head -c 140)"
         return 1
-    fi
-    tok="$(login_with "$no")"
-    [ ${#tok} -lt 40 ] && { fail "login $no returned no token"; return 1; }
-    printf '%s' "$tok"
+    done
+    printf ''
+    return 1
 }
 
 reserve() {
@@ -710,6 +770,51 @@ gateway_headers() {
     step "gateway security headers present"
 }
 
+perf_traffic() {
+    # scripts/perf-snapshot.sh only compares P95 with the previous snapshot once the window held
+    # MIN_SAMPLES (20) requests for that uri; one smoke run left 1-10, so the light judged the
+    # absolute budget and printed "regression check skipped" for every row. Fire a fixed burst so
+    # the reads that carry no rate-limit rule become comparable run to run.
+    # /api/auth/login (5/min per IP) and POST /api/reservations (10/min plus the per-day seat rules)
+    # are deliberately NOT forced to 20: reaching that count would mean routing around a security
+    # limit or inventing bookings. Those two rows stay budget-only.
+    local n="${PERF_PROBE_COUNT:-20}" batch=4 uri room_id slot_date row left i code bad tmp
+    [ "$n" -gt 0 ] || return 0
+    # A room with a future slot date, so the probes measure the real payload rather than an empty
+    # list; `date` is a required parameter. The Smoke rooms created earlier in this run still exist
+    # because cleanup has not run yet.
+    row="${PERF_PROBE_ROOM:-$(mysql_sql "SELECT CONCAT(s.room_id, ' ', DATE_FORMAT(s.slot_date, '%Y-%m-%d')) FROM time_slot s JOIN room r ON r.id = s.room_id WHERE r.status = 1 AND s.slot_date >= CURDATE() ORDER BY s.slot_date, s.id LIMIT 1")}"
+    room_id="${row%% *}"
+    slot_date="${row##* }"
+    if [ -z "$room_id" ] || [ "$room_id" = "$row" ] || [ -z "$slot_date" ]; then
+        fail "perf traffic: no bookable room/date to probe, the snapshot cannot judge /api/rooms/{id}/slots"
+        return 1
+    fi
+    tmp="$(mktemp)"
+    for uri in "/users/me" "/rooms/$room_id/slots?date=$slot_date"; do
+        left="$n"
+        while [ "$left" -gt 0 ]; do
+            for i in 1 2 3 4; do
+                [ "$left" -gt 0 ] || break
+                left=$((left - 1))
+                {
+                    code="$($CURL -o /dev/null -s -w '%{http_code}' "$API$uri" -H "Authorization: Bearer $TOK_A")"
+                    printf '%s\n' "$code" >>"$tmp"
+                } &
+            done
+            wait
+        done
+    done
+    bad="$(grep -cv '^200$' "$tmp" 2>/dev/null)"
+    bad="${bad:-0}"
+    rm -f "$tmp"
+    if [ "$bad" -gt 0 ]; then
+        fail "perf traffic: $bad of $((2 * n)) probe requests did not answer HTTP 200"
+        return 1
+    fi
+    step "perf traffic: $n probes each (4 at a time) for /api/users/me and /api/rooms/$room_id/slots"
+}
+
 cleanup_redis_counters() {
     # The Lua fast-path enforces daily/pending/duplicate counters in Redis, and cancelling a
     # reservation does NOT return those counts. Remove the smoke accounts' own counters so the
@@ -799,7 +904,7 @@ if admin_token; then
     TOK_A="$(register_and_login "$USER_A")" || TOK_A=""
     TOK_B="$(register_and_login "$USER_B")" || TOK_B=""
     TOK_C="$(register_and_login "$USER_C")" || TOK_C=""
-    if [ ${#TOK_A} -lt 40 ] || [ ${#TOK_B} -lt 40 ] || [ ${#TOK_C} -lt 40 ]; then
+    if ! token_ok "$TOK_A" || ! token_ok "$TOK_B" || ! token_ok "$TOK_C"; then
         fail "student tokens unavailable; skipping flows"
     else
         USER_B_ID="$(mysql_sql "SELECT id FROM user WHERE student_no='$USER_B'")"
@@ -813,6 +918,8 @@ if admin_token; then
         else
             step "expire: real auto-cancel not asserted (run with SMOKE_WAIT_EXPIRE=1)"
         fi
+        # Last, so these samples sit closest to the perf snapshot the gate takes right after.
+        perf_traffic
     fi
     gateway_headers
     flow_metrics

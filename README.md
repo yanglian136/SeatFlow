@@ -10,7 +10,7 @@
 
 ## 当前进度
 
-- 需求分析：V2.4 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架均已入档）
+- 需求分析：V2.7 完成（P0/P1/P2、部署、安全加固、镜像优化、持久化、备份与验收脚手架、学生端页面均已入档）
 - 工程骨架：完成（Spring Boot、MyBatis-Plus、MySQL schema、统一响应/异常、实体与 Mapper）
 - P0 鉴权模块：完成（注册、登录、BCrypt、JWT、RBAC、个人信息、违约记录、管理员种子；服务端登出撤销、种子管理员首登强制改密）
 - P0 自习室与时段模块：完成（房间 CRUD、时段批量生成、余量查询、Redis 余量缓存）
@@ -296,10 +296,11 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 
 - 读 Prometheus 的 `histogram_quantile(0.95, ...)`，与 `docs/test-reports/perf-snapshot.tsv` 里**上一轮的值**比对，回退超过 20% 也判红。
 - 退出码：`0` 全绿、`1` 超预算或回退、`2` Prometheus 不可达或整轮无样本（不给结论）。
-- **两条检查对样本量的要求不一样**（本机实测：一轮完整冒烟每个 uri 只有 2~8 笔，一轮压测 39~47 笔）：
+- **两条检查对样本量的要求不一样**（本机实测：没有固定探针时一轮完整冒烟每个 uri 只有 1~10 笔，一轮压测 39~47 笔）：
   - *绝对预算*有样本就判定——个位数样本的 P95 近似"最慢那一笔"，仍能抓到接口本身变慢；
   - *回归比对*要求本轮与基线轮都 `>= MIN_SAMPLES`（默认 20），否则显示 `regression check skipped (< 20 samples)`。
     两轮各几笔请求时，估计量自身的抖动就大于 20%——第 9 步第一次报的那个 `+28.8%` FAIL 就是这么来的假警。
+- **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的两种读**各打 20 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me` 与 `GET /api/rooms/{id}/slots?date=`。实测一轮冒烟后快照样本从 1~10 笔变成 20 笔以上（连跑三轮：46/46/23 与 43/44/22，前两轮的 46/43 含上一轮还没滑出 `5m` 窗口的探针），两行直接给出 `previous 15.8ms (-6.3%)`、`previous 25.0ms (-10.8%)` 这样的可比结论。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到 20 笔只有绕过限流一条路，那一行继续只判绝对预算。
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
 - **沿用值不当回归基线**：只有上一轮那行本身是 `PASS`/`FAIL` 且样本达标，本轮才和它比；`SKIP`、样本不足的薄行、以及旧格式/损坏行一律显示 `no comparable baseline`。tsv 的第 5 列 `samples` 就是为此存在的。
 - uri 列表用的是 micrometer 的**路径模板**（可从 Prometheus `/api/v1/label/uri/values` 读出来）：时段查询是 `/api/rooms/{id}/slots`，写成 `{roomId}` 会一直匹配不到、该行永远 `SKIP`。
@@ -371,7 +372,7 @@ docker compose down     # 删容器和网络：命名卷保留（推荐）
 docker compose down -v  # 连卷删除：MySQL 数据 + Redis AOF 一起没了
 ```
 
-- **别顺手 `down -v`**：它会同时删掉 `seatflow_seatflow-mysql-data` 与 `seatflow_seatflow-redis-data`，演示库、候补队列、站内信和审计日志全部消失。之后应用启动会用 `secrets/admin_password.txt` **重新种子一个全新管理员**（所以能登录，但历史数据不会回来）。
+- **别顺手 `down -v`**：它会同时删掉 `seatflow_seatflow-mysql-data` 与 `seatflow_seatflow-redis-data`，演示库、候补队列、站内信和审计日志全部消失。之后应用启动会用 `secrets/admin_password.container.txt` **重新种子一个全新管理员**（所以能登录，但历史数据不会回来）。
 - 反向的坑也要知道：卷保留时轮换 secret **不会**改动已有的管理员密码，那属于业务数据，必须走管理端"重置密码"接口；轮换步骤见 [secrets/README.md](secrets/README.md)。
 - 只有确认要重置环境时才用 `-v`，并且先 `bash scripts/backup-mysql.sh`；恢复路径由 `scripts/verify-backup.sh` 演练过。
 - **保留卷升级到 V2.4 时**先执行 `bash scripts/migrate-db.sh`（幂等补 `user.password_change_required` 列，并把现有管理员标记为待改密）；`verify-release.sh` 会在启动应用前自动调用它。
@@ -447,6 +448,8 @@ export JWT_SECRET="$(cat secrets/jwt_secret.txt)"
 export ADMIN_PASSWORD="$(cat secrets/admin_password.txt)"
 mvn spring-boot:run
 ```
+
+> 开发运行连的是本机库，管理员口令取 `secrets/admin_password.txt`；容器栈（`up-demo.sh` / `smoke-container.sh` / `seed-demo.sh`）取 `secrets/admin_password.container.txt`。两个文件各归各的栈，脚本首登改密只轮换自己那一侧。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -575,7 +578,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
 - **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
-- 管理端登录：`admin` + `cat secrets/admin_password.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。
+- 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码；种子管理员首次登录会被要求先改密。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。
 - **学生端（V2.6）：同一个工程的 `/m/*` 路由，不用另起服务**。浏览器开 <http://localhost:5173/m>（手机访问把 localhost 换成局域网 IP，Vite 已 `host: '0.0.0.0'`），未登录会跳到 `/m/login`。学生登录**不需要验证码**，演示账号 `demo0001..3` 的口令见 `scripts/seed-demo.sh` 的 `DEMO_PASSWORD`；页面覆盖自习室与选时段、下单、我的预约与取消、候补、通知、个人中心。学生端不依赖 Element Plus，是手写的移动层（`src/styles/mobile.css` + `src/layouts/MobileShell.vue`），与管理端共用 `http/session/types`。管理端与学生端在同一浏览器里会互相顶掉会话（只有一份令牌），演示时请用两个浏览器或一个隐身窗口。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。

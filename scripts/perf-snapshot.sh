@@ -30,6 +30,13 @@ REGRESSION_PCT="${P95_REGRESSION_PCT:-20}"
 # estimate is larger than any real regression - that is what made a quiet window "regress" by 28.8%.
 # So the absolute budget is judged on whatever traffic exists, and the relative comparison only
 # runs when this window AND the baseline window both cleared MIN_SAMPLES.
+# Since V2.7 the smoke ends with a fixed burst (scripts/smoke-container.sh, perf_traffic) that puts
+# MIN_SAMPLES requests on the two reads no rate limiter covers - /api/users/me and
+# /api/rooms/{id}/slots - so those two rows judge regression on smoke-scale traffic too. /api/auth/login
+# (5/min per IP) and POST /api/reservations (10/min plus the per-day seat rules) are not forced:
+# reaching the bar there would mean bypassing a security limit or inventing bookings. Login measured
+# 3 and 6 samples, reservations drift around the bar by accident (16, then 21) and only judges when it
+# happens to clear it.
 MIN_SAMPLES="${MIN_SAMPLES:-20}"
 # An array, not a space-separated string: unquoted expansion of "/api/rooms/{id}/slots ..."
 # lets bash brace-expand the list and silently corrupts two entries.
@@ -247,10 +254,13 @@ printf '%s' "$ROWS" >> "$TSV"
     printf '\n未匹配路径：`uri=UNKNOWN` 计数 %s。\n' "$UNKNOWN_NOTE"
     printf '\n机器可读副本：`%s`（同尺度下一轮用它做回归比对）。\n' "${TSV#"$ROOT"/}"
     printf '\n判定规则（两条检查对样本量的要求不同，都是本机实测出来的）：\n\n'
-    printf '1. **绝对预算**：窗口里有样本就判定。冒烟级流量每个 uri 只有 2~8 笔，此时 P95 实际接近最慢一笔，\n'
-    printf '   仍然能抓到"接口本身变慢"，这也是本项目平时能判定的主要依据。\n'
-    printf '2. **回归比对**：本轮与上一轮都要 `>= MIN_SAMPLES`（默认 %s；本机一轮完整压测 39~47 笔，一轮冒烟 2~8 笔）。\n'
-    printf '   个位数样本的 P95 抖动本来就大于 20%%，之前一次误报（+28.8%%）就是这么来的。\n'
+    printf '1. **绝对预算**：窗口里有样本就判定。没有固定探针的 uri 在冒烟级流量下只有个位数样本，此时 P95\n'
+    printf '   实际接近最慢一笔，仍然能抓到"接口本身变慢"，这也是这些行唯一的判定依据。\n'
+    printf '2. **回归比对**：本轮与上一轮都要 `>= MIN_SAMPLES`（默认 %s）。冒烟末尾的固定探针让\n' "$MIN_SAMPLES"
+    printf '   `/api/users/me` 与 `/api/rooms/{id}/slots` 每轮各得 20 笔（`PERF_PROBE_COUNT` 可调），这两行真判\n'
+    printf '   回归；`/api/auth/login`（5 次/分钟·每 IP）与 `POST /api/reservations`（10 次/分钟 + 每日限约）不去\n'
+    printf '   凑数，因为它们够到门槛的唯一办法是绕过限流或伪造预约。个位数样本的 P95 抖动本来就大于 20%%，\n'
+    printf '   之前一次误报（+28.8%%）就是这么来的。\n'
     printf '3. 窗口内没有新样本时 `histogram_quantile()` 返回 `NaN`：该行沿用上一轮数值、样本记 0，标注\n'
     printf '   `carried forward`。\n'
     printf '4. 样本列为 0 或低于 `MIN_SAMPLES`、状态为 `SKIP`、以及旧格式行，都不能当回归基线，比对时显示\n'

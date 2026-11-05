@@ -162,6 +162,51 @@ else
     pass "no local-env.properties / admin_password.txt pair to compare"
 fi
 
+# 9. Every secret file Compose references must exist and stay untracked, and the container
+#    admin credential must not be the same file the host IDE reads - lib_admin_login rotates
+#    whatever it logs in with, so a shared file would clobber the other stack's credential.
+if [ -f docker-compose.yml ]; then
+    COMPOSE_SECRET_REFS="$(awk '
+        /^secrets:[[:space:]]*$/ { inblk = 1; next }
+        inblk && /^[^[:space:]]/ { inblk = 0 }
+        inblk && /^[[:space:]]+file:/ { sub(/^[[:space:]]+file:[[:space:]]*/, ""); gsub(/"/, ""); sub(/^\.\//, ""); print }
+    ' docker-compose.yml)"
+    MISSING=""
+    for ref in $COMPOSE_SECRET_REFS; do
+        if [ ! -f "$ref" ]; then
+            MISSING="$MISSING$ref"$'\n'
+        elif [ -n "$(git ls-files "$ref")" ]; then
+            fail "Compose secret $ref is tracked by git"
+        fi
+    done
+    if [ -n "$MISSING" ]; then
+        fail "docker-compose.yml references secret files that do not exist:"
+        printf '%s' "$MISSING"
+        echo "       run scripts/init-secrets.sh to generate them"
+    else
+        pass "every Compose secret file exists and is untracked"
+    fi
+
+    if grep -qE '^[[:space:]]+file:[[:space:]]*\.?/?secrets/admin_password\.container\.txt' docker-compose.yml; then
+        pass "Compose uses the dedicated container admin credential"
+    else
+        fail "docker-compose.yml does not point seatflow_admin_password at"
+        echo "       secrets/admin_password.container.txt - the container login would share (and"
+        echo "       rotate) the host IDE credential in secrets/admin_password.txt"
+    fi
+fi
+
+if [ -f docker-compose.yml ] && [ -f secrets/admin_password.container.txt ]; then
+    if cmp -s secrets/admin_password.txt secrets/admin_password.container.txt; then
+        echo "note:   secrets/admin_password.txt and .container.txt hold the same value; that is"
+        echo "        fine for a fresh stack, and container logins rotate only the container file."
+    else
+        echo "note:   the host and container admin credentials differ - expected after either stack"
+        echo "        rotates; each side reads only its own file."
+    fi
+    pass "host and container admin credentials are separate files"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     echo
     echo "Secret gate FAILED."

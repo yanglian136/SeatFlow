@@ -4,7 +4,8 @@
 # Since V2.4 a freshly seeded admin carries "must change password": its token is only accepted by
 # GET /api/users/me, PUT /api/users/me/password and POST /api/auth/logout. This helper completes
 # that change to a deterministic value derived from the bootstrap secret and writes it back to
-# secrets/admin_password.txt, so the file stays the source of truth for the current password.
+# the stack's own password file (see ADMIN_PASSWORD_FILE below), so that file stays the source of
+# truth for the current password.
 # Deriving instead of random keeps the rotated password recoverable from the seed even if the
 # file write is lost. This is a demo/CI convenience: a real deployment should let a human set the
 # password and then stop relying on this rotation.
@@ -14,6 +15,14 @@
 # ASCII only on purpose.
 
 : "${ADMIN_STUDENT_NO:=admin}"
+# Which file records the CURRENT admin password of the stack being driven. One file cannot serve
+# two databases: this helper rotates the bootstrap password on first login and writes the result
+# back, so a shared file means whichever stack ran last silently becomes the source of truth for
+# the other one - the host IDE run and the compose stack then both "have the right password" until
+# the other is touched. Container-facing callers set this to admin_password.container.txt.
+: "${ADMIN_PASSWORD_FILE:=admin_password.txt}"
+
+admin_secret_file() { printf '%s/%s' "$SECRETS" "$ADMIN_PASSWORD_FILE"; }
 
 _lib_redis_get() {
     # The password is read inside the container: `-e RPID="$(cat file)"` would leave it in the
@@ -83,10 +92,11 @@ _lib_token_of() {
 }
 
 lib_admin_login() {
-    local pw body token newpw
-    pw="${ADMIN_PASSWORD:-$(cat "$SECRETS/admin_password.txt" 2>/dev/null || true)}"
+    local pw body token newpw adminfile
+    adminfile="$(admin_secret_file)"
+    pw="${ADMIN_PASSWORD:-$(cat "$adminfile" 2>/dev/null || true)}"
     if [ -z "$pw" ]; then
-        echo "admin-auth: no admin password (set ADMIN_PASSWORD or secrets/admin_password.txt)" >&2
+        echo "admin-auth: no admin password (set ADMIN_PASSWORD or $adminfile)" >&2
         return 1
     fi
 
@@ -94,7 +104,7 @@ lib_admin_login() {
     token="$(_lib_token_of "$body")"
     if [ ${#token} -lt 40 ]; then
         echo "admin-auth: admin login failed: $(printf '%s' "$body" | head -c 200)" >&2
-        echo "admin-auth: if the password was changed in the console, update secrets/admin_password.txt or set ADMIN_PASSWORD" >&2
+        echo "admin-auth: if the password was changed in the console, update $adminfile or set ADMIN_PASSWORD" >&2
         return 1
     fi
 
@@ -107,10 +117,10 @@ lib_admin_login() {
             echo "admin-auth: forced password change failed: $(printf '%s' "$body" | head -c 200)" >&2
             return 1
         fi
-        printf '%s' "$newpw" > "$SECRETS/admin_password.txt.tmp"
-        chmod 600 "$SECRETS/admin_password.txt.tmp" 2>/dev/null || true
-        mv "$SECRETS/admin_password.txt.tmp" "$SECRETS/admin_password.txt"
-        echo "admin-auth: bootstrap password rotated, secrets/admin_password.txt updated" >&2
+        printf '%s' "$newpw" > "$adminfile.tmp"
+        chmod 600 "$adminfile.tmp" 2>/dev/null || true
+        mv "$adminfile.tmp" "$adminfile"
+        echo "admin-auth: bootstrap password rotated, $ADMIN_PASSWORD_FILE updated" >&2
 
         body="$(_lib_login_body "$newpw")" || return 1
         token="$(_lib_token_of "$body")"

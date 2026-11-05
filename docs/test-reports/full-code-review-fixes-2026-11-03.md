@@ -564,3 +564,82 @@ RELEASE VERIFY: PASS  (total 171s)
 **顺带修掉一个报障缺陷**：`fail()` 原本写 stdout，而它在 `$(register_and_login …)` 里被命令替换吞掉——最需要看原因的时候原因不见了。现在 `fail()` 写 stderr；并且注册返回 20001 而登录又失败时，直接说明"账号已存在但不认当前口令常量，是上一轮旧常量留下的夹具"，不再只丢一句"student tokens unavailable"。
 
 **待办**：管理员口令应当按栈分开存（例如容器用 `secrets/admin_password.container.txt`），或者让冒烟辅助程序不再改写共享密钥文件——这属于交付链设计变更，等确认后再动。
+
+## 32. 容器口令分家、冒烟夹具自愈、红绿灯真判回归（2026-11-05，V2.7）
+
+上一轮留下的三条建议，本轮全部落地。第一项动的是交付链，按约定改完之后逐项实测。
+
+### 1. 容器管理员口令独立成 `secrets/admin_password.container.txt`
+
+`lib_admin_login` 首登会轮换口令并**写回它读的那个文件**，而此前所有栈共用 `admin_password.txt`——宿主机 IDE 与容器两套数据库、一个写入者。现在改成一个旋钮：
+
+| 位置 | 改动 |
+| --- | --- |
+| `scripts/lib-admin-auth.sh` | 新增 `ADMIN_PASSWORD_FILE`（缺省 `admin_password.txt`）与 `admin_secret_file()`，读与轮换写都走它；报错文案改成实际文件名 |
+| `scripts/smoke-container.sh`、`scripts/seed-demo.sh` | 驱动网关 8081，二者开头置 `ADMIN_PASSWORD_FILE="${ADMIN_PASSWORD_FILE:-admin_password.container.txt}"` |
+| `docker-compose.yml` | `seatflow_admin_password` → `./secrets/admin_password.container.txt`（`docker compose config` 复核渲染路径） |
+| `scripts/init-secrets.sh` | 缺该文件时生成 `Admin@<16 hex>`，`FORCE=1` 一起轮换 |
+| `scripts/up-demo.sh` | 缺文件检查与"管理员账号"提示都改指容器那份 |
+| `scripts/check-secrets.sh` | 第 9 条：Compose `secrets:` 引用的每个文件**必须存在且未被 git 跟踪**，且 `seatflow_admin_password` 必须指向 `.container` 那份；指回共享文件直接判红 |
+
+实测（把容器管理员置回"首登必须改密"再跑门禁）：
+
+```
+admin-auth: bootstrap password rotated, admin_password.container.txt updated
+secrets/admin_password.txt            e86f78a8…  跑前 == 跑后（未改动）
+secrets/admin_password.container.txt  e86f78a8…  →  5c9c248c…（22 字节，派生值）
+```
+
+门禁反向自证：临时把 `admin_password.container.txt` 改名后 `check-secrets.sh` 退出 1 并点名该文件，放回后退出 0。`git check-ignore` 确认新文件被 `secrets/.gitignore:1:*.txt` 覆盖，`git ls-files secrets/` 仍只有 `README.md` 与 `.gitignore`。
+
+### 2. 冒烟开头自愈遗留的 `SMOKEUSER*` 夹具
+
+`USER_PW` 从 `Smoke@123456` 简化成 `Smoke@123` 那一轮留下的账号既登不进（口令不符）又注册不了（`20001 学号已注册`），当时只在失败后打一句话。现在 `register_and_login` 遇到"`20001` + 登录失败"直接认定遗留夹具并复位：删掉该账号在 Redis 的每日/重复/待签到计数键 → 按外键顺序删 `notification/check_in/violation/waitlist/reservation` 与账号行 → 清一次注册限流计数（这条路径要 3 个新额度，上一轮若中途中止会占着小时窗口）→ 重新注册。
+
+不能像 MySQL 应用账号那样 `ALTER USER` 原地修：`password` 列是 BCrypt，只有应用能写出与常量匹配的值。
+
+实测：把三个账号的哈希统一换成 `demo0001` 的合法 BCrypt（真实"口令不符"而非损坏哈希），冒烟自愈后全绿：
+
+```
+[smoke] student SMOKEUSERA rejects $USER_PW (leftover from a run with the old password constant) - resetting it
+[smoke] student SMOKEUSERB …  [smoke] student SMOKEUSERC …
+SMOKE PASS (tls gateway; mode=full; …)
+```
+
+### 3. 冒烟末尾的固定探针让 P95 红绿灯真判回归
+
+`MIN_SAMPLES=20` 以下只判绝对预算，而一轮冒烟每个 uri 只有 1~10 笔，等于灯只亮不判。新增 `perf_traffic`：所有断言跑完、清理之前，对**没有限流规则的两种读**各打 20 笔、4 笔一批（`PERF_PROBE_COUNT` 可调，0 关闭），并断言每笔都是 HTTP 200。`/api/auth/login`（5 次/分钟·每 IP）不去凑数——够到门槛的唯一办法是绕过限流；`POST /api/reservations` 也没法凑（10 次/分钟 + 每日限约），它自然落在 16~21 笔之间。
+
+| uri | 第一轮 | 第二轮 | 第三轮 |
+| --- | --- | --- | --- |
+| `/api/users/me` | 15.8ms / 46 样本（无基线可比） | 14.8ms / 46 样本，`previous 15.8ms (-6.3%)` | 13.6ms / 23 样本，`previous 14.8ms (-8.1%)` |
+| `/api/rooms/{id}/slots` | 25.0ms / 43 样本 | 22.3ms / 44 样本，`previous 25.0ms (-10.8%)` | 21.7ms / 22 样本，`previous 22.3ms (-2.7%)` |
+| `/api/reservations` | 95.1ms / 16 样本（thin） | 89.5ms / 21 样本，基线 16<20 仍不可比 | 64.3ms / 11 样本（thin） |
+| `/api/auth/login` | 220.3ms / 3 样本（thin） | 221.5ms / 6 样本（thin） | 242.7ms / 3 样本（thin） |
+
+前两轮的 46/43 笔里含上一轮尚未滑出 `5m` 窗口的探针，第三轮 23/22 笔才是"本轮探针 20 笔 + 流程自带若干笔"的稳态——都稳定在 `MIN_SAMPLES=20` 之上，回归比对因此每轮都能出数。`/api/reservations` 随窗口在 11~21 笔之间飘，够到门槛才参与比对。
+
+`bash scripts/smoke-container.sh` 与 `PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only` 全绿：
+
+```
+static checks (secrets + compose)  PASS  14s
+image build                        PASS  10s
+deploy + health                    PASS  17s
+published ports                    PASS   2s
+container smoke                    PASS 116s
+perf snapshot (P95 budgets)        PASS  15s
+RELEASE VERIFY: PASS  (total 179s)
+```
+
+### 我自己在这轮引入的两个缺陷（都是同一类老问题）
+
+1. **探针 URL 拼成 `/api/api/users/me`**：`$API` 本身已是 `…/api`，我又在 uri 里写了 `/api/...`，40 笔全 404。是 `perf_traffic` 自己的"非 200 就 FAIL"断言当场抓到的——如果只依赖快照，看到的会是"某个 uri 突然没有样本"，得猜很久。
+2. **`step` 写进 stdout 污染了令牌**：自愈分支里的提示语用了 `step`，而 `TOK_A="$(register_and_login …)"` 会把 stdout 全部收进变量，于是令牌变成"一行日志 + 一行 JWT"。长度检查 `>= 40` 照样放行，结果六个流程全以 `10002` 失败、`logout: no jti claim` 也一起报，看上去像登录接口坏了。上一轮刚把 `fail()` 改成 stderr，这轮我在同一个函数里又犯了一次，说明"能进 `$( )` 的函数只能往 stdout 打返回值"这条规则得由机器守着：新增 `step_err`（stderr）与 `token_ok`（令牌必须是纯 JWT 字符集且 ≥40，混进换行/空格即判失败），三处令牌判定改用 `token_ok`。
+
+### 文档与口径
+
+本轮**没有改动任何 Java 或前端文件**（`git status` 只有 `scripts/`、`docker-compose.yml`、`secrets/README.md`、`README.md` 与 `docs/`），所以按 README 的档位口径用 `--smoke-only` 验收；`check-secrets.sh` 同时也接在 `scripts/test-integration.sh` 里，新增的第 9 条在两个入口都跑通。
+
+- `secrets/README.md`：两份管理员口令各归哪个栈、为什么分家、`ADMIN_PASSWORD` 覆盖文件但不区分栈。
+- README：`down -v` 重新种子、开发环境变量说明、`up-demo`/管理端登录取哪份文件、红绿灯一节新增探针条目。
+- 需求分析文档：修订记录补 **V2.5 / V2.6** 两行（此前正文已出现 V2.5/V2.6 标注而表里停在 V2.4），文档版本改 V2.7、更新日期 2026-11-05；密钥注入、脚本口径、验收脚手架三条口径同步；新增"冒烟夹具自愈"与"红绿灯真判回归"两条。

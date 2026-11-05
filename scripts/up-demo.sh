@@ -58,7 +58,7 @@ if ! timeout "$PROBE_TIMEOUT" docker version --format '{{.Server.Version}}' >/de
     exit 1
 fi
 
-if [ ! -f "$SECRETS/admin_password.txt" ]; then
+if [ ! -f "$SECRETS/admin_password.container.txt" ]; then
     echo "up-demo: no secrets yet, generating them"
     bash scripts/init-secrets.sh || { echo "up-demo: init-secrets failed" >&2; exit 1; }
 fi
@@ -157,7 +157,7 @@ fi
 echo
 echo "up-demo: stack is up"
 echo "  管理端      ${SCHEME}://127.0.0.1:8081   (${PORT_NOTE})"
-echo "  管理员账号  admin + $( [ -n "${ADMIN_PASSWORD:-}" ] && echo '$ADMIN_PASSWORD' || echo 'cat secrets/admin_password.txt' )"
+echo "  管理员账号  admin + $( [ -n "${ADMIN_PASSWORD:-}" ] && echo '$ADMIN_PASSWORD' || echo 'cat secrets/admin_password.container.txt' )"
 if [ "$NO_OBSERVABILITY" != "1" ]; then
     echo "  Prometheus  http://127.0.0.1:9091      (仅回环，第 9 步的数据源)"
 fi

@@ -36,6 +36,17 @@ else
     echo "keep existing $SECRETS/admin_password.txt"
 fi
 
+# The compose stack gets its own admin credential. Same shape, different file, because
+# scripts/lib-admin-auth.sh rotates the bootstrap password on first login and writes the result
+# back - one file shared by the host database and the container volume cannot describe both.
+if [ ! -f "$SECRETS/admin_password.container.txt" ] || [ "${FORCE:-0}" = "1" ]; then
+    printf 'Admin@%s' "$(openssl rand -hex 8)" > "$SECRETS/admin_password.container.txt"
+    chmod 600 "$SECRETS/admin_password.container.txt"
+    echo "generated $SECRETS/admin_password.container.txt"
+else
+    echo "keep existing $SECRETS/admin_password.container.txt"
+fi
+
 # Derived, not a fifth secret: application.yml's placeholders (JWT_SECRET, DB_PASSWORD,
 # REDIS_PASSWORD, ADMIN_PASSWORD) read this file through spring.config.import when no container
 # secrets are mounted, which is the case for an IDE run. Regenerated on every invocation so it can
