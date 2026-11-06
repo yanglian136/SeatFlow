@@ -1571,4 +1571,85 @@ RELEASE VERIFY: PASS  (total 641s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 
 中间红过两次，都不是被测代码的问题：① 新测试方法漏了 `throws Exception`（辅助方法声明受检异常），单测阶段编译失败；② 上面第 3 节那条我自己写漏的停用步骤。
 
+---
+
+## 46. 每场扫描的 SELECT 条数成为门禁；看板进入 P95 预算；未读角标补上 count 端点（2026-11-06）
+
+### 1. `scripts/check-board-sql.sh`：四条指纹规则，量具是数据库自己
+
+`/api/public/overview` 的一次扫描现在是两条 SQL（§45）。这件事没有任何测试会替我守住：把 `build()` 改回"每房间一次查询"，不会让单测变红、不会让冒烟变红、也不会让任何一行 P95 变红——只会让接口悄悄变慢。所以判据取自 MySQL 的 `performance_schema.events_statements_summary_by_digest`，而不是我在代码里加的计数器（**埋点与被测代码共用盲区，等于没测**）。
+
+跑 N 次**不被折叠**的扫描，间隔取 `application.yml` 的窗口 + 5 秒（窗口被调大时这个检查跟着变，不会退化成"量折叠后的响应然后宣布一切正常"），四条同时成立才绿：
+
+```
+board SQL gate: 3 sweeps of /api/public/overview, 40s apart (window 35s + margin)
+ok:   room list read once per sweep (3/3)
+ok:   slot rows read once per sweep, batched (3/3)
+ok:   no per-room slot read during the sweeps (0)
+ok:   no per-room room read during the sweeps (0)
+board SELECTs per sweep: 2 (budget 2)
+Board SQL gate OK.        用时 87s
+```
+
+反例用真实流量做——冒烟运行期间它本来就在发"每房间一次"的时段读，于是两条 N+1 规则同时开火：
+
+```
+FAIL: N+1 came back: 2 per-room slot reads (FROM `time_slot` WHERE ( `room_id` = ? AND `slot_date` = ? ) ORDER BY `start_time` ASC) during 2 board sweeps
+FAIL: N+1 came back on the room side too: 5 reads of 'FROM `room` WHERE `id` = ?' during 2 board sweeps
+board SELECTs per sweep: 5 (budget 2)
+FAIL: the sweep costs more than 2 SELECTs per call even after the batched rewrite
+Board SQL gate FAILED.   rc=1
+```
+
+没有把 `build()` 真的改回旧写法再重建镜像（那是 2~3 分钟），因为回归的**可观测特征就是这两条语句指纹**，用真实流量把它们引进窗口，检测路径与代码回退完全一致；被验的是"匹配器不是死的"，这一点上一轮我刚因为一个静默失效的检查吃过教训。
+
+**这次反例自己也差点是假的**：第一版挑房间/日期用了 `GROUP BY room_id ORDER BY slot_date`，被 `ONLY_FULL_GROUP_BY` 拒绝（`ERROR 1055`），查询返回空，脚本于是打印"没有可注入的目标"直接退出——**它选择报错而不是静默通过**，这是上一轮定的规矩生效了。改成启用房间的连接查询后，注入才真的落在被测语句上。另外第一次注入虽然让规则 4 判红，但 `HTTP 200` 计数是 0（那个房间已停用，请求在 `selectById` 之后就抛错），所以我补了"打印首个响应码"，避免又一次"反例其实没打到路径上"。
+
+### 2. 看板接口进 P95 快照
+
+`/api/public/overview` 以前既不在探针也不在只判预算的列表里，等于**这条最公共、还带共享缓存的接口没有任何 P95 行**。现在进 `PERF_THIN_URIS`（只判绝对预算，不探测——网关按 IP 限 60 次/分钟，硬凑 30 笔样本就是自造 429）。本轮完整档里它的行是：
+
+```
+/api/public/overview   22.2   500   PASS   5   budget 500ms, 5 samples, regression check skipped (< 20 samples)
+```
+
+样本来自真实流量（冒烟调它、页面轮询它），不足 `MIN_SAMPLES` 时只做预算判定并明说"regression check skipped"，不判红。`check-perf-uris.sh` 的"只判预算不得同时被探测"现在覆盖它，实测输出 `perf uri sync passed (4 probed, 3 budget-only, ...)`。
+
+### 3. 未读角标不再用分页 total 变通
+
+新增 `GET /api/notifications/unread-count`：`SELECT COUNT(*) FROM notification WHERE user_id = ? AND is_read = 0`（`NotificationMapper.countUnread` → `NotificationService.unreadCount` → 控制器），`student.ts` 的 `unreadNotificationCount()` 改用它，删掉"取一页第一条只为读 total"的权宜。
+
+口径一致性由 `unreadCountAnswersTheSamePredicateAsTheUnreadOnlyPage` 盯着：count 必须等于同一时刻 `my?unreadOnly=true` 的 `total`（1 → 3 → 0 随已读移动），不带令牌访问返回 401。集成用例 36 → **37**。
+
+浏览器侧的验收分两步，因为**角标值为 0 时根本不渲染**，只数请求等于没验显示：
+
+```
+endpoint payload: {"code":0,"message":"success","data":2}
+page: {"url":"/m/reservations","side":"今日余量 可约 0 / 0 个时段 0 个座位 · 2026-11-06",
+       "badges":["2","2"],"firstBadgeRead":"2"}
+```
+
+那两行未读是临时插进夹具账号的（`title='BADGECHECK'`），验完立刻删除并复核 `unread rows after cleanup: 0 (was 0)`——上一轮 `30006` 那次事故就是手工验证留了数据，规则照旧：**要么用能被清理脚本识别的名字，要么自己删干净并复核计数**。
+
+顺带的收益：`/api/notifications/my` 不再被角标每 60 秒打一次，静默窗口里这条 uri 的样本更干净（实测内页 75 秒里 `legacy /notifications/my: []`，看板仍 30 秒一次）。
+
+### 4. 门禁（完整档，新阶段就位）
+
+```
+  static checks (secrets + compose)  PASS  34s
+  unit tests                         PASS  47s [50 tests]
+  integration tests + gate           PASS 143s [37 tests]
+  image build                        PASS 136s
+  deploy + health                    PASS  71s [lane=cold]
+  published ports                    PASS   3s
+  container smoke                    PASS 231s
+  backup + restore drill             PASS  47s
+  board sweep statements             PASS  87s   ← 本轮新增，只在完整档
+  perf snapshot (P95 budgets)        PASS  32s [lane=cold]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 840s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh]
+```
+
+`--fast` 不跑 `board sweep statements`（它要 N × 窗口秒数），摘要里显式 `SKIP` 并写明原因，不会让人以为已经查过。
+
 

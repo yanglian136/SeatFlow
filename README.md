@@ -166,6 +166,7 @@
 | 接口 | 方法 | 说明 |
 | --- | --- | --- |
 | `/api/notifications/my` | GET | 我的站内信，支持 `unreadOnly`、`page`、`size` |
+| `/api/notifications/unread-count` | GET | 未读条数（侧栏角标用；与 `my?unreadOnly=true` 的 `total` 同口径，由集成用例盯着） |
 | `/api/notifications/{id}/read` | POST | 标记单条通知已读 |
 | `/api/notifications/read-all` | POST | 标记全部未读通知已读 |
 
@@ -309,6 +310,9 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 - **看板的一次全场扫描从 7 条 SQL 压到 2 条**：`build()` 原先对每个房间调一次 `slotService.query`，而那条路径里有一次 `selectById(room)`（房间列表刚刚查过）加一次 `selectList(time_slot)`——3 个房间就是 `1 + 2×3 = 7` 条。现在走 `SlotService.queryForBoard(rooms, date)`：一次房间列表 + 一条 `WHERE room_id IN (...) AND slot_date = ?`，按房间在内存里分组。**这是这一轮里唯一不拿新鲜度换性能的省法**（上一条的窗口折叠要付"最多旧 35 秒"，这个不付）。测量方法是数据库自己的口径，不是我推的：`performance_schema.events_statements_summary_by_digest` 按语句指纹计数，跑 3 次**不被折叠**的扫描（间隔 40 秒 > 窗口），并先跑一段等长的空闲窗口做对照，把调度器自己的查询摘出去。实测每场扫描 `room 4 条 + time_slot 3.7 条` → `room 1 条 + time_slot 1 条`（3 次扫描合计 23 → 7 条，含调度器噪声）。**踩过的坑**：第一版脚本按指纹前 88 个字符做 key，而两条 room 查询的前缀完全相同，增量互相抵消，测出"每场扫描 0 条"这种荒谬结果——按表分类计数才不会撞。
 - **共享快照是否真的在服务请求，现在是门禁而不是注释**：冒烟在 `overview_cache_quiet` 之后背靠背打两次 `/api/public/overview`，要求 **`loads` 增量 ≤ 1 且 `hits` 增量 ≥ 1**，否则判红。`check-board-cadence.sh` 只能证明"窗口比轮询周期长"，证明不了"折叠真的发生"；而 §41 记过的教训正是 `hits` 恒为 0 早就在说话、我没去看。正常一轮实测输出 `two back-to-back board requests = 0 build(s) and 2 served from the shared snapshot`（前面 `overview_cache_quiet` 刚构建过一次，所以两次都命中）。反例：`OVERVIEW_SNAPSHOT_SECONDS=0 docker compose up -d app` 把折叠关掉后整轮冒烟判红。为此 Compose 现在把该变量透传给应用容器（`${OVERVIEW_SNAPSHOT_SECONDS:-35}`），并且 `check-board-cadence.sh` 加了第四条规则：**Compose 里若重述了这个默认值，必须等于 `application.yml` 的那个**——两处写同一个数字正是漂移的开始。
 - **内页看板轮询并到 30 秒**：`MobileShell` 原先一个 60 秒定时器同时打"未读数 + 看板"，而 60 秒落在 35 秒窗口之外，每轮都还是一次全场扫描。现在拆成两个定时器：看板 `BOARD_POLL_MS = 30_000`（与登录页同一周期，因此能折进窗口），未读角标 `UNREAD_POLL_MS = 60_000`（它不扫房间，不需要更频繁）。**副作用要如实说**：桌面端内页对看板的请求量翻倍（每 30 秒一次），换来的是服务端每两次轮询才扫一遍全场。另外一个事实是 `refreshOverview()` 只在宽屏执行（手机内页本来就不发这个请求），所以这条改动只作用于 PC 壳。
+- **每场扫描的 SELECT 条数现在是门禁，不是我的私有脚本**：`bash scripts/check-board-sql.sh`（完整档，约 80~90 秒）读 MySQL `performance_schema` 的语句指纹，跑 N 次**不被折叠**的看板扫描（间隔 = `application.yml` 里的窗口 + 5 秒，所以把窗口调大不会让它悄悄去量折叠后的响应），然后要求四条同时成立：房间列表指纹 `+N`、批量 `room_id IN (...)` 指纹 `+N`、单房间 `room_id = ? AND slot_date = ?` 指纹 `+0`、`room WHERE id = ?` 指纹 `+0`，合计每场不超过 `BOARD_SQL_MAX`（默认 2）。**为什么用数据库而不是自己计数**：埋点跟被测代码共用同一个盲区，等于没测。反例两条都实测过：冒烟运行期间跑它（那时确有每房间一次的读）→ `FAIL: N+1 came back: 2 per-room slot reads ...` 加 `5 reads of 'FROM \`room\` WHERE \`id\` = ?'` → 退出 1；正常一轮 → `board SELECTs per sweep: 2 (budget 2)` OK。
+- **看板接口进了 P95 快照的预算判定**：`/api/public/overview` 以前既不在探针也不在只判预算的列表里，也就是这条最公共、还带共享缓存的接口**没有任何 P95 行**——扫描变慢、快照不再折叠，都不会让任何一行变红。现在它进 `PERF_THIN_URIS`（只判绝对预算，不探测：网关按 IP 限 60 次/分钟，硬凑 30 笔样本就是自造 429）。样本来自真实流量（冒烟会调它、页面会轮询它）；窗口内没有样本的行按 SKIP 处理，不判红。`check-perf-uris.sh` 的"只判预算的 uri 不得同时被探测"这条现在覆盖它（实测输出 `4 probed, 3 budget-only`）。
+- **未读角标不再用分页 total 变通**：新增 `GET /api/notifications/unread-count`（一条 `SELECT COUNT(*) ... WHERE user_id = ? AND is_read = 0`），`MobileShell` 的角标改用它。原先每次轮询要 `unreadOnly=true&size=1` 取一整页的第一行只为读一个数字，还得按 `created_at` 排序。口径一致性由集成用例 `unreadCountAnswersTheSamePredicateAsTheUnreadOnlyPage` 盯着：同一时刻 count 必须等于 `my?unreadOnly=true` 的 `total`（1 → 3 → 0 随已读移动），且不带令牌访问返回 401。附带效果：`/api/notifications/my` 不再被角标每 60 秒打一次，静默窗口那条 uri 的样本更干净。
 
 - **冒烟在测"缓存读 / 回源读"之前先证明这段时间没有别人在读**：`no_foreign_traffic` 抓一次 `/actuator/prometheus` 里 `http_server_requests_seconds_count{uri="…"}`，等 `PERF_SILENCE_WINDOW_S`（默认 5）秒再抓一次，**四条被测读逐条拆增量**（uri 列表取自 `scripts/lib-perf-uris.sh`，不是这里手写的），任何一条动了就当场 FAIL 并点名是哪条 uri、动了几个。它跑**两次**：一次在两段之前，一次在**回源段之前**——前者只能证明阶段开始时页面是关着的，而"中途有人打开了房间页"恰恰是让回源那一行悄悄变成热读的那件事；同一次抓取按 uri 拆开统计不额外花钱（整轮多两次 `docker exec` + 5 秒，不是每 uri 一次）。灵敏度与反例都实测过：一次真实房间读让计数器 `172 → 173`；整个冒烟期间每秒读一次 → `4 request(s) to /api/rooms/{id}/slots arrived during the 5s silence window before the back-to-source phase` → `SMOKE FAIL`。做反例时必须先证明注入真的落在被测路径上（第一次我用来挑房间/日期的 SQL 返回空，请求打到 `/api/rooms//slots` 吃了 404，不进任何 uri 模式，冒烟照样 PASS，反例是假的）。
 - **看板共享快照的窗口必须比前端轮询周期长，否则它一分钱也不省**：`/api/public/overview` 每次都要扫全部房间的今日时段，而登录页**每个可见标签页**每 30 秒轮询一次。`TimedSnapshot`（`seatflow.overview.snapshot-seconds`，`OVERVIEW_SNAPSHOT_SECONDS=0` 关闭）的默认窗口从 5 秒改成 **35 秒**。理由是一条算术：命中判定是"请求到达时 `age < 窗口`"，所以**窗口 ≤ 轮询周期时每次轮询到达时快照都已过期**，单个标签页等于没有缓存。上一轮加 5 秒窗口时我自己写的"能省单标签页"就是错的，而容器上跑了 3 小时的真实计数直接把这件事摊开：`loads 546 / hits 24`（4%，那 24 次全是时间上重叠的请求，登录页每 30 秒那一发一次都没折进去）。窗口 35 秒变成"每两次轮询构建一次"（实测 7 次 30 秒轮询 = **4 次构建 + 3 次共享**，而且折叠直接看得见：被折叠那次的响应里 `serverTime` 还是上一次构建的时间），代价是看板最多旧 35 秒——**这条口径是你点头的**（你批准的原话是"拉到 25 秒"，而 25 < 30 等于完全不省，所以我按同一个意图取了能生效的最小值 35，比批准值旧 10 秒，写在这里）；想退回旧行为设 `OVERVIEW_SNAPSHOT_SECONDS=5` 即可，想彻底关掉设 0。窗口与周期这对数字现在由 `bash scripts/check-board-cadence.sh`（门禁静态阶段）守着：它从前端 `BOARD_POLL_MS` 常量取最短轮询周期，要求窗口落在 `(P, 2P]`——`≤ P` 判红（缓存白设还要付新鲜度），`> 2P` 判红（页面问得比数据能变的次数还多，等于假装实时）。五条反例都在私有副本里实测退出 1：窗口 5、窗口 25（就是我提的那个）、窗口 120、`BOARD_POLL_MS` 被改名（检查看不见前端）、集成 profile 忘了把窗口设回 0。新鲜度判定仍是纯函数 `isFresh`（边界不含、时钟回拨算过期），并新增一条单测把上面那段算术钉成可执行事实：同样 7 次、间隔 30 秒的请求，窗口 5 与 25 都是 **7 次构建**，窗口 35 是 **4 次构建**。指标 `seatflow_overview_snapshot_loads / _hits` 由 `OverviewSnapshotIT` 断言"窗口内三次请求 = 1 次构建 + 2 次共享"（集成 profile 窗口 0，所以"下单后立刻看板可见"的用例不受影响）。另外看板顶栏的"更新于"现在显示**快照自己的生成时间**（响应里的 `serverTime`）而不是"本页发起请求的时刻"：折叠之后两者必然不同，继续显示后者等于宣称一个响应里并没有的新鲜度；页脚那句"余量每 30 秒刷新"随之删掉——它把前端周期抄进文案，正是这类漂移的成因。
@@ -349,6 +353,7 @@ bash scripts/test-schema-migration.sh              # schema.sql 改了哪条约�
 bash scripts/check-perf-uris.sh                    # 冒烟探针列表 == 快照判定列表
 bash scripts/check-perf-artifacts.sh                # 快照产物是否成套（未跟踪/丢失/历史没跟上都判红）
 bash scripts/check-board-cadence.sh               # 看板快照窗口与前端轮询周期配不配得上（配错了两边都健康）
+bash scripts/check-board-sql.sh                   # 看板一次扫描的 SELECT 条数（读 MySQL 语句指纹，约 90 秒，需容器栈）
 bash scripts/calibrate-perf-thresholds.sh          # 用实测噪声带回答阈值该是多少
 ```
 
@@ -764,6 +769,7 @@ SeatFlow/
 │   ├── check-doc-coverage.sh     # scripts/*.sh 必须都出现在本清单里，反向也查（门禁静态阶段跑）
 │   ├── check-perf-artifacts.sh   # 快照产物必须成套：未跟踪/丢失/历史没跟上当天基线都判红（快照阶段后跑）
 │   ├── check-board-cadence.sh    # 看板快照窗口必须落在前端轮询周期的 (P, 2P] 内（门禁静态阶段跑）
+│   ├── check-board-sql.sh        # 看板一次扫描的 SELECT 条数（读 performance_schema 指纹，完整档跑）
 │   ├── lib-db-probe.sh           # 共用库：用 mysql 客户端错误号判断本机库是"在恢复/静默/可答"
 │   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）
 │   ├── dev-offline.sh            # 本机拉起 13399/16399 的 MySQL+Redis（或 DEV_ONLY=redis 只起 Redis）

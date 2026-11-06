@@ -22,9 +22,17 @@ PERF_PROBES=(
 # /api/auth/login is limited to 5 requests/minute per IP and POST /api/reservations to 10/minute
 # plus the per-day seat rules, so forcing them to the bar would mean routing around a security
 # limit or inventing bookings.
+#
+# /api/public/overview belongs here for the same reason: the gateway limits it to 60/minute per IP,
+# so 30 probes would be a self-inflicted 429. It still gets a row because it is the most public
+# endpoint the system has and the one the login page polls - before this it had no budget judgement
+# at all, and a board regression (a sweep that stopped being batched, a snapshot that stopped
+# folding) showed up nowhere. Its samples come from real traffic: the smoke calls it, the pages
+# poll it. A window with no samples is reported as SKIP, not red.
 PERF_THIN_URIS=(
     "/api/reservations"
     "/api/auth/login"
+    "/api/public/overview"
 )
 
 # The micrometer pattern for the slot query, declared once because two other places have to agree

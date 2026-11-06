@@ -111,6 +111,60 @@ class NotificationFlowIT extends ReservationTestSupport {
         assertThat(notificationCount(futureReservation)).isZero();
     }
 
+    @Test
+    void unreadCountAnswersTheSamePredicateAsTheUnreadOnlyPage() throws Exception {
+        String admin = adminToken();
+        long roomId = createRoom(admin, uniqueRoomName(ROOM_PREFIX));
+        LocalDate today = LocalDate.now(ZONE);
+        LocalTime start = nearStartTime();
+        batchSlots(admin, roomId, today, start, start.plusMinutes(30), 30, 5);
+        long slotId = slotIds(roomId, today).get(0);
+
+        String token = registerAndLogin(USER_PREFIX);
+        long userId = userId(token);
+        createReservationSuccess(token, slotId);
+        reminderService.dispatchDueReminders();
+
+        // The badge number and the page total are two different queries written by two different
+        // hands. They must agree, or the sidebar says "3" while the list shows 2.
+        assertThat(unreadCount(token)).isEqualTo(1);
+        mockMvc.perform(get("/api/notifications/my")
+                        .param("unreadOnly", "true")
+                        .param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1));
+
+        mockMvc.perform(get("/api/notifications/unread-count"))
+                .andExpect(status().isUnauthorized());
+
+        jdbcTemplate.update("""
+                INSERT INTO notification (user_id, type, title, content)
+                VALUES (?, 2, '候补席位释出', '测试角标'), (?, 2, '候补席位释出', '测试角标')
+                """, userId, userId);
+        assertThat(unreadCount(token)).isEqualTo(3);
+        mockMvc.perform(get("/api/notifications/my")
+                        .param("unreadOnly", "true")
+                        .param("size", "1")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(jsonPath("$.data.total").value(3));
+
+        mockMvc.perform(post("/api/notifications/read-all")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.updated").value(3));
+        assertThat(unreadCount(token)).isZero();
+    }
+
+    private long unreadCount(String token) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/notifications/unread-count")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        return json(result).path("data").asLong();
+    }
+
     private long notificationCount(long reservationId) {
         return jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM notification WHERE reservation_id = ? AND type = 1",

@@ -36,6 +36,9 @@ public interface NotificationMapper extends BaseMapper<Notification> {
                                                @Param("deadline") LocalDateTime deadline,
                                                @Param("limit") int limit);
 
+    @Select("SELECT COUNT(*) FROM notification WHERE user_id = #{userId} AND is_read = 0")
+    long countUnread(@Param("userId") Long userId);
+
     @Update("""
             UPDATE notification
             SET is_read = 1, read_at = NOW()

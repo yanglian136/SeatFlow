@@ -301,6 +301,14 @@ backup_and_drill() {
 # Opt-in: PERF_SNAPSHOT=1 bash scripts/verify-release.sh
 # Off by default on purpose - the snapshot needs recent traffic, so on an idle stack it can only
 # report SKIP. Enabling it turns latency regressions into a failing release step.
+board_sql_stage() {
+    # The board sweep is two SELECTs: one room list plus one batched slot read. That shape has no
+    # test and no exit code of its own - going back to "a query per room" would only show up as a
+    # slower endpoint nobody was watching. This reads MySQL's statement digests around N non-folded
+    # sweeps, so it is the database, not my code, saying how many statements were issued.
+    bash scripts/check-board-sql.sh
+}
+
 perf_artifact_stage() {
     # The snapshot writes a SET of files (two lanes x TSV+MD, plus today's history per lane) and the
     # regression median reads the history back. Nothing used to check that the set stayed whole, so a
@@ -389,8 +397,10 @@ run_step "published ports" check_published_ports
 run_step "container smoke" run_smoke
 if [ "$MODE" = "full" ]; then
     run_step "backup + restore drill" backup_and_drill
+    run_step "board sweep statements" board_sql_stage
 else
     add_result "backup + restore drill" "SKIP" "-"
+    add_result "board sweep statements" "SKIP" "full tier only (N x window seconds, needs the stack)"
 fi
 if [ "$PERF_SNAPSHOT" = "1" ]; then
     run_step "perf snapshot (P95 budgets)" perf_snapshot_stage

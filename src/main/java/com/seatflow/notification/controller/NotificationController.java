@@ -34,6 +34,11 @@ public class NotificationController {
         return Result.success(notificationService.list(UserContext.requireUserId(), unreadOnly, page, size));
     }
 
+    @GetMapping("/unread-count")
+    public Result<Long> unreadCount() {
+        return Result.success(notificationService.unreadCount(UserContext.requireUserId()));
+    }
+
     @PostMapping("/{id}/read")
     public Result<NotificationResponse> markRead(@PathVariable Long id) {
         return Result.success(notificationService.markRead(UserContext.requireUserId(), id));

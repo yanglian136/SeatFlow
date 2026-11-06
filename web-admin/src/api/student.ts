@@ -103,10 +103,9 @@ export function markAllNotificationsRead(): Promise<{ updated: number }> {
 }
 
 /**
- * 没有"未读数"接口，用 unreadOnly=true&size=1 拿分页的 total 变通一次。
- * 这是权宜之计，接口加上 count 之后应替换掉。
+ * 侧栏角标。原先用 `unreadOnly=true&size=1` 拿分页 total 变通，每次轮询都要取一行并按
+ * created_at 排序，只为读一个数字；接口补上 unread-count 之后换掉了。
  */
-export async function unreadNotificationCount(): Promise<number> {
-  const page = await myNotifications({ unreadOnly: true, page: 1, size: 1 })
-  return page.total
+export function unreadNotificationCount(): Promise<number> {
+  return request<number>({ url: '/notifications/unread-count', method: 'get' })
 }
