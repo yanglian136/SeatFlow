@@ -66,6 +66,11 @@ services:
       # that secrets/admin_password.container.txt is both the seed and the working password, which
       # removes the one actor that rewrites the file.
       ADMIN_FORCE_PASSWORD_CHANGE: "${ADMIN_FORCE_PASSWORD_CHANGE:-true}"
+      # Interpolated so a deployment can retune the board's freshness/cost tradeoff without a rebuild -
+      # and so the smoke can prove the shared snapshot really serves someone (OVERVIEW_SNAPSHOT_SECONDS=0
+      # turns folding off). scripts/check-board-cadence.sh asserts this default equals the one in
+      # src/main/resources/application.yml: two places writing the same number is how it drifts.
+      OVERVIEW_SNAPSHOT_SECONDS: "${OVERVIEW_SNAPSHOT_SECONDS:-35}"
     secrets:
       - source: spring_datasource_password
         target: spring.datasource.password

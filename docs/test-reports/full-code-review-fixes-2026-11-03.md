@@ -1476,3 +1476,99 @@ RELEASE VERIFY: PASS  (total 622s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 
 比上一轮 557s 多 65s：静默窗口第二次约 +7s，其余是 cold 车道那轮的镜像重建与部署等待（80s / 72s，上一轮 54s / 48s）。§41 里"默认 5 秒"那句已被本节取代。
 
+---
+
+## 45. 看板扫描压成两条 SQL；折叠进入门禁；内页轮询并到 30 秒（2026-11-06）
+
+### 1. 一次全场扫描原来是 7 条 SQL
+
+`PublicOverviewService.build()` 对每个房间调一次 `slotService.query(room.id(), today, false, false)`，而那条路径里有：
+
+```
+1 次   SELECT ... FROM room WHERE status = 1 ORDER BY id        （房间列表）
+每房间 2 次  SELECT ... FROM room WHERE id = ?                  （query 内部再读一遍）
+             SELECT ... FROM time_slot WHERE room_id = ? AND slot_date = ?
+```
+
+3 个房间 = `1 + 2×3 = 7` 条。现在 `SlotService.queryForBoard(rooms, date)` 一次房间列表 + 一条 `room_id IN (...) AND slot_date = ?`，内存里按房间分组；`toResponse` 拆出一个接受 `boolean enabled` 的重载，两条路径共用同一条状态推导规则（不是"两份长得一样的代码"）。
+
+### 2. 测量踩的坑：按指纹前缀做 key 会自己吃掉自己
+
+第一版脚本用 `SUBSTR(DIGEST_TEXT, 1, 88)` 做 key 去 diff 前后两次快照，测出"每场扫描 0 条 SELECT"——而响应里的 `serverTime` 明明每次都在变（说明真的构建了 3 次）。原因是**两条 room 查询的前 88 个字符完全相同**（`SELECT id, NAME, location, open_time, ... FROM room` 后面才分叉），一个 key 存了两个指纹的计数，增量互相抵消。改成按表分类（`FROM \`room\`` / 含 `time_slot` / 其他）之后数字才站得住。这条教训值得留着：**用截断字符串做聚合 key 之前，先看有没有第二行撞上同一个前缀。**
+
+同一轮还加了空窗对照：先跑一段与测量段等长、不打看板的时间窗，把调度器自己的查询摘出去（`expire` 扫描每 60 秒、提醒扫描每 30 秒，都会碰 `time_slot`）。
+
+```
+                     空闲对照(120s)   3 次扫描(约 86s)   每次扫描
+改之前  room             0                12             4.0
+        time_slot        3                11             3.7  （扣掉背景 ≈ 3.0）
+改之后  room             0                 3             1.0
+        time_slot        2                 4             1.3  （扣掉背景 ≈ 1.0）
+```
+
+再把折叠关掉（`OVERVIEW_SNAPSHOT_SECONDS=0`）用完整指纹复测，5 次扫描正好各 5 条：
+
+```
+    5  (1.0 per sweep)  SELECT `id`, NAME, `location`, ... FROM `room` ...
+    5  (1.0 per sweep)  SELECT `id`, `room_id`, `slot_date`, `start_time`, ... FROM `time_slot` ...
+```
+
+### 3. 等价性用例，以及它第一次跑就抓到我的错
+
+批量重写最典型的事故不是慢，而是**悄悄改了某个字段的含义**（状态、可约、余量），而所有既有断言只看总数，照样绿。所以加了两条：
+
+- `theBatchedBoardSweepAnswersExactlyWhatThePerRoomReadWould`：对看板实际列出的**每个房间**，把批量结果与 `query(roomId, date, false, false).slots()` 逐元素比较（`SlotResponse` 是 record，`equals` 覆盖全部字段）。
+- `theBatchedBoardSweepMarksADisabledRoomTheSameWayAsTheAdminRead`：批量路径用传进来的 `RoomResponse.status` 推导 `enabled`，不再回读房间行；这条钉住生产调用路径不会走到的那个分支（若写错，管理端复用同一扫描就会把停用房间显示成可约）。
+
+**第二条第一次运行是红的**，报的是 `Expecting no elements of: [RoomResponse[id=17, ... status=1]] to match given predicate` —— 我建完房间忘了停用就断言"它不在列表里"。这条红灯恰好证明断言在看真实状态，补上 `DELETE /api/admin/rooms/{id}` 后转绿。集成用例数 34 → **36**。
+
+### 4. "折叠真的发生了"从注释变成门禁
+
+`check-board-cadence.sh` 能证明窗口比轮询周期长，证明不了快照在服务谁。§41 记过的教训正是这个：`hits` 一直是 0 早就在说话，我当时没把它变成判定。现在冒烟在 `overview_cache_quiet` 之后背靠背打两次 `/api/public/overview`，要求 **`loads` 增量 ≤ 1 且 `hits` 增量 ≥ 1**：
+
+```
+正常一轮：perf traffic: two back-to-back board requests = 0 build(s) and 2 served from the shared snapshot
+反例（OVERVIEW_SNAPSHOT_SECONDS=0 docker compose up -d app）：
+  perf traffic: two back-to-back board requests built 2 snapshots and served 0 from them,
+  [smoke] FAIL: perf traffic: the shared board snapshot did not fold two back-to-back requests
+  SMOKE FAIL (1 step(s) failed)   rc=1
+```
+
+判据取"≤1 次构建 + ≥1 次命中"而不是"必须 0 次构建"：前一次 `overview_cache_quiet` 可能刚好跨过窗口边界，允许第一次请求自己构建，就不会把时序抖动写成假红。
+
+为了让这个反例能存在，Compose 现在把变量透传给应用容器（`OVERVIEW_SNAPSHOT_SECONDS: "${OVERVIEW_SNAPSHOT_SECONDS:-35}"`），同时 `check-board-cadence.sh` 加第四条规则：**Compose 若重述这个默认值，必须等于 `application.yml` 里被判定那个**。四种写法实测——一致(35) OK、写成 5 FAILED、写成 `${OVERVIEW_SNAPSHOT_SECONDS}`（没有默认值）FAILED（"cannot tell what a plain 'up -d' deploys"）、完全不提 OK（单一来源）。
+
+### 5. 内页看板并到 30 秒（你点头的那条）
+
+`MobileShell` 原先一个 60 秒定时器同时打"未读数 + 看板"，而 60 秒落在 35 秒窗口之外，每轮仍是一次全场扫描。拆成两个：看板 `BOARD_POLL_MS = 30_000`、未读 `UNREAD_POLL_MS = 60_000`（角标不扫房间，不需要更频繁）。
+
+CDP 实测（1280×900，学生真实登录后进 `/m/reservations`，75 秒窗口）：
+
+```
+board requests : 20:32:55  20:32:58  20:32:58  20:33:28  20:33:58
+boardGapsSeconds: [3, 0, 30, 30]      ← 进入页面时的一次性补刷，之后稳定 30 秒
+unread requests: 20:32:58  20:33:58   → 60 秒
+快照计数：loads=2 hits=4               ← 这 6 次请求里 4 次由共享快照回答
+侧栏渲染：今日余量 可约 0 / 0 个时段 0 个座位 · 2026-11-06
+```
+
+**代价要说清**：桌面端内页对看板的请求量翻倍（每 30 秒一次），换来服务端每两次轮询才扫一遍全场。另一个事实是 `refreshOverview()` 里 `if (!wide.value) return`——手机内页本来就不发这个请求，所以这条改动只作用于 PC 壳；我上一轮 README 里写"两处都会扫全部房间"是没读这行的。
+
+### 6. 门禁
+
+```
+  static checks (secrets + compose)  PASS  35s   ← 含 check-board-cadence 第四条规则
+  unit tests                         PASS  60s [50 tests]
+  integration tests + gate           PASS 139s [36 tests]
+  image build                        PASS  83s
+  deploy + health                    PASS  70s [lane=cold]
+  published ports                    PASS   3s
+  container smoke                    PASS 213s   ← 含"快照真的在服务谁"这一步
+  perf snapshot (P95 budgets)        PASS  27s [lane=cold]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 641s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+中间红过两次，都不是被测代码的问题：① 新测试方法漏了 `throws Exception`（辅助方法声明受检异常），单测阶段编译失败；② 上面第 3 节那条我自己写漏的停用步骤。
+
+

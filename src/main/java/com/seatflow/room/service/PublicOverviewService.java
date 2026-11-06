@@ -3,7 +3,6 @@ package com.seatflow.room.service;
 import com.seatflow.common.cache.TimedSnapshot;
 import com.seatflow.room.dto.PublicOverviewResponse;
 import com.seatflow.room.dto.RoomResponse;
-import com.seatflow.room.dto.RoomSlotsResponse;
 import com.seatflow.room.dto.SlotResponse;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,6 +14,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class PublicOverviewService {
@@ -46,18 +46,19 @@ public class PublicOverviewService {
 
     private PublicOverviewResponse build() {
         LocalDate today = LocalDate.now(ZONE);
+        List<RoomResponse> enabledRooms = roomService.list(false, null);
+        // One sweep, not one query pair per room: see SlotService.queryForBoard.
+        Map<Long, List<SlotResponse>> slotsByRoom = slotService.queryForBoard(enabledRooms, today);
         List<PublicOverviewResponse.RoomOverview> rooms = new ArrayList<>();
         int bookableSlots = 0;
         int totalSlots = 0;
         int bookableSeats = 0;
-        for (RoomResponse room : roomService.list(false, null)) {
-            // The board is a display, not an allocation read: remaining comes from the row, and the
-            // Redis remain cache is left alone. See SlotService.query's useRemainCache.
-            RoomSlotsResponse slots = slotService.query(room.id(), today, false, false);
+        for (RoomResponse room : enabledRooms) {
+            List<SlotResponse> slots = slotsByRoom.getOrDefault(room.id(), List.of());
             rooms.add(new PublicOverviewResponse.RoomOverview(
                     room.id(), room.name(), room.location(),
-                    room.openTime(), room.closeTime(), slots.slots()));
-            for (SlotResponse slot : slots.slots()) {
+                    room.openTime(), room.closeTime(), slots));
+            for (SlotResponse slot : slots) {
                 totalSlots++;
                 if (slot.bookable()) {
                     bookableSlots++;

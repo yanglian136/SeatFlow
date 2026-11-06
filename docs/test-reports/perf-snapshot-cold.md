@@ -1,6 +1,6 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-06 18:38:37 +0800
+- 生成时间：2026-11-06 20:21:47 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
 - 流量尺度：`scale=smoke`，车道 `cold`（基线 `docs/test-reports/perf-snapshot-cold.tsv`，历史 `docs/test-reports/perf-snapshot-cold-history-2026-11-06.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
@@ -9,11 +9,11 @@
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 22.1 | 500 | PASS | 34 | budget 500ms, 34 samples, median 25.9ms of 2 run(s) (-14.7%) |
-| `/api/rooms/{id}/slots` | 51.7 | 500 | PASS | 37 | budget 500ms, 37 samples, median 44.3ms of 2 run(s) (+16.7%), slot-remain cache 157 hits / 124 back-to-source in window |
-| `/api/reservations/my` | 38.2 | 500 | SKIP | 0 | no samples in 5m |
-| `/api/notifications/my` | 31.8 | 500 | PASS | 33 | budget 500ms, 33 samples, median 35.0ms of 2 run(s) (-9.1%) |
-| `/api/reservations` | 132.1 | 500 | PASS | 9 | budget 500ms, 9 samples, regression check skipped (< 20 samples) |
+| `/api/users/me` | 24.6 | 500 | PASS | 34 | budget 500ms, 34 samples, median 24.6ms of 3 run(s) (+0.0%) |
+| `/api/rooms/{id}/slots` | 51.0 | 500 | PASS | 37 | budget 500ms, 37 samples, median 47.3ms of 3 run(s) (+7.8%), slot-remain cache 157 hits / 124 back-to-source in window |
+| `/api/reservations/my` | 38.2 | 500 | SKIP | 0 | p95 read 33.4ms but the window counted 0 requests; untrustworthy, value carried forward |
+| `/api/notifications/my` | 31.9 | 500 | PASS | 32 | budget 500ms, 32 samples, median 32.4ms of 3 run(s) (-1.5%) |
+| `/api/reservations` | 109.6 | 500 | PASS | 6 | budget 500ms, 6 samples, regression check skipped (< 20 samples) |
 | `/api/auth/login` | 242.7 | 500 | SKIP | 0 | no samples in 5m |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。

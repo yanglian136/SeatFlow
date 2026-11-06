@@ -7,6 +7,7 @@ import com.seatflow.entity.Room;
 import com.seatflow.entity.TimeSlot;
 import com.seatflow.mapper.RoomMapper;
 import com.seatflow.mapper.TimeSlotMapper;
+import com.seatflow.room.dto.RoomResponse;
 import com.seatflow.room.dto.RoomSlotsResponse;
 import com.seatflow.room.dto.SlotBatchCreateRequest;
 import com.seatflow.room.dto.SlotBatchCreateResponse;
@@ -24,7 +25,11 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -78,6 +83,43 @@ public class SlotService {
                 .map(slot -> toResponse(room, slot, remaining.getOrDefault(slot.getId(), slot.getRemaining()), now))
                 .toList();
         return new RoomSlotsResponse(room.getId(), room.getName(), date, responses);
+    }
+
+    /**
+     * One sweep for the public board: every room's slots of one date in a single query.
+     *
+     * The board loops all rooms, and going through {@link #query} per room costs two SELECTs each -
+     * the room row again (the caller just listed the rooms) plus that room's slots - so a sweep of
+     * five rooms was eleven statements. Here it is one, and the Redis remain cache is still not
+     * touched: same rule as {@code query(..., useRemainCache = false)}, the board is a display, not
+     * an allocation read.
+     *
+     * The per-room path is the reference for what a slot means; the equivalence is asserted in
+     * PublicOverviewIT, because a batched rewrite that quietly drops a status rule is exactly the
+     * kind of bug no exit code reports.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, List<SlotResponse>> queryForBoard(Collection<RoomResponse> rooms, LocalDate date) {
+        if (rooms.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Boolean> enabledByRoom = new HashMap<>();
+        for (RoomResponse room : rooms) {
+            enabledByRoom.put(room.id(), Integer.valueOf(1).equals(room.status()));
+        }
+        List<TimeSlot> slots = timeSlotMapper.selectList(new LambdaQueryWrapper<TimeSlot>()
+                .in(TimeSlot::getRoomId, enabledByRoom.keySet())
+                .eq(TimeSlot::getSlotDate, date)
+                .orderByAsc(TimeSlot::getRoomId)
+                .orderByAsc(TimeSlot::getStartTime));
+        LocalDateTime now = LocalDateTime.now(ZONE);
+        Map<Long, List<SlotResponse>> byRoom = new LinkedHashMap<>();
+        for (TimeSlot slot : slots) {
+            byRoom.computeIfAbsent(slot.getRoomId(), k -> new ArrayList<>())
+                    .add(toResponse(Boolean.TRUE.equals(enabledByRoom.get(slot.getRoomId())),
+                            slot, slot.getRemaining(), now));
+        }
+        return byRoom;
     }
 
     @Transactional
@@ -191,10 +233,18 @@ public class SlotService {
     }
 
     private SlotResponse toResponse(Room room, TimeSlot slot, Integer remainingValue, LocalDateTime now) {
+        return toResponse(Integer.valueOf(1).equals(room.getStatus()), slot, remainingValue, now);
+    }
+
+    /**
+     * The single place a slot's display status is derived. Taking the flag rather than the room keeps
+     * the batched board sweep and the per-room read from drifting apart: both go through this rule,
+     * and PublicOverviewIT asserts they answer the same thing.
+     */
+    private SlotResponse toResponse(boolean enabled, TimeSlot slot, Integer remainingValue, LocalDateTime now) {
         int remaining = Math.max(0, remainingValue == null ? 0 : remainingValue);
         LocalDateTime start = LocalDateTime.of(slot.getSlotDate(), slot.getStartTime());
         LocalDateTime end = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime());
-        boolean enabled = Integer.valueOf(1).equals(room.getStatus());
 
         String status;
         if (!enabled) {

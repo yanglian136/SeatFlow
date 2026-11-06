@@ -26,7 +26,8 @@ const unread = ref(0)
 const wide = useIsWide()
 const overview = ref<PublicOverview | null>(null)
 const title = computed(() => String(route.meta.title || '自习室预约'))
-let stopPolling: (() => void) | null = null
+let stopBoardPolling: (() => void) | null = null
+let stopUnreadPolling: (() => void) | null = null
 
 /** 侧栏那块"今日余量"只在桌面显示，手机上不发这个请求 */
 async function refreshOverview(): Promise<void> {
@@ -86,24 +87,25 @@ async function signOut(): Promise<void> {
   await router.replace('/m/login')
 }
 
-// Read together with BOARD_POLL_MS in views/mobile/MobileLoginView.vue (30 s), and checked against
-// the server's snapshot window by scripts/check-board-cadence.sh. This one is the slower reader: a
-// 35 s window folds nothing for a 60 s period, so an inner page pays one sweep per minute - the
-// login page, where every visitor sits, is the one the shared snapshot is sized for.
-const BOARD_POLL_MS = 60_000
+// 看板与登录页取同一周期：35 秒的共享窗口只包住比它短的轮询，60 秒那一档每轮仍是一次全场扫描。
+// scripts/check-board-cadence.sh 读的就是这个常量名。
+const BOARD_POLL_MS = 30_000
+// 角标不扫房间，留在 60 秒
+const UNREAD_POLL_MS = 60_000
 
 onMounted(() => {
   void refreshUnread()
   void syncProfile()
   void refreshOverview()
-  // Unread count and the board sweep every room's today slots; a hidden tab should not pay for it.
-  stopPolling = startVisibleInterval(() => {
-    void refreshUnread()
-    void refreshOverview()
-  }, BOARD_POLL_MS)
+  // Both are hidden-tab waste: the board sweeps every room's today slots, the badge asks for a count.
+  stopBoardPolling = startVisibleInterval(() => void refreshOverview(), BOARD_POLL_MS)
+  stopUnreadPolling = startVisibleInterval(() => void refreshUnread(), UNREAD_POLL_MS)
 })
 
-onBeforeUnmount(() => stopPolling?.())
+onBeforeUnmount(() => {
+  stopBoardPolling?.()
+  stopUnreadPolling?.()
+})
 
 watch(
   () => route.fullPath,

@@ -1026,6 +1026,53 @@ overview_cache_quiet() {
     return 0
 }
 
+overview_snapshot_counters() {
+    # overview_snapshot_counters -> "<loads> <hits>" from the app. A hit is a board request answered
+    # from the shared snapshot; a load is a sweep that went to MySQL.
+    local body
+    body="$(prom_scrape)" || return 1
+    awk '
+        /^seatflow_overview_snapshot_loads[{ ]/ { l = $NF }
+        /^seatflow_overview_snapshot_hits[{ ]/  { h = $NF }
+        END { printf "%d %d", int(l), int(h) }
+    ' <<<"$body"
+}
+
+overview_snapshot_serves() {
+    # Two board requests a moment apart must not both sweep the database. This is the runtime half of
+    # scripts/check-board-cadence.sh: that one proves the window is longer than the page's poll period,
+    # this one proves the snapshot is actually serving - "hits stayed 0" was the exact symptom §41
+    # recorded and never gated, and on a machine slow enough to push the polls past the window it is
+    # the only way to notice. loads may move by one (the first request is allowed to build); hits must
+    # move by at least one.
+    local g0 g1 l0 h0 l1 h1
+    g0="$(overview_snapshot_counters)" || return 1
+    if ! $CURL -o /dev/null -s "$API/public/overview"; then
+        echo "perf traffic: /api/public/overview is not reachable for the folding check" >&2
+        return 1
+    fi
+    if ! $CURL -o /dev/null -s "$API/public/overview"; then
+        echo "perf traffic: the second /api/public/overview call failed" >&2
+        return 1
+    fi
+    g1="$(overview_snapshot_counters)" || return 1
+    read -r l0 h0 <<<"$g0"
+    read -r l1 h1 <<<"$g1"
+    if [ "$((l1 - l0))" -gt 1 ]; then
+        {
+            echo "perf traffic: two back-to-back board requests built $((l1 - l0)) snapshots and served 0 from them," >&2
+            echo "            so the shared window is not folding anything (OVERVIEW_SNAPSHOT_SECONDS=0 on this stack?)." >&2
+            echo "            Every tab then sweeps every room on every poll, which is what the snapshot exists to stop." >&2
+        }
+        return 1
+    fi
+    if [ "$((h1 - h0))" -lt 1 ]; then
+        echo "perf traffic: two back-to-back board requests served $((h1 - h0)) from the shared snapshot; nothing folded" >&2
+        return 1
+    fi
+    printf '%s %s' "$((l1 - l0))" "$((h1 - h0))"
+}
+
 phase_stat() {
     # phase_stat <label> -> "n=15 median 12.1ms max 14.0ms" from the client-side timings.
     # Deliberately not a p95: with 15 samples the 95th percentile IS the slowest one, and calling it
@@ -1103,6 +1150,13 @@ perf_traffic() {
         return 1
     fi
     step "perf traffic: one /api/public/overview call left both remain-cache counters untouched (the board reads the time_slot row)"
+    # The window being long enough is checked statically; this checks it is doing its job.
+    local folded
+    if ! folded="$(overview_snapshot_serves)"; then
+        fail "perf traffic: the shared board snapshot did not fold two back-to-back requests - see the line above"
+        return 1
+    fi
+    step "perf traffic: two back-to-back board requests = ${folded%% *} build(s) and ${folded##* } served from the shared snapshot"
     while IFS= read -r row; do
         [ -n "$row" ] && PERF_TPL+=("$row")
     done < <(perf_probe_paths)

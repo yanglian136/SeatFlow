@@ -10,12 +10,14 @@
 #   window >> poll period -> the page keeps claiming a live board while serving minutes-old numbers.
 # Both look completely healthy: no error, no failed request, no exit code.
 #
-# Three rules:
+# Four rules:
 #   1. every BOARD_POLL_MS in web-admin/src is found (a renamed constant would stop this check from
 #      seeing the client side at all, so the hook itself is asserted);
 #   2. the shipped snapshot window sits in (shortest poll, 2 x shortest poll];
 #   3. the integration profile keeps caching off (snapshot-seconds: 0), because those suites book a
-#      seat and read the board on the next request.
+#      seat and read the board on the next request;
+#   4. docker-compose.yml may pass the window through so a deployment can retune it without a rebuild,
+#      but if it restates a default, that default must equal the one being judged.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -69,6 +71,22 @@ if [ "${IT_WINDOW:-x}" = "0" ]; then
     pass "$IT_YML: snapshot disabled (snapshot-seconds: 0)"
 else
     fail "$IT_YML: expected 'snapshot-seconds: 0'; got '${IT_WINDOW:-unset}' - integration suites read the board right after booking and would be served the previous sweep"
+fi
+
+# Rule 4: the Compose copy of the number, if there is one. Read from the line rather than matched
+# against one spelling, because "${X:-35}" and "${X}" are both legal and only the first has a default.
+COMPOSE_LINE="$(grep -E '^[[:space:]]*OVERVIEW_SNAPSHOT_SECONDS:' docker-compose.yml 2>/dev/null | head -1)"
+if [ -z "$COMPOSE_LINE" ]; then
+    pass "docker-compose.yml does not set OVERVIEW_SNAPSHOT_SECONDS (application.yml is the only source)"
+else
+    COMPOSE_WINDOW="$(printf '%s' "$COMPOSE_LINE" | sed -e 's/.*:-//' -e 's/[^0-9].*//')"
+    if [ -z "$COMPOSE_WINDOW" ]; then
+        fail "docker-compose.yml sets OVERVIEW_SNAPSHOT_SECONDS with no numeric default - the check cannot tell what a plain 'up -d' deploys"
+    elif [ "$COMPOSE_WINDOW" != "${WINDOW:-}" ]; then
+        fail "docker-compose.yml defaults the window to $COMPOSE_WINDOW s while $YML says ${WINDOW:-unread} s - the deployed stack and the judged config disagree"
+    else
+        pass "docker-compose.yml defaults the window to $COMPOSE_WINDOW s, same as $YML"
+    fi
 fi
 
 if [ "$FAILED" -ne 0 ]; then
