@@ -133,3 +133,8 @@ seatflow:
     expire-scan-ms: ${WAITLIST_EXPIRE_SCAN_MS:60000}
   cache:
     reconcile-interval-ms: ${CACHE_RECONCILE_INTERVAL_MS:300000}
+  overview:
+    # The public board sweeps every room's today slots; the login page polls it every 30 s per tab.
+    # One shared snapshot turns "rooms x tabs" sweeps into one per window. The price is the stated
+    # staleness: the board may be up to this many seconds old. 0 disables the cache (integration).
+    snapshot-seconds: ${OVERVIEW_SNAPSHOT_SECONDS:5}

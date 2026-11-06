@@ -35,6 +35,11 @@ seatflow:
     expire-scan-interval-ms: 1000
   reminder:
     enabled: false
+  overview:
+    # Suites book a seat and immediately assert the public board shows it. A shared snapshot would
+    # serve the previous sweep for up to the window, so caching is off here; OverviewSnapshotIT turns
+    # it back on for its own class to prove the snapshot actually collapses the sweeps.
+    snapshot-seconds: 0
   rate-limit:
     enabled: false
 

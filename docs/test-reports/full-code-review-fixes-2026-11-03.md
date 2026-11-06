@@ -1214,3 +1214,49 @@ rendered: stats=["3/ 6","12"]  rooms=["…余 12 座"]  next="下一场 15:00–
   perf snapshot (P95 budgets)        PASS  27s [lane=smoke]
 RELEASE VERIFY: PASS  (total 469s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
 ```
+
+## 41. 三条建议落地：产物成套、看板 5 秒快照、回源门槛收紧（2026-11-06）
+
+### 1. 产物成套自检（立即做那条）
+
+起因很实在：上一轮提交时我只 staged 了 cold 那三个产物，smoke 道的 TSV/MD 与当天历史还脏着，**没有任何退出码报这件事**，靠人工 `git status` 才发现。回归中位数读的就是这套历史文件，半套提交等于把基线悄悄削薄。
+
+新增 `scripts/check-perf-artifacts.sh`，两条规则都从磁盘派生、不写死清单：
+
+| 规则 | 判红条件 | 反例实测 |
+| --- | --- | --- |
+| 磁盘集合 == git 跟踪集合 | 有 `perf-snapshot*` 文件未被跟踪，或已跟踪的文件不在磁盘上 | 塞入 `perf-snapshot-stray.tsv` → `exist on disk but are not tracked by git`，rc=1 |
+| 历史跟得上基线 | 某车道最新 `…-history-<日>.tsv` 的日期早于该车道 TSV 的 UTC 重写日期 | 挪走当天 cold 历史并 touch TSV → `lane cold: … was rewritten on 2026-11-06 but the newest history file is 2026-11-05`，rc=1 |
+
+跑完门禁文件当然是脏的，所以脏文件只**列出**（`note: N snapshot file(s) are modified/untracked right now - commit them as one set, or none of them`），不判红。挂在 `verify-release.sh` 快照阶段之后，成为第 10 步。
+
+### 2. 看板 5 秒共享快照（近期做那条）
+
+`/api/public/overview` 每次扫全部房间的今日时段，而登录页**每个标签页**每 30 秒打一次。新增 `com.seatflow.common.cache.TimedSnapshot`：
+
+- 配置 `seatflow.overview.snapshot-seconds`（默认 5，`OVERVIEW_SNAPSHOT_SECONDS=0` 关闭）。**口径是实测出来的，不是愿望**：窗口折叠的是时间上重叠的请求，容器栈上两组数把边界钉住 ——
+  ```
+  10 个并发请求   -> loads +1, hits +9    ← 真折叠成一遍
+  相隔 6 秒两次   -> loads +2             ← 单标签页 30 秒轮询完全不省
+  ```
+  所以这条的真实收益是**并发封顶**（多标签页 / 多人同时刷新 / 演示机同页多开：最坏从"每请求一遍全场"变成"每 5 秒最多一遍"），而不是把单个用户的轮询成本降下来。想把单标签页也省掉要把窗口提到 30 秒，代价是看板最多旧 30 秒 —— 这条口径变更没有擅自生效，写进 README 等拍板。**我最初把它写成"压成每 5 秒一次"，是看到 hits 指标为 0 之后才回去实测的**：容器里 `loads=25 / hits=0` 已经在提示"没有一次请求落在窗口内"，早该顺着这条线去量。
+- 新鲜度判定是纯函数 `isFresh(generatedAt, now, windowSeconds)`，边界**不含**（t 生成 + 5 秒窗口，t+5 读就是过期），时钟回拨算过期 —— 6 条单测盯着这两个边界，不靠注释。
+- 指标 `seatflow_overview_snapshot_loads / _hits`。`OverviewSnapshotIT` 用 `@TestPropertySource` 把窗口提到 60 秒，断言窗口内三次请求 = **1 次构建 + 2 次共享**；集成 profile 默认窗口 0，所以"下单后立刻断言看板数字"的既有用例语义不变（这条是刻意的：缓存不能把测试的因果链拉松）。
+
+### 3. 回源段门槛收紧（点头那条）
+
+`PERF_COLD_MISS_PCT` 默认 80：回源段 misses 低于"期望值的 80%"就 FAIL。焐热源（看板）掐掉之前只能放"≥ 笔数"这种松档，否则开着页面的开发机天天误报。实测：正常两轮 80/90 与 100/90 都在门槛之上；反例 `PERF_COLD_MISS_PCT=99` →
+
+```
+[smoke] FAIL: perf traffic: the cold phase counted 80 uncached slot reads, under 99% of the ~90 an
+            all-cold burst owes (15 probes x 6 slot(s)) - … close any open room page (its 30s board
+            poll used to be the culprit) or set PERF_COLD_MISS_PCT lower on purpose
+SMOKE FAIL (1 step(s) failed)   rc=1
+```
+
+文案仍给两条出路，因为"计数器没涨"既可能是缓存被重新焐热，也可能是探针本身没打到回源路径。
+
+### 4. 我自己在这一轮里写错的两处
+
+- `OverviewSnapshotIT` 第一次跑就红：断言写成 `jsonPath("$.serverTime")`，而响应是 `{"code":…,"data":{…}}`，应为 `$.data.serverTime`。**行为没问题、断言路径写错**，红得很干脆，改完即绿。
+- 又一次用 Edit 替换"某条 bullet 的标题"时把上一条目的标题吃掉（第三次犯，前两次的后果分别是 README 少一行说明、需求文档两段黏成一段）。已改成"匹配整段并重写"，并每次编辑文档后跑一次 `grep -c '^- '` 与相邻行检查。**这条流程要固定下来：改 bullet 列表时，old_string 必须是完整一条，不能只写标题。**

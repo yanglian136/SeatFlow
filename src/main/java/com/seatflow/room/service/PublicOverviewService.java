@@ -1,10 +1,13 @@
 package com.seatflow.room.service;
 
+import com.seatflow.common.cache.TimedSnapshot;
 import com.seatflow.room.dto.PublicOverviewResponse;
 import com.seatflow.room.dto.RoomResponse;
 import com.seatflow.room.dto.RoomSlotsResponse;
 import com.seatflow.room.dto.SlotResponse;
-import lombok.RequiredArgsConstructor;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -14,15 +17,34 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Service
-@RequiredArgsConstructor
 public class PublicOverviewService {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final RoomService roomService;
     private final SlotService slotService;
+    private final TimedSnapshot<PublicOverviewResponse> snapshot;
+
+    public PublicOverviewService(RoomService roomService,
+                                 SlotService slotService,
+                                 MeterRegistry meterRegistry,
+                                 @Value("${seatflow.overview.snapshot-seconds:5}") long snapshotSeconds) {
+        this.roomService = roomService;
+        this.slotService = slotService;
+        this.snapshot = new TimedSnapshot<>(snapshotSeconds);
+        Gauge.builder("seatflow.overview.snapshot.loads", snapshot, TimedSnapshot::loads)
+                .description("Public board snapshots actually built from MySQL")
+                .register(meterRegistry);
+        Gauge.builder("seatflow.overview.snapshot.hits", snapshot, TimedSnapshot::hits)
+                .description("Public board requests answered from the shared snapshot")
+                .register(meterRegistry);
+    }
 
     public PublicOverviewResponse today() {
+        return snapshot.get(this::build);
+    }
+
+    private PublicOverviewResponse build() {
         LocalDate today = LocalDate.now(ZONE);
         List<PublicOverviewResponse.RoomOverview> rooms = new ArrayList<>();
         int bookableSlots = 0;

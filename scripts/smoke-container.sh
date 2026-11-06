@@ -1129,10 +1129,12 @@ perf_traffic() {
     cold_hits=$((h2 - h1)); cold_misses=$((m2 - m1))
     cold_probes=$((n - half))
     expected_misses=$((cold_probes * SLOTS_PER_PAIR))
+    miss_pct="${PERF_COLD_MISS_PCT:-80}"
+    miss_bar=$((expected_misses * miss_pct / 100))
     step "perf traffic: slots cache-read $warm_stat ($warm_hits cache reads, $warm_misses went to the database)"
     step "perf traffic: slots back-to-source read $cold_stat ($cold_misses uncached slot reads of ~$expected_misses, $CLEARED_KEYS keys deleted, one batch at a time)"
-    if [ "$cold_misses" -lt "$cold_probes" ]; then
-        fail "perf traffic: the cold phase counted only $cold_misses uncached slot reads over $cold_probes probes (~$expected_misses expected) - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label"
+    if [ "$cold_misses" -lt "$miss_bar" ]; then
+        fail "perf traffic: the cold phase counted $cold_misses uncached slot reads, under ${miss_pct}% of the ~$expected_misses an all-cold burst owes ($cold_probes probes x $SLOTS_PER_PAIR slot(s)) - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label; close any open room page (its 30s board poll used to be the culprit) or set PERF_COLD_MISS_PCT lower on purpose"
         return 1
     fi
     step "perf traffic: (client-timed, one fresh TLS connection per request through the gateway - use the cache-read/back-to-source gap, not the absolute ms)"

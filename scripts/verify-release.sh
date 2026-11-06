@@ -294,6 +294,13 @@ backup_and_drill() {
 # Opt-in: PERF_SNAPSHOT=1 bash scripts/verify-release.sh
 # Off by default on purpose - the snapshot needs recent traffic, so on an idle stack it can only
 # report SKIP. Enabling it turns latency regressions into a failing release step.
+perf_artifact_stage() {
+    # The snapshot writes a SET of files (two lanes x TSV+MD, plus today's history per lane) and the
+    # regression median reads the history back. Nothing used to check that the set stayed whole, so a
+    # commit could carry half of it without any exit code noticing - this does.
+    bash scripts/check-perf-artifacts.sh
+}
+
 perf_snapshot_stage() {
     local rc
     PERF_LANE="$PERF_LANE" bash scripts/perf-snapshot.sh
@@ -380,6 +387,7 @@ else
 fi
 if [ "$PERF_SNAPSHOT" = "1" ]; then
     run_step "perf snapshot (P95 budgets)" perf_snapshot_stage
+    run_step "perf artifact set" perf_artifact_stage
 else
     add_result "perf snapshot (P95 budgets)" "SKIP" "set PERF_SNAPSHOT=1"
 fi
