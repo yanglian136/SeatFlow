@@ -17,3 +17,7 @@ captured_at	scale	uri	p95_ms	status	samples
 2026-11-06T07:31:52Z	smoke	/api/notifications/my	32.4	PASS	34
 2026-11-06T07:31:52Z	smoke	/api/reservations	313.2	PASS	11
 2026-11-06T07:31:52Z	smoke	/api/auth/login	242.7	PASS	3
+2026-11-06T10:38:35Z	smoke	/api/users/me	22.1	PASS	34
+2026-11-06T10:38:35Z	smoke	/api/rooms/{id}/slots	51.7	PASS	37
+2026-11-06T10:38:35Z	smoke	/api/notifications/my	31.8	PASS	33
+2026-11-06T10:38:35Z	smoke	/api/reservations	132.1	PASS	9

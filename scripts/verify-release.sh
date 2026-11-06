@@ -193,6 +193,9 @@ static_checks() {
     # The README listing is hand-written and had already fallen behind three scripts, so the list is
     # now derived from what is actually on disk.
     bash scripts/check-doc-coverage.sh || return 1
+    # The board's snapshot window (application.yml) and the page's poll period (web-admin/src) only
+    # mean something as a pair, and every wrong pair looks healthy at runtime. Fork-free, ~1s.
+    bash scripts/check-board-cadence.sh || return 1
     # Only the set half of the artifact rules runs here, because that half needs neither Prometheus
     # nor a running stack: a tier without PERF_SNAPSHOT used to skip the artifact gate entirely, and
     # "half the snapshot products committed" is exactly the mistake that does not fail any exit code.

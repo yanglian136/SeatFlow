@@ -14,6 +14,13 @@ import java.util.function.Supplier;
  * "rooms x tabs" full sweeps; with one it is one sweep per window no matter how many tabs ask.
  * The price is stated where it is used: the board may be up to the window old.
  *
+ * The window only buys something when it is strictly longer than the caller's own period. A tab that
+ * asks every 30 seconds sees an expired snapshot at every poll while the window is 30 or under, so it
+ * pays the full sweep exactly as before - the cache then only collapses requests that overlap in time.
+ * That arithmetic is a test
+ * ({@code TimedSnapshotTest#aWindowShorterThanThePollPeriodFoldsNothing}) and a static check
+ * ({@code scripts/check-board-cadence.sh}), not a comment.
+ *
  * A window of 0 disables caching entirely, which is what the integration profile uses so that a
  * test that books a seat sees it on the next read.
  */

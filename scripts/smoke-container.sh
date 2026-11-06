@@ -838,16 +838,25 @@ build_pair_keys() {
     return 0
 }
 
+prom_scrape() {
+    # prom_scrape -> the raw /actuator/prometheus body. Callers that need more than one number take
+    # them all out of the same body: a docker exec costs more than the awk, and two scrapes of the
+    # same instant would not describe the same moment anyway.
+    local body
+    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null)" || {
+        echo "perf traffic: cannot scrape /actuator/prometheus" >&2
+        return 1
+    }
+    printf '%s' "$body"
+}
+
 remain_counters() {
     # remain_counters -> "<hits> <misses>" straight from the app, one scrape. The counters are
     # per slot, not per request: a slots response asks for every slot of that room and day, and the
     # app increments misses for each it has to read out of MySQL. That is the only number which can
     # show the cold phase really went to the database instead of asserting it did.
     local body
-    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null)" || {
-        echo "perf traffic: cannot scrape /actuator/prometheus" >&2
-        return 1
-    }
+    body="$(prom_scrape)" || return 1
     awk '
         /^seatflow_slot_remain_cache_hits_total[{ ]/   { h = $NF }
         /^seatflow_slot_remain_cache_misses_total[{ ]/ { m = $NF }
@@ -923,50 +932,52 @@ burst() {
     return 0
 }
 
-remain_counter() {
-    # remain_counter <hits|misses> -> the app's own count of remain-cache reads of that kind. The
-    # counter is per slot, not per request: one slots response asks for every slot of that room/day.
-    local name="seatflow_slot_remain_cache_$1_total" value
-    value="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null \
-        | awk -v n="$name" 'index($0, n) == 1 { c = substr($0, length(n) + 1, 1); if (c == "{" || c == " ") { print $NF; exit } }')"
-    value="${value%%.*}"
-    case "$value" in
-        '' | *[!0-9]*)
-            echo "perf traffic: could not read $name from /actuator/prometheus (got '$value')" >&2
-            return 1
-            ;;
-    esac
-    printf '%s' "$value"
-}
-
-slots_request_count() {
-    # slots_request_count -> the app's own count of slot-list requests, summed over status labels.
-    # The uri label is matched as a quoted whole value, so no other endpoint can be counted in.
-    local body
-    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null)" || {
-        echo "perf traffic: cannot scrape /actuator/prometheus" >&2
-        return 1
-    }
-    awk -v pat="uri=\"$PERF_SLOTS_PATTERN\"" '
-        index($0, pat) && /^http_server_requests_seconds_count/ { total += $NF }
+uri_request_count() {
+    # uri_request_count <body-file> <uri pattern> -> that uri's request count, summed over the
+    # status/method labels micrometer attaches. The uri label is matched as a quoted whole value, so
+    # no other endpoint can be counted into it.
+    awk -v pat="uri=\"$2\"" '
+        /^http_server_requests_seconds_count/ && index($0, pat) { total += $NF }
         END { printf "%d", total + 0 }
-    ' <<<"$body"
+    ' "$1"
 }
 
 no_foreign_traffic() {
-    # Five seconds in which nobody but this script may read the slots endpoint. Without it the two
-    # phases measure whatever a browser left behind, and the honest answer to "why do these two rows
-    # look alike" used to be a guess between two explanations. Now the interference is measured where
-    # it happens: a non-zero delta here means a client is browsing room pages during the gate.
-    local window="${PERF_SILENCE_WINDOW_S:-5}" c0 c1
-    c0="$(slots_request_count)" || return 1
+    # no_foreign_traffic <before what> -> rc 1 unless every probed read uri stayed untouched for
+    # PERF_SILENCE_WINDOW_S seconds. Without it the phases measure whatever a browser left behind, and
+    # the honest answer to "why do these two rows look alike" used to be a guess between two
+    # explanations. Now the interference is measured where it happens.
+    #
+    # All four uris, not only the slots one: the other three rows are P95 samples the snapshot compares
+    # with last run's median, so a client reading its reservations during the burst blends its traffic
+    # into the same window - it does not move the remain cache, but it does make that row another
+    # workload. Splitting one scrape by uri costs nothing extra, so watching them is free.
+    local when="$1" window="${PERF_SILENCE_WINDOW_S:-5}" f0 f1 pattern c0 c1 noisy=0
+    f0="$(mktemp)"
+    f1="$(mktemp)"
+    prom_scrape >"$f0" || {
+        rm -f "$f0" "$f1"
+        return 1
+    }
     sleep "$window"
-    c1="$(slots_request_count)" || return 1
-    if [ "$c1" -ne "$c0" ]; then
+    prom_scrape >"$f1" || {
+        rm -f "$f0" "$f1"
+        return 1
+    }
+    while IFS= read -r pattern; do
+        [ -n "$pattern" ] || continue
+        c0="$(uri_request_count "$f0" "$pattern")"
+        c1="$(uri_request_count "$f1" "$pattern")"
+        if [ "$c1" -ne "$c0" ]; then
+            echo "perf traffic: $((c1 - c0)) request(s) to $pattern arrived during the ${window}s silence window before $when" >&2
+            noisy=1
+        fi
+    done < <(perf_probe_patterns)
+    rm -f "$f0" "$f1"
+    if [ "$noisy" -ne 0 ]; then
         {
-            echo "perf traffic: $((c1 - c0)) request(s) to $PERF_SLOTS_PATTERN arrived during the ${window}s silence window" >&2
-            echo "            someone is browsing room pages while this gate runs - close the page (or stop the" >&2
-            echo "            polling tab) and re-run; the cache-read/back-to-source rows are not comparable otherwise." >&2
+            echo "            someone is browsing while this gate runs - close the page (or stop the polling tab)" >&2
+            echo "            and re-run; the cache-read/back-to-source rows and the P95 samples are not comparable otherwise." >&2
         }
         return 1
     fi
@@ -1082,11 +1093,11 @@ perf_traffic() {
     # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
     # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
     # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.
-    if ! no_foreign_traffic; then
+    if ! no_foreign_traffic "the phases"; then
         fail "perf traffic: the run is not quiet - see the line above"
         return 1
     fi
-    step "perf traffic: ${PERF_SILENCE_WINDOW_S:-5}s silence window passed, no other reader on $PERF_SLOTS_PATTERN"
+    step "perf traffic: ${PERF_SILENCE_WINDOW_S:-5}s silence window passed, no other reader on any of the ${#PERF_PROBES[@]} probed reads"
     if ! overview_cache_quiet; then
         fail "perf traffic: the public board is not remain-cache-quiet - see the line above; a back-to-source row is only worth reading when nothing re-warms the cache behind the probes"
         return 1
@@ -1138,6 +1149,18 @@ perf_traffic() {
                 # immediately before it fires. One clear for the whole phase would only make the first
                 # read per room go back to the database and would then label the remaining ~14 hits as
                 # cold too.
+                # A second window here, in the middle of the run: the one above only proves the page was
+                # closed when the phase started. "Someone opened a room page between the two halves" is
+                # exactly the case that used to make the cold row quietly become a warm one, and the
+                # warm/cold pair is the number this whole burst exists to produce.
+                # No false alarm from our own warm burst: `burst` waits for every curl, and the first
+                # scrape lands at least two docker execs (cnt1) after the last response, so the requests
+                # we just fired are already inside the baseline.
+                if ! no_foreign_traffic "the back-to-source phase"; then
+                    fail "perf traffic: the run stopped being quiet mid-burst - see the line above"
+                    return 1
+                fi
+                step "perf traffic: still quiet after the cache-read phase, so the back-to-source row starts from an empty cache by our own doing"
                 burst "$tpl" "$((n - half))" cold clear-batch || {
                     fail "perf traffic: the remain cache was not empty in front of the cold reads, so they would have measured a warm read"
                     return 1

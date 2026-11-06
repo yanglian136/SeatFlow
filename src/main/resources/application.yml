@@ -137,4 +137,10 @@ seatflow:
     # The public board sweeps every room's today slots; the login page polls it every 30 s per tab.
     # One shared snapshot turns "rooms x tabs" sweeps into one per window. The price is the stated
     # staleness: the board may be up to this many seconds old. 0 disables the cache (integration).
-    snapshot-seconds: ${OVERVIEW_SNAPSHOT_SECONDS:5}
+    #
+    # The window has to be strictly longer than the 30 s poll below, or it folds nothing for the
+    # single tab that is the usual reader: at 5 s the snapshot had already expired when the next poll
+    # landed, and the deployed numbers said so (546 builds against 24 hits, and those hits were the
+    # overlapping requests). 35 s builds once per two polls and serves a value at most 35 s old.
+    # scripts/check-board-cadence.sh keeps this inside (poll, 2 x poll] as a poll interval changes.
+    snapshot-seconds: ${OVERVIEW_SNAPSHOT_SECONDS:35}

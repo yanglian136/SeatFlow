@@ -86,6 +86,12 @@ async function signOut(): Promise<void> {
   await router.replace('/m/login')
 }
 
+// Read together with BOARD_POLL_MS in views/mobile/MobileLoginView.vue (30 s), and checked against
+// the server's snapshot window by scripts/check-board-cadence.sh. This one is the slower reader: a
+// 35 s window folds nothing for a 60 s period, so an inner page pays one sweep per minute - the
+// login page, where every visitor sits, is the one the shared snapshot is sized for.
+const BOARD_POLL_MS = 60_000
+
 onMounted(() => {
   void refreshUnread()
   void syncProfile()
@@ -94,7 +100,7 @@ onMounted(() => {
   stopPolling = startVisibleInterval(() => {
     void refreshUnread()
     void refreshOverview()
-  }, 60000)
+  }, BOARD_POLL_MS)
 })
 
 onBeforeUnmount(() => stopPolling?.())

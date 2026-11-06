@@ -28,7 +28,7 @@ public class PublicOverviewService {
     public PublicOverviewService(RoomService roomService,
                                  SlotService slotService,
                                  MeterRegistry meterRegistry,
-                                 @Value("${seatflow.overview.snapshot-seconds:5}") long snapshotSeconds) {
+                                 @Value("${seatflow.overview.snapshot-seconds:35}") long snapshotSeconds) {
         this.roomService = roomService;
         this.slotService = slotService;
         this.snapshot = new TimedSnapshot<>(snapshotSeconds);

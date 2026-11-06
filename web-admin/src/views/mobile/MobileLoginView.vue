@@ -27,6 +27,11 @@ const updatedAt = ref('')
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
+// scripts/check-board-cadence.sh reads this name: the server's shared snapshot window has to be
+// longer than it, otherwise the window expires between two polls and the tab pays for a full sweep
+// every time anyway.
+const BOARD_POLL_MS = 30_000
+
 const dateText = computed(() => {
   if (!overview.value) {
     return ''
@@ -75,10 +80,13 @@ function tick(): void {
 
 async function loadOverview(): Promise<void> {
   try {
-    overview.value = await fetchPublicOverview()
+    const data = await fetchPublicOverview()
+    overview.value = data
     overviewFailed.value = false
-    const d = new Date()
-    updatedAt.value = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+    // When the snapshot behind the board was built, not when this tab asked. The two differ for any
+    // request the shared window answers, and a stamp that moved every poll would claim a freshness
+    // the response does not have.
+    updatedAt.value = (data.serverTime.split(/[T ]/)[1] ?? '').slice(0, 8)
   } catch {
     overviewFailed.value = overview.value === null
   }
@@ -129,9 +137,9 @@ onMounted(() => {
   // Both of these are display clocks: a hidden tab has nobody to show them to, and coming back
   // fires immediately, so nothing is ever displayed late.
   stopClockTick = startVisibleInterval(tick, 1000)
-  // 30 seconds, but only while this tab is visible: a background tab polling the board sweeps every
-  // room for a page nobody is reading.
-  stopBoardPolling = startVisibleInterval(() => void loadOverview(), 30000)
+  // The board, but only while this tab is visible: a background tab polling it sweeps every room for
+  // a page nobody is reading.
+  stopBoardPolling = startVisibleInterval(() => void loadOverview(), BOARD_POLL_MS)
 })
 
 onBeforeUnmount(() => {
@@ -189,8 +197,6 @@ onBeforeUnmount(() => {
             <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
           </div>
         </div>
-
-        <footer class="gate-live-foot">余量每 30 秒刷新</footer>
       </section>
 
       <section class="gate-form">
@@ -418,11 +424,6 @@ onBeforeUnmount(() => {
   color: var(--sf-faint);
   font-size: 12px;
   text-align: center;
-}
-
-.gate-live-foot {
-  color: var(--sf-faint);
-  font-size: 11px;
 }
 
 .gate-form {

@@ -17,7 +17,7 @@ import {
   User
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
-import { startVisibleInterval } from '@/utils/visibility'
+import { startWallClock } from '@/utils/visibility'
 import { revokeSession } from '@/api/auth'
 
 interface MenuItem {
@@ -76,9 +76,10 @@ const dateText = computed(() => {
 })
 
 onMounted(() => {
-  // Behaviour change worth knowing for anyone who leaves this as a "duty board" in a background
-  // tab: the clock stops while hidden and jumps to the real time the moment the tab is shown again.
-  stopClockTick = startVisibleInterval(() => {
+  // The header clock shows the real time and calls no endpoint, so it is the exception to the
+  // hidden-tab rule: an admin leaving this layout open as a duty board would otherwise see the clock
+  // freeze and have to click back into the tab to trust it.
+  stopClockTick = startWallClock(() => {
     now.value = new Date()
   }, 1000)
 })

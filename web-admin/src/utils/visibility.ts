@@ -36,3 +36,14 @@ export function startVisibleInterval(fn: () => void, ms: number): () => void {
     document.removeEventListener('visibilitychange', onVisibility)
   }
 }
+
+// A wall clock is the one timer that must keep running in a background tab: it asks the server for
+// nothing, and the page left open as a duty board is read precisely by someone glancing at it from
+// behind another window. Data polling stops when hidden; a display of real time does not. Both live
+// here so `window.setInterval` never appears in a view.
+export function startWallClock(fn: () => void, ms: number): () => void {
+  const timer = window.setInterval(fn, ms)
+  return (): void => {
+    window.clearInterval(timer)
+  }
+}

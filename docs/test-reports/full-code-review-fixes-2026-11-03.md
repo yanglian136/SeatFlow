@@ -1361,3 +1361,118 @@ clockAfterReturning         18:00:28  = hostClock 18:00:28（切回即对齐，�
   perf artifact set                  PASS   4s
 RELEASE VERIFY: PASS  (total 557s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
 ```
+
+---
+
+## 44. 看板快照窗口按轮询周期校准；静默窗口铺满四条读并跑两次；墙钟不再停摆（2026-11-06）
+
+### 1. 我上一轮给的"25 秒"是一个没算过的数
+
+原话是"把窗口拉到 25 秒能让前台每次轮询基本命中快照，代价是看板最多旧 25 秒"。执行前把判定读了两遍：`TimedSnapshot.isFresh` 用的是**请求到达时** `age < window`，而登录页的周期是 30 秒 —— 窗口 ≤ 周期时每次轮询到达时快照都已经过期，**25 秒折到的次数是 0**。真正的关系是：
+
+```
+构建周期 = 轮询周期 × ⌈窗口 / 轮询周期⌉        命中条件 = 窗口 > 轮询周期
+```
+
+所以"要么不省，要么就得接受旧过一个周期"。上一轮我自己也写了"要省单标签页只能加大窗口"，方向对，但"加到多少"是我没算过的一句话。
+
+现网证据不是推的：门禁重部署之前那台容器已经连续跑了 3 小时，`seatflow_overview_snapshot_loads=546 / _hits=24`（4%），而那 24 次全是时间上重叠的请求（冒烟自己的 `overview_cache_quiet`、我做实验时的并发），登录页每 30 秒那一发从来没进过命中。
+
+按这个算术取**能生效的最小窗口 35 秒**（30 秒 + 5 秒抖动余量）。**这比批准的 25 秒旧 10 秒**，所以写在 README、需求文档和这里三处，`OVERVIEW_SNAPSHOT_SECONDS=5` 一键退回、`=0` 彻底关闭。
+
+### 2. 折叠实测：7 次 30 秒轮询 = 4 次构建 + 3 次共享
+
+`bash` 每 30 秒打一次 `/api/public/overview`（页面的定时器就是这个 GET），前后各读一次两个 gauge：
+
+```
+before: loads=2 hits=0
+poll 1  18:42:05  serverTime=2026-11-06 18:42:05     ← 构建
+poll 2  18:42:36  serverTime=2026-11-06 18:42:05     ← 共享（age 31 < 35）
+poll 3  18:43:07  serverTime=2026-11-06 18:43:07     ← 构建
+poll 4  18:43:39  serverTime=2026-11-06 18:43:07     ← 共享
+poll 5  18:44:10  serverTime=2026-11-06 18:44:09     ← 构建
+poll 6  18:44:41  serverTime=2026-11-06 18:44:09     ← 共享
+poll 7  18:45:12  serverTime=2026-11-06 18:45:11     ← 构建
+after:  loads=6 hits=3
+delta:  builds=4 served-from-snapshot=3 of 7 polls
+```
+
+`serverTime` 是快照自己的生成时间，所以折叠这件事直接印在响应体里，不用信 gauge。实测轮询间隔是 31~32 秒（TLS 握手 + curl 启动的开销），窗口 35 秒正好包住；这条余量以后要是被抖动吃掉，检查会由 §4 那条静态规则提醒。
+
+同一件事钉成单测 `TimedSnapshotTest#aWindowShorterThanThePollPeriodFoldsNothing`：7 次间隔 30 秒的请求，窗口 5 → **7 次构建**、窗口 25 → **7 次构建**（就是我提错的那个值）、窗口 35 → **4 次构建**。用例数 49 → **50**。
+
+### 3. 窗口和周期配错了不会有任何红灯，所以升级为静态检查
+
+新增 `scripts/check-board-cadence.sh`（挂在 `verify-release.sh` 静态阶段）：前端轮询周期取自 `BOARD_POLL_MS` 具名常量（`MobileLoginView` 30 秒、`MobileShell` 60 秒），服务端窗口取自 `application.yml` 的 `${OVERVIEW_SNAPSHOT_SECONDS:N}` 默认值，要求落在 `(P, 2P]`——`≤ P` 判红（缓存白设还要付新鲜度），`> 2P` 判红（页面问得比数据能变的次数还多，等于假装实时），另外断言集成 profile 仍是 0。
+
+五条反例在私有副本（`D:/_tools/cadence-counterfactual`）各实测退出 1：窗口 5、**窗口 25**、窗口 120、`BOARD_POLL_MS` 改名（检查看不见前端那一侧）、集成 profile 忘了设回 0。第三条输出的是 `more than twice the 30 s poll`，第四条同时报两条（客户端读不到 + 无法判定），不会静默通过。
+
+### 4. 静默窗口：四条 uri、两次
+
+`no_foreign_traffic` 原先只把 `http_server_requests_seconds_count{uri="/api/rooms/{id}/slots"}` 的增量当判据，另外三种被测读（`/api/users/me`、`/api/reservations/my`、`/api/notifications/my`）被人混进来是不会有任何反应的——它们不动余量缓存，但会混进快照比对的同一批 P95 样本。现在按 `lib-perf-uris.sh` 声明的每条模式分别算增量（同一次抓取拆开统计，不额外抓取；整轮多两次 `docker exec` + 5 秒），并且**在回源段之前再跑一次**：第一次只能证明阶段开始时页面是关着的，而"中途有人打开房间页"正是让回源那一行悄悄变成热读的那件事。
+
+顺带把重复的抓取收进 `prom_scrape`，并删掉早已没人调用的 `remain_counter`（单数那个）。
+
+反例一次同时证明两件事——第一次窗口先过，然后对 `/api/notifications/my`（旧检查根本没看的那条）每秒读一次：
+
+```
+[smoke] perf traffic: 5s silence window passed, no other reader on any of the 4 probed reads
+perf traffic: 5 request(s) to /api/notifications/my arrived during the 5s silence window before the back-to-source phase
+[smoke] FAIL: perf traffic: the run stopped being quiet mid-burst - see the line above
+SMOKE FAIL (1 step(s) failed)   rc=1
+```
+
+四条模式的计数先在现网指标上单独验过（`196 / 449 / 182 / 236`），避免重犯上一轮"注入落在空路径上、反例是假的"那个错。
+
+### 5. 值班看板那条：墙钟不是轮询
+
+`utils/visibility.ts` 新增 `startWallClock(fn, ms)`，管理端表头时钟改走它——它一个请求都不发，而把它当值班看板挂在后台的人要的就是抬眼看到真实时间。裸 `window.setInterval` 仍然只在 `visibility.ts` 里（两处：`startVisibleInterval` 与 `startWallClock`）。
+
+CDP 实测（这次走**真实登录**：验证码从容器 Redis 读，原生 setter + `input` 事件填三格；先前用注入 sessionStorage 的脚手架被路由守卫判成非管理员并 `logout()` 清掉了会话，`/dashboard` 直接弹回 `/login`，那条路径不可信）：
+
+```
+visibleTicked              true      19:13:38 -> 19:13:42
+hiddenFlagWhenBackgrounded true      document.hidden 真的翻转（第二个标签页抢前台）
+whileHidden                19:13:44 -> 19:13:49 -> 19:13:54      stillTickingWhileHidden=true
+driftAgainstHostSeconds    1         hostClock 19:13:55
+```
+
+登录页那几个 1 秒时钟仍然跟着可见性走（没人把登录页挂着当值班板），数据轮询那一侧的省法见 §2 与上一条。
+
+### 6. 又数错了一次：6 个文件、7 个定时器
+
+上一轮我写"6 个定时器"，逐行数实际是 **6 个文件里的 7 个**——`MobileLoginView` 一个文件挂了 1 秒时钟和 30 秒看板两个。现在 6 个走 `startVisibleInterval`、1 个（管理端墙钟）走 `startWallClock`。
+
+**同一轮里刚写下"报数量之前先 grep"，同一轮又犯了一次**，原因是我按"文件"的心智模型数的，grep 输出看了却没逐条点。规则要更硬一点：**报数量必须把逐条清单一起打出来**，让人能复核，而不是只报一个总数。
+
+### 7. 看板"更新于"改成响应里真的有的那个数
+
+`updatedAt` 原先取 `new Date()`（本页发请求的时刻），折叠之后必然与数据年龄不符——继续显示它等于宣称响应里并没有的新鲜度。现在显示 `serverTime`（快照生成时刻），并删掉页脚那句"余量每 30 秒刷新"：它把前端周期抄进文案，正是这次漂移的来源。
+
+CDP 实测（1280×900，`/m/login`）：
+
+```
+A 18:45:42  更新于 18:45:11   ← 显示的是 31 秒前那次构建
+B 18:46:17  更新于 18:46:11
+C 18:46:52  更新于 18:46:11   ← 18:46:41 那次请求被折叠，页面如实显示同一个生成时间
+overview requests seen: 18:45:41 / 18:46:11 / 18:46:41   （30 秒周期没动）
+footers: 0   gate-stat/nextSlot/DayAxis 轴刻度均正常渲染，截图复核无空洞
+```
+
+### 8. 门禁
+
+```
+  static checks (secrets + compose)  PASS  34s   ← 新增 check-board-cadence.sh
+  unit tests                         PASS  44s [50 tests]
+  integration tests + gate           PASS 142s [34 tests]
+  image build                        PASS  80s
+  deploy + health                    PASS  72s [lane=cold]
+  published ports                    PASS   3s
+  container smoke                    PASS 211s   ← 两次静默窗口
+  perf snapshot (P95 budgets)        PASS  28s [lane=cold]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 622s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+比上一轮 557s 多 65s：静默窗口第二次约 +7s，其余是 cold 车道那轮的镜像重建与部署等待（80s / 72s，上一轮 54s / 48s）。§41 里"默认 5 秒"那句已被本节取代。
+
