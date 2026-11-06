@@ -48,6 +48,17 @@ public class SlotService {
 
     @Transactional(readOnly = true)
     public RoomSlotsResponse query(Long roomId, LocalDate date, boolean admin) {
+        return query(roomId, date, admin, true);
+    }
+
+    /**
+     * useRemainCache=false answers straight from the time_slot row and touches Redis zero times.
+     * The public board wants that: it loops every room, so the cached read turned one page poll into
+     * "one MGET plus a SET NX per slot" every 30 seconds per open tab, and every room's remain cache
+     * back to warm - which is what made a cold-read measurement impossible to take.
+     */
+    @Transactional(readOnly = true)
+    public RoomSlotsResponse query(Long roomId, LocalDate date, boolean admin, boolean useRemainCache) {
         Room room = roomMapper.selectById(roomId);
         if (room == null || (!admin && !Integer.valueOf(1).equals(room.getStatus()))) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
@@ -61,7 +72,7 @@ public class SlotService {
                 .eq(TimeSlot::getRoomId, roomId)
                 .eq(TimeSlot::getSlotDate, date)
                 .orderByAsc(TimeSlot::getStartTime));
-        Map<Long, Integer> remaining = slotRemainCache.getRemaining(slots);
+        Map<Long, Integer> remaining = useRemainCache ? slotRemainCache.getRemaining(slots) : Map.of();
         LocalDateTime now = LocalDateTime.now(ZONE);
         List<SlotResponse> responses = slots.stream()
                 .map(slot -> toResponse(room, slot, remaining.getOrDefault(slot.getId(), slot.getRemaining()), now))

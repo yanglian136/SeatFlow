@@ -43,6 +43,9 @@ SCHEMA="src/main/resources/db/schema.sql"
 APP_YML="src/main/resources/application.yml"
 DB_NAME="seatflow"
 DB_APP_USER="seatflow"
+# status answers in three states; these two carry what it found so the exit code can be decided once.
+EP_UNREACHABLE=0
+DB_VERDICT=""
 
 ACTION="${1:-status}"
 
@@ -194,6 +197,7 @@ host_db_probe() {
     fi
     printf '%s:%s -> ' "$host" "$port"
     verdict="$(db_probe_endpoint "$file" "$host" "$port" "$DB_APP_USER" "$DB_NAME")"
+    DB_VERDICT="$verdict"
     case "$verdict" in
         answering) echo 'answering as the app user' ;;
         recovering) echo 'LISTENING but not answering - probably still in crash recovery; wait, do NOT kill mysqld' ;;
@@ -372,6 +376,19 @@ EOF
         printf 'IDE endpoint -> %s\n' "$(endpoint_state)"
         printf 'IDE redis    -> '; redis_endpoint_report
         printf 'host database -> '; host_db_probe
+        # Three-way exit, the same verdicts verify-release.sh gates on (lib-db-probe.sh): a port held
+        # by a database in crash recovery is not a stopped database, and reading it as one is how
+        # someone kills a recoverable mysqld. So it gets its own code and its own words.
+        case "${DB_VERDICT:-}" in
+            recovering)
+                {
+                    echo "dev-offline: the endpoint's MySQL holds the port but answers no query (exit 2)." >&2
+                    echo "           Most likely InnoDB is still recovering: wait, and re-run status until" >&2
+                    echo "           it reads 'answering as the app user'. Do NOT kill mysqld to 'clear' it." >&2
+                } >&2
+                exit 2
+                ;;
+        esac
         [ "${EP_UNREACHABLE:-0}" -eq 0 ] || exit 1
         ;;
     *)

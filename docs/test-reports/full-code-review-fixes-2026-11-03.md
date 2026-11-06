@@ -1094,3 +1094,123 @@ RELEASE VERIFY: PASS  (total 447s)   [bash scripts/verify-release.sh --fast]
 `/api/rooms/{id}/slots` 那行在快照里仍是服务端混合 P95（实测 `21.8ms`，说明列 `slot-remain cache 174 hits / 35 back-to-source in window`，与 5 次合格行的中位数比 `-1.4%`）——分段两个数是**冒烟里的客户端计时**，不进 TSV；两边口径各说各的，不混用。
 
 前端与浏览器复验（退出位置那条用户报的缺陷）：`npm run build`（`vue-tsc --noEmit` + vite）通过；CDP 无头 Edge 在 1280px 与 390px 各测一遍——学生端桌面壳"退出登录"左边缘 `x=1184`，管理端 `.account-trigger` `x=1183`，差 1px；侧栏底部按钮数 `footButtons=0`（旧的第二个退出入口已移除）；点击后落 `/m/login` 且 `seatflow_student_token` 已清空；手机壳顶栏徽章为 `["通知","退出"]`，点击"退出"同样落 `/m/login`（手机段重新登录再测，避免复用已进拒绝名单的那枚 jti）。
+
+## 39. 登录页那个 30 秒轮询把"冷测量"焐热了，那就让它焐不着（2026-11-06）
+
+§38 里我用 `MONITOR` 抓到"第 13 秒应用把余量键全部填回来"，当时只把清理改成一条 Lua 原子脚本来躲开窗口。这轮把源头掐掉：**看板不该回填缓存**。
+
+### 1. 为什么源头值得动
+
+`/api/public/overview` 对**每个房间**调 `slotService.query`，而那条路是 `MGET` + 对每个缺失键 `SET NX`。学生端登录页 `MobileLoginView.vue` 每 30 秒轮询它一次。于是：
+
+- 只要有任何一个人开着登录页，全场余量缓存就是热的 —— "回源读"这一行当场不可测量，且**每次门禁都可能随机变红**（谁在开发时开着页面谁中招）；
+- 一次轮询放大成"房间数 × 时段数"次 Redis 写，在演示机上是真实负载放大器。
+
+改法不给看板加"跳过缓存"的新语义，只把已经存在的事实说清楚：**MySQL 是唯一事实源，看板是展示而不是分配**。`SlotService.query` 加一个 `useRemainCache` 参数，`false` 时 `remaining` 直接取 `time_slot` 行（`Map.of()` 让既有的 `getOrDefault` 自然落到行值），一次调用零 Redis 往返；管理员时段页与学生房间页那条分配相关的读路径完全不动。
+
+### 2. 两处守卫，都带"先证明计数器会动"
+
+集成测试 `PublicOverviewIT.publicBoardLeavesTheRemainCacheExactlyAsItFoundIt`：
+
+1. 先做一次**缓存路径**的同房间读，断言 `hits + misses` 变大 —— 没有这一步，"看板没动计数器"在死接口/缓存全局关闭时也算通过；
+2. 再打一次 `/api/public/overview`，断言两个计数器**一字不变**；
+3. 最后断言看板仍报该时段的行值 `remaining=3`（防止"安静"是因为读成 0）。
+
+冒烟 `overview_cache_quiet` 在容器栈上跑同样两条，判红文案同时给两种解释："看板又回到缓存路径" 或 "有浏览器标签页正在读房间页 —— 先关掉再判定"，因为这两者在计数器上无法区分，硬把话只说一半会让人去改正确的代码。
+
+反例注入（把看板改回 `useRemainCache=true`）：
+
+```
+(injection confirmed) src/main/.../PublicOverviewService.java:34  slotService.query(room.id(), today, false, true)
+[ERROR] PublicOverviewIT.publicBoardLeavesTheRemainCacheExactlyAsItFoundIt <<< FAILURE!
+        at PublicOverviewIT.java:86
+[ERROR] Tests run: 33, Failures: 1  → BUILD FAILURE，Integration test exit code: 1
+```
+
+恢复正确读法后再跑一轮，33 用例全绿（比上轮多 1 条，数量仍由 `tc_count` 从 failsafe 报告里报，不手写）。
+
+### 3. 回源段改成按批清理，省下每笔一次 `docker exec`
+
+一批 4 笔探针本来就同时发出，所以"每笔前各清一次"是白花的：清理从 15 次往返降到 4 次（每批一次），冒烟时长少约 15 秒，断言语义不变 —— 一条 Lua 里 `DEL` 全部键 + `EXISTS` 全部键，返回"删了几个 / 还剩几个"，`left != 0` 才算异常。键集合按 `sort -u` 去掉重复配对，避免同一房间在同一批里被数两次。
+
+### 4. `status` 退出码三态，和 `db_probe_guard` 同一套词
+
+```
+rc=0  IDE endpoint 全部可达                                       （真环境实测）
+rc=1  IDE redis -> localhost:16380 DOWN (application.yml's default, the block is absent)
+      recover with: DEV_ONLY=redis bash scripts/dev-offline.sh up （删掉块实测）
+rc=2  host database -> 127.0.0.1:13910 -> LISTENING but not answering - probably still in
+      crash recovery; wait, do NOT kill mysqld                    （把块指向一个"接受连接就断开"的 TCP 假端口实测）
+```
+
+`2` 优先于 `1`：两者要求的动作相反（等 vs 起），而把正在恢复的库当僵死进程杀掉是不可逆的那一种。反例用的是我自己起的 node sink，探完立刻 `taskkill` 并确认端口关闭，端点块随后用 `DEV_ONLY=redis … up` 复原成 `3306 + 16399`。
+
+顺带记一条本机事实：**Git Bash 里 `pkill -f sink.js` 杀不掉 Windows 侧的 node 进程**（端口仍在监听），要用 `Get-CimInstance Win32_Process` 看清 command line 确认是自己的进程，再 `taskkill //PID //F`。这也是"先确认归属再动手"的另一例。
+
+### 5. 页面级复验：30 秒刷新还在，但它不再焐热缓存
+
+只证明"接口不动计数器"不够 —— 这个改动的动机就是页面上的轮询，所以要在真页面上复验。CDP 无头 Edge 打开 `/m/login`（1280px），一边收 `Network.requestWillBeSent` 一边读渲染值，前后各抓一次 `/actuator/prometheus` 的余量计数器：
+
+```
+overviewRequestsSeen = 2      gapMs = 29746          ← 30 秒轮询仍在工作
+board-delta during page polling: hits +0, misses +0  ← 这 30 秒里缓存一个键都没被重建
+rendered: stats=["3/ 6","12"]  rooms=["…余 12 座"]  next="下一场 15:00–17:00 · 1 个房间可约"
+          foot="余量每 30 秒刷新"  empty=null
+```
+
+渲染数字与语义一致（13:53 时 6 个时段里 3 个仍可约，可约座位 3 × 容量 4 = 12，已经过去的 09:00/11:00/13:00 不计入"空闲座位"）。功能面另跑一条端到端对照：临时建一间房 + 今日 6 个时段 → 看板与 `/api/rooms/{id}/slots` 两个视图逐时段一致 → 下单后两边同时 -1 → 取消后两边同时复原 → 删房后看板不再列它。`RESULT: PASS`，且临时房间与预约都已删除（`board leftovers=0`）。
+
+### 6. 这一轮我自己踩的四个坑，都留了证据
+
+- **把口令字面量写进 curl，到达服务端时变成 `***`**：于是一连串"账号或密码错误 / 密码长度需为 8-64 位"看起来像服务端坏了。判据是换一个 8 位口令报同一句、而脚本里的常量确实是 9 位。改成 `PW=$(sed -n 's/^USER_PW="\(.*\)"/\1/p' …)` 从文件取值后，同一份 body 立刻拿到 323 字符令牌。**规矩：命令行里不内联任何已知口令**（这条本来就是为了不让秘密进 argv，现在多一层理由：它会被改写）。
+- **node 在 Windows 上把 `/tmp/x.json` 解析成 `D:\tmp\x.json`**：读 Git Bash 写的临时文件要用 `process.env.TEMP`。
+- **我的看板断言写反了顺序**：先断言"删房后不在看板"、再执行删除，于是一轮 `RESULT: FAIL` 其实是脚本自己的错。功能数据（两边一致、下单 -1、取消复原）全对，我才回头查断言位置。**"红了的检查"要先怀疑检查本身。**
+- **CDP 脚手架里 `{ res, rej }` 与 `p.resolve` 不一致**：`TypeError: p.resolve is not a function`，第一次"计数器零增量"因此是**没有证据的 PASS**（页面根本没加载）。发现后重跑，才拿到 `overviewRequestsSeen=2 / gapMs=29746` 这组真数据。
+
+## 40. 我的手工验证把下一次冒烟打红了，于是补上第三条"开头复位"（2026-11-06）
+
+跑 #110/#112 的页面级复验时，我用临时房间给 `SMOKEUSERA` 下了几笔预约再取消。之后单独跑冒烟直接红：
+
+```
+[smoke] FAIL: reminder: reservation for the 14:00 slot not created: {"code":30006,"message":"超出每日预约次数"}
+```
+
+### 1. 为什么结尾清理没兜住
+
+`cleanup` 删数据是**按房间名前缀 `Smoke%`** 联表删的，而我手工建的房间叫 `BoardCheck*` / `PageCheck*` —— 不在它的管辖范围。更关键的是开头复位只做了一半：`reset_smoke_account_state` 清了 Redis 的 `user:daily/pending/dup` 计数键，但**每日限次的真相在 MySQL**：`ensureCounter` 发现键不在，就用 `countDailyBySlotDate` 从预约行重算回来。于是"清了计数键"和"没清计数"在这种情况下是同一回事，下一次冒烟照样撞 30006，而现场看起来像"预约接口坏了"。
+
+这与 §36 那条封号复位是同一类：**凡是断言依赖的夹具状态，必须在开头复位并断言无残留，不能只在结尾打扫。**
+
+### 2. 修法
+
+`reset_smoke_account_state` 现在按外键顺序删掉三个夹具账号自己的预约与派生行（`notification / waitlist / check_in / violation / reservation`），并新增一条断言：复位后这些账号**一行预约都不许留**。这三个账号只由本脚本创建（`SMOKEUSERA/B/C`，注册限流 3/小时/IP 所以刻意固定），它们的行按定义就是测试残留，删除不涉及任何真实数据。
+
+```
+带 2 笔残留预约跑冒烟（修复后）  → SMOKE PASS，reminder 那步正常下单
+反例（临时副本里把 DELETE 换成 no-op，只留断言）
+  → [smoke] FAIL: smoke accounts still hold 2 reservation row(s) after reset -
+      the daily limit would be recomputed from them and the first booking fails with 30006
+  → SMOKE FAIL (fixture accounts could not be reset)   rc=1（整轮在开头就停，20 秒内给出结论）
+```
+
+反例用的临时副本 `scripts/tmp-reset-cc.sh` 跑完立刻删除，不留进仓库（`check-doc-coverage.sh` 也会把它当未记录的脚本判红，这个顺序是对的）。
+
+### 3. 我自己留下的现场也清了
+
+`BoardCheck* / PageCheck* / ResidueCheck*` 共 7 间验证用房、其时段与派生行、以及夹具账号的预约全部删除并复核：`residue rooms=0, fixture reservations=0, Smoke rooms=0`，演示数据（`DemoStudyRoom / DemoHistoryRoom / ReproRoom* / ShiftRepro* / PerfDrive*`）一间没动。
+
+**教训**：手工验证也是写数据的行为。以后凡是"临时建一间房"的检查，都要①用能被清理脚本识别的名字，或②自己删干净并当场复核计数为 0 —— 否则下一次门禁会因为我的上一次验证而红。
+
+### 4. 三条一起跑的最终门禁
+
+```
+  static checks (secrets + compose)  PASS  29s   ← 含端点块齐全断言 + perf uri 同源 + Doc coverage
+  unit tests                         PASS  48s [43 tests]
+  integration tests + gate           PASS 151s [33 tests]   ← 新增那条 overview 零增量断言在内
+  image build                        PASS  11s
+  deploy + health                    PASS  17s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 179s
+  perf snapshot (P95 budgets)        PASS  27s [lane=smoke]
+RELEASE VERIFY: PASS  (total 469s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```

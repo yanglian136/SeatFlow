@@ -855,13 +855,19 @@ remain_counters() {
     ' <<<"$body"
 }
 
-clear_probe_cache() {
-    # clear_probe_cache <probe-index> -> how many remain keys were removed, rc 1 if any survived.
+clear_batch_cache() {
+    # clear_batch_cache <probe-index>... -> how many remain keys were removed, rc 1 if any survived.
+    # One round trip per batch of four instead of one per probe: the batch fires together, so all four
+    # reads see the same empty cache, and the per-probe version cost ~15 extra docker execs (~15s)
+    # every run for no extra certainty.
     # DEL and EXISTS live in one Lua script because Redis runs a script without interleaving another
-    # client: the previous shell loop deleted key by key, which left a window of ~40s (one docker exec
-    # per key) in which any other reader repopulated the cache and the verification failed for a
-    # reason that was not a bug. The student login page alone re-warms every room every 30s.
-    local keys="${PAIR_KEYS[$(probe_slot "$1")]}" cnt=0 sid res del rem
+    # client: deleting key by key from the shell left a window of ~40s in which any other reader
+    # repopulated the cache and the verification failed for a reason that was not a bug.
+    local k keys="" sid cnt=0 res del rem
+    for k in "$@"; do
+        keys="$keys ${PAIR_KEYS[$(probe_slot "$k")]}"
+    done
+    keys="$(printf '%s\n' $keys | sort -u | tr '\n' ' ')"
     for sid in $keys; do
         cnt=$((cnt + 1))
     done
@@ -882,24 +888,29 @@ clear_probe_cache() {
 }
 
 burst() {
-    # burst <template> <count> <label> [clear-each] -> fire <count> probes 4 at a time, appending the
+    # burst <template> <count> <label> [clear-batch] -> fire <count> probes 4 at a time, appending the
     # HTTP status to $PERF_CODES and "<label> <seconds>" to $PERF_TIMES. Globals rather than stdout
     # because this is called from a loop whose members run in the background.
-    # clear-each empties this probe's own room/date from the remain cache immediately before its
-    # request, so every sample of that phase is a read that had to go back to the database. The clear
-    # runs in the parent, between the batch spawns, so a failure stops the burst instead of vanishing
+    # clear-batch empties every room/date this batch is about to read, in one atomic round trip,
+    # before any of its requests go out - so every sample of that phase is a read that had to go back
+    # to the database. The clear runs in the parent, so a failure stops the burst instead of vanishing
     # into a background subshell whose exit code nobody reads.
-    local tpl="$1" count="$2" label="$3" mode="${4:-}" left="$2" i rendered line removed
+    local tpl="$1" count="$2" label="$3" mode="${4:-}" left="$2" i k idxs rendered line removed
+    local -a batch=()
     while [ "$left" -gt 0 ]; do
+        batch=()
         for i in 1 2 3 4; do
             [ "$left" -gt 0 ] || break
             left=$((left - 1))
-            if [ "$mode" = "clear-each" ]; then
-                removed="$(clear_probe_cache "$PERF_INDEX")" || return 1
-                CLEARED_KEYS=$((CLEARED_KEYS + removed))
-            fi
-            rendered="$(render_probe_path "$tpl" "$PERF_INDEX")" || return 1
+            batch+=("$PERF_INDEX")
             PERF_INDEX=$((PERF_INDEX + 1))
+        done
+        if [ "$mode" = "clear-batch" ]; then
+            removed="$(clear_batch_cache "${batch[@]}")" || return 1
+            CLEARED_KEYS=$((CLEARED_KEYS + removed))
+        fi
+        for k in "${batch[@]}"; do
+            rendered="$(render_probe_path "$tpl" "$k")" || return 1
             {
                 line="$($CURL -o /dev/null -s -w '%{http_code} %{time_total}' "$API$rendered" \
                     -H "Authorization: Bearer $TOK_A")"
@@ -926,6 +937,47 @@ remain_counter() {
             ;;
     esac
     printf '%s' "$value"
+}
+
+overview_cache_quiet() {
+    # One /api/public/overview call must leave both remain-cache counters exactly where it found them.
+    # The board loops every room and used to read them through the cached path, so a login page open
+    # for 30 seconds re-warmed the whole cache and a "back-to-source read" could not be measured at
+    # all. Checked right before the two phases, because a regression here breaks nothing else - it
+    # just turns the cold numbers back into warm ones, which is the failure mode being defended.
+    local pair code c0 c1 c2 h0 m0 h1 m1 h2 m2
+    pair="${ROOM_PAIRS[0]}"
+    c0="$(remain_counters)" || return 1
+    # A cached slots read of the same room first: if that cannot move a counter, the quiet check below
+    # would pass on a dead endpoint or a disabled cache and prove nothing.
+    code="$($CURL -o /dev/null -s -w '%{http_code}' "$API/rooms/${pair%% *}/slots?date=${pair##* }" \
+        -H "Authorization: Bearer $TOK_A")"
+    if [ "$code" != "200" ]; then
+        echo "perf traffic: the reference slots read answered $code, not 200" >&2
+        return 1
+    fi
+    c1="$(remain_counters)" || return 1
+    read -r h0 m0 <<<"$c0"
+    read -r h1 m1 <<<"$c1"
+    if [ "$((h1 + m1))" -le "$((h0 + m0))" ]; then
+        echo "perf traffic: a cached slots read moved neither counter, so checking the board against them would prove nothing" >&2
+        return 1
+    fi
+    if ! $CURL -o /dev/null -s "$API/public/overview"; then
+        echo "perf traffic: /api/public/overview is not reachable" >&2
+        return 1
+    fi
+    c2="$(remain_counters)" || return 1
+    read -r h2 m2 <<<"$c2"
+    if [ "$h2" -ne "$h1" ] || [ "$m2" -ne "$m1" ]; then
+        {
+            echo "perf traffic: one /api/public/overview call moved the remain counters by $((h2 - h1)) hits / $((m2 - m1)) back-to-source reads" >&2
+            echo "            the only writers are slot reads, so either the board is back on the cached path, or a" >&2
+            echo "            browser tab read a room page during this check - close it and re-run before changing code." >&2
+        }
+        return 1
+    fi
+    return 0
 }
 
 phase_stat() {
@@ -994,6 +1046,11 @@ perf_traffic() {
     # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
     # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
     # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.
+    if ! overview_cache_quiet; then
+        fail "perf traffic: the public board is not remain-cache-quiet - see the line above; a back-to-source row is only worth reading when nothing re-warms the cache behind the probes"
+        return 1
+    fi
+    step "perf traffic: one /api/public/overview call left both remain-cache counters untouched (the board reads the time_slot row)"
     while IFS= read -r row; do
         [ -n "$row" ] && PERF_TPL+=("$row")
     done < <(perf_probe_paths)
@@ -1027,10 +1084,11 @@ perf_traffic() {
                     fail "perf traffic: the remain-cache counters are not readable mid-burst"
                     return 1
                 }
-                # Every cold probe clears its own room+date immediately before its request. One clear
-                # for the whole phase would only make the first read per room go back to the database
-                # and would then label the remaining ~14 hits as cold too.
-                burst "$tpl" "$((n - half))" cold clear-each || {
+                # Each batch of cold probes clears every room+date it is about to read, atomically and
+                # immediately before it fires. One clear for the whole phase would only make the first
+                # read per room go back to the database and would then label the remaining ~14 hits as
+                # cold too.
+                burst "$tpl" "$((n - half))" cold clear-batch || {
                     fail "perf traffic: the remain cache was not empty in front of the cold reads, so they would have measured a warm read"
                     return 1
                 }
@@ -1072,7 +1130,7 @@ perf_traffic() {
     cold_probes=$((n - half))
     expected_misses=$((cold_probes * SLOTS_PER_PAIR))
     step "perf traffic: slots cache-read $warm_stat ($warm_hits cache reads, $warm_misses went to the database)"
-    step "perf traffic: slots back-to-source read $cold_stat ($cold_misses uncached slot reads of ~$expected_misses, $CLEARED_KEYS keys deleted, one probe at a time)"
+    step "perf traffic: slots back-to-source read $cold_stat ($cold_misses uncached slot reads of ~$expected_misses, $CLEARED_KEYS keys deleted, one batch at a time)"
     if [ "$cold_misses" -lt "$cold_probes" ]; then
         fail "perf traffic: the cold phase counted only $cold_misses uncached slot reads over $cold_probes probes (~$expected_misses expected) - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label"
         return 1
@@ -1106,6 +1164,18 @@ reset_smoke_account_state() {
             [ -n "$k" ] && redis_cmd "del \"$k\"" >/dev/null
         done
         redis_cmd "del seatflow:user:pending:$uid" >/dev/null
+        # Deleting the Redis keys above is NOT enough on its own: the daily limit is counted from the
+        # reservation rows (ensureCounter recomputes with countDailyBySlotDate whenever the key is
+        # gone), so any row left behind - a manual verification, a demo, a smoke that died outside the
+        # 'Smoke%' room scope - makes the very next run fail with 30006 and it reads like a broken
+        # booking endpoint. These three accounts exist only for this script, so their rows are test
+        # residue by definition; drop them in foreign-key order.
+        mysql_sql "
+DELETE FROM notification WHERE user_id=$uid;
+DELETE FROM waitlist WHERE user_id=$uid;
+DELETE c FROM check_in c JOIN reservation r ON r.id=c.reservation_id WHERE r.user_id=$uid;
+DELETE FROM violation WHERE user_id=$uid;
+DELETE FROM reservation WHERE user_id=$uid;" >/dev/null
     done
     # A late cancel inside the free-cancel window records a violation, and three violations ban the
     # account for 7 days. Clearing the violation rows alone left `ban_until` set, which made the
@@ -1114,6 +1184,11 @@ reset_smoke_account_state() {
     left="$(mysql_sql "SELECT COUNT(*) FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C') AND (ban_until IS NOT NULL OR violation_count>0)")"
     if [ "${left:-0}" != "0" ]; then
         fail "smoke accounts still flagged after reset: $left row(s) banned or carrying violations"
+        return 1
+    fi
+    left="$(mysql_sql "SELECT COUNT(*) FROM reservation WHERE user_id IN (SELECT id FROM user WHERE student_no IN ('$USER_A','$USER_B','$USER_C'))")"
+    if [ "${left:-0}" != "0" ]; then
+        fail "smoke accounts still hold $left reservation row(s) after reset - the daily limit would be recomputed from them and the first booking fails with 30006"
         return 1
     fi
     return 0
@@ -1194,7 +1269,7 @@ done
 # without this the next gate reads like the reservation endpoint broke overnight. Failing here is
 # deliberate: every later assertion assumes an unflagged account.
 reset_smoke_account_state || { echo "SMOKE FAIL (fixture accounts could not be reset)"; exit 1; }
-step "smoke accounts' counters, violations and bans reset before the flows"
+step "smoke accounts' counters, violations, bans and leftover reservations reset before the flows"
 
 if admin_token; then
     TOK_A="$(register_and_login "$USER_A")" || TOK_A=""

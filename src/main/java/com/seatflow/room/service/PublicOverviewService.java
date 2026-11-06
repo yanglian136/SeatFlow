@@ -29,7 +29,9 @@ public class PublicOverviewService {
         int totalSlots = 0;
         int bookableSeats = 0;
         for (RoomResponse room : roomService.list(false, null)) {
-            RoomSlotsResponse slots = slotService.query(room.id(), today, false);
+            // The board is a display, not an allocation read: remaining comes from the row, and the
+            // Redis remain cache is left alone. See SlotService.query's useRemainCache.
+            RoomSlotsResponse slots = slotService.query(room.id(), today, false, false);
             rooms.add(new PublicOverviewResponse.RoomOverview(
                     room.id(), room.name(), room.location(),
                     room.openTime(), room.closeTime(), slots.slots()));

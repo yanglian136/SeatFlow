@@ -2,7 +2,10 @@ package com.seatflow.room;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.seatflow.reservation.ReservationTestSupport;
+import com.seatflow.room.service.SlotRemainCache;
+import com.seatflow.room.service.SlotService;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.LocalDate;
@@ -15,6 +18,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class PublicOverviewIT extends ReservationTestSupport {
+
+    @Autowired
+    private SlotService slotService;
+
+    @Autowired
+    private SlotRemainCache slotRemainCache;
 
     @Test
     void overviewIsReadableWithoutAnyTokenAndCountsTodaysSlots() throws Exception {
@@ -51,6 +60,41 @@ class PublicOverviewIT extends ReservationTestSupport {
         assertThat(room.path("slots").size()).isEqualTo(1);
         assertThat(room.path("slots").get(0).path("capacity").asInt()).isEqualTo(2);
         assertThat(room.path("slots").get(0).path("remaining").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void publicBoardLeavesTheRemainCacheExactlyAsItFoundIt() throws Exception {
+        String admin = adminToken();
+        String name = uniqueRoomName("IT-PUB-QUIET-");
+        long roomId = createRoom(admin, name);
+        LocalDate date = LocalDate.now(ZONE);
+        batchSlots(admin, roomId, date, LocalTime.of(8, 0), LocalTime.of(9, 0), 60, 3);
+
+        // First prove the counters watch this room at all: without this the "the board moved
+        // nothing" assertion below would also pass if the endpoint were dead or the cache were
+        // disabled everywhere.
+        long before = slotRemainCache.getHits() + slotRemainCache.getMisses();
+        slotService.query(roomId, date, false);
+        assertThat(slotRemainCache.getHits() + slotRemainCache.getMisses())
+                .as("the cached read of the same slots must move the counters")
+                .isGreaterThan(before);
+
+        long hits = slotRemainCache.getHits();
+        long misses = slotRemainCache.getMisses();
+
+        JsonNode data = json(mockMvc.perform(get("/api/public/overview")).andReturn()).path("data");
+        assertThat(slotRemainCache.getHits()).isEqualTo(hits);
+        assertThat(slotRemainCache.getMisses()).isEqualTo(misses);
+
+        // ...and the board is not quietly showing stale zeros: it reports the row's own remaining.
+        JsonNode room = null;
+        for (JsonNode node : data.path("rooms")) {
+            if (name.equals(node.path("name").asText())) {
+                room = node;
+            }
+        }
+        assertThat(room).isNotNull();
+        assertThat(room.path("slots").get(0).path("remaining").asInt()).isEqualTo(3);
     }
 
     @Test
