@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { studentLogin, studentRegister } from '@/api/student'
 import { fetchPublicOverview } from '@/api/public'
 import { getErrorMessage } from '@/utils/http'
+import { startVisibleInterval } from '@/utils/visibility'
 import type { PublicOverview, PublicRoomOverview } from '@/types/api'
 import NumberFlow from '@/components/NumberFlow.vue'
 import DayAxis from '@/components/DayAxis.vue'
@@ -120,18 +121,20 @@ async function submit(): Promise<void> {
 }
 
 let clockTimer = 0
-let refreshTimer = 0
+let stopBoardPolling: (() => void) | null = null
 
 onMounted(() => {
   tick()
   void loadOverview()
   clockTimer = window.setInterval(tick, 1000)
-  refreshTimer = window.setInterval(loadOverview, 30000)
+  // 30 seconds, but only while this tab is visible: a background tab polling the board sweeps every
+  // room for a page nobody is reading.
+  stopBoardPolling = startVisibleInterval(() => void loadOverview(), 30000)
 })
 
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer)
-  window.clearInterval(refreshTimer)
+  stopBoardPolling?.()
 })
 </script>
 

@@ -14,12 +14,17 @@
 #      that overwrote the baseline without appending history is exactly the half-set this catches.
 #
 # Modified-but-uncommitted files are listed, not failed: during a gate run they are dirty by design.
+#
+# ARTIFACT_SCOPE=set runs only rule 1 (nothing needs Prometheus or a running stack), so verify-release
+# calls that in its static stage and a tier without PERF_SNAPSHOT still catches a half-submitted set.
+# ARTIFACT_SCOPE=full (default) adds rule 2, which only means something right after a snapshot ran.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 REPORT_DIR="${REPORT_DIR:-docs/test-reports}"
+SCOPE="${ARTIFACT_SCOPE:-full}"
 FAILED=0
 
 fail() { echo "FAIL: $1"; FAILED=1; }
@@ -49,30 +54,35 @@ else
 fi
 
 # Rule 2: per lane, history must be at least as fresh as the TSV it belongs to.
-for suffix in "" "-cold"; do
-    lane="${suffix#-}"; lane="${lane:-smoke}"
-    tsv="$REPORT_DIR/perf-snapshot$suffix.tsv"
-    [ -f "$tsv" ] || continue
-    hist="$(find "$REPORT_DIR" -maxdepth 1 -name "perf-snapshot$suffix-history-*.tsv" -type f 2>/dev/null | sort | tail -1)"
-    if [ -z "$hist" ]; then
-        fail "perf-snapshot$suffix.tsv exists but there is no perf-snapshot$suffix-history-*.tsv - the regression median has no rows to read"
-        continue
-    fi
-    tsv_day="$(date -u -r "$tsv" +%Y-%m-%d 2>/dev/null || echo '')"
-    hist_day="$(printf '%s' "$hist" | sed 's/.*history-//; s/\.tsv$//')"
-    if [ -n "$tsv_day" ] && [[ "$hist_day" < "$tsv_day" ]]; then
-        fail "lane $lane: $tsv was rewritten on $tsv_day but the newest history file is $hist_day - the baseline moved without appending a row"
-    else
-        pass "lane $lane: baseline $tsv ($tsv_day) covered by history $hist_day"
-    fi
-done
+# Rule 2 + the dirty listing only make sense right after a snapshot ran.
+if [ "$SCOPE" = "full" ]; then
+    for suffix in "" "-cold"; do
+        lane="${suffix#-}"; lane="${lane:-smoke}"
+        tsv="$REPORT_DIR/perf-snapshot$suffix.tsv"
+        [ -f "$tsv" ] || continue
+        hist="$(find "$REPORT_DIR" -maxdepth 1 -name "perf-snapshot$suffix-history-*.tsv" -type f 2>/dev/null | sort | tail -1)"
+        if [ -z "$hist" ]; then
+            fail "perf-snapshot$suffix.tsv exists but there is no perf-snapshot$suffix-history-*.tsv - the regression median has no rows to read"
+            continue
+        fi
+        tsv_day="$(date -u -r "$tsv" +%Y-%m-%d 2>/dev/null || echo '')"
+        hist_day="$(printf '%s' "$hist" | sed 's/.*history-//; s/\.tsv$//')"
+        if [ -n "$tsv_day" ] && [[ "$hist_day" < "$tsv_day" ]]; then
+            fail "lane $lane: $tsv was rewritten on $tsv_day but the newest history file is $hist_day - the baseline moved without appending a row"
+        else
+            pass "lane $lane: baseline $tsv ($tsv_day) covered by history $hist_day"
+        fi
+    done
 
-# Informational: what this run changed and still owes a commit.
-DIRTY="$(git status --porcelain -- "$REPORT_DIR" 2>/dev/null | grep -E 'perf-snapshot' || true)"
-if [ -n "$DIRTY" ]; then
-    echo "note:   $(printf '%s\n' "$DIRTY" | grep -c .) snapshot file(s) are modified/untracked right now -"
-    printf '%s\n' "$DIRTY" | sed 's/^/          /'
-    echo "          commit them as one set, or none of them."
+    # Informational: what this run changed and still owes a commit.
+    DIRTY="$(git status --porcelain -- "$REPORT_DIR" 2>/dev/null | grep -E 'perf-snapshot' || true)"
+    if [ -n "$DIRTY" ]; then
+        echo "note:   $(printf '%s\n' "$DIRTY" | grep -c .) snapshot file(s) are modified/untracked right now -"
+        printf '%s\n' "$DIRTY" | sed 's/^/          /'
+        echo "          commit them as one set, or none of them."
+    fi
+else
+    pass "ARTIFACT_SCOPE=set: freshness of the history files is left to the snapshot stage"
 fi
 
 if [ "$FAILED" -ne 0 ]; then

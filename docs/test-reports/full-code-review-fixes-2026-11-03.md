@@ -1260,3 +1260,49 @@ SMOKE FAIL (1 step(s) failed)   rc=1
 
 - `OverviewSnapshotIT` 第一次跑就红：断言写成 `jsonPath("$.serverTime")`，而响应是 `{"code":…,"data":{…}}`，应为 `$.data.serverTime`。**行为没问题、断言路径写错**，红得很干脆，改完即绿。
 - 又一次用 Edit 替换"某条 bullet 的标题"时把上一条目的标题吃掉（第三次犯，前两次的后果分别是 README 少一行说明、需求文档两段黏成一段）。已改成"匹配整段并重写"，并每次编辑文档后跑一次 `grep -c '^- '` 与相邻行检查。**这条流程要固定下来：改 bullet 列表时，old_string 必须是完整一条，不能只写标题。**
+
+## 42. 后台标签页不该为没人看的页面扫全场（2026-11-06）
+
+§41 留了一句"想把单标签页也省掉只能把窗口拉到 30 秒"。这一轮换了个不牺牲口径的做法：**看不见的页面不轮询**。
+
+### 1. 改法
+
+`web-admin/src/utils/visibility.ts` 的 `startVisibleInterval(fn, ms)`：`document.hidden` 时 `clearInterval`，`visibilitychange` 回到可见时**先立刻跑一次**再重新计时。接两处轮询——`MobileLoginView`（30 秒，看板）与 `MobileShell`（60 秒，未读数 + 看板），两者都会扫全部房间的今日时段。
+
+前台的新鲜度语义没有变差：可见时周期照旧；不可见时本来就没人在看；回到前台还比原来**快**一次（不等下一个 tick）。
+
+### 2. 三组实测（CDP 无头 Edge，真实 `document.hidden` 翻转，不是手工派发事件）
+
+```
+可见标签页 70 秒          -> requestsIn70s = 3, gapsMs = [29861, 29997], document.hidden = false
+把另一个标签页切到前台    -> 该页 document.hidden = true，随后 40 秒内 overview 请求 0 次
+再把它切回前台            -> 3 秒内出现 1 次（补刷），document.hidden 回到 false
+```
+
+渲染回归一并做过（临时建一间有今日时段的房，验完删除并复核 `code=0`）：
+
+```
+/m/login          boardRooms=1  stats=["1/ 6","4"]  next="下一场 19:00–21:00 · 1 个房间可约"  foot="余量每 30 秒刷新"
+/m/reservations   sideStat="今日余量可约 1 / 6 个时段4 个座位 · 2026-11-06"   logout="退出登录" @ x=1184
+```
+
+### 3. 这一轮我自己的三个流程错误
+
+- **改了 bullet 标题却只匹配标题**：三次用 Edit 替换"某条目开头的标题串"，把上一条目的正文吞掉（README 一次、需求文档两次，其中一次两段完全黏住）。已固化为规矩：**old_string 必须是完整一条 bullet**，改完立刻用 `grep -n '^- '` 与相邻行核对结构。
+- **scratch 浏览器没随脚本退出清理干净**：前四次 CDP 脚本各留了一个 headless Edge（9341–9344），第五次复用同一个 `user-data-dir` 时新进程直接附着到旧实例、调试端口起不来，报 `Cannot read properties of null (reading 'webSocketDebuggerUrl')`。清理方式是按命令行特征（`remote-debugging-port=93`）筛 PID 再 `Stop-Process`，**先确认这些进程都是我起的**（用户自己的 Edge 窗口不带这个参数，清理后仍有 9 个 msedge 进程在跑）。教训：scratch 浏览器要么每次用独立 profile 目录，要么脚本结束时确认端口真的关闭。
+- **验证脚本自己读错页面**：第一次 render 检查在"可见轮询仍工作"那一步重新读取了 `/m/reservations`（那里没有 `.gate-stat-num`），于是打印出一个空字符串，看起来像"轮询失效"。实际是我读错了元素——补了独立的 `viscadence.js` 才拿到上面那组数据。另外第一次用旧令牌测 `shell` 被弹回 `/m/login`：冒烟的 `flow_logout` 撤销的正是 `SMOKEUSERA` 那枚 jti，**同一个夹具账号的令牌不能跨冒烟运行复用**（这条上一轮也踩过，仍值得再记一次）。
+
+### 4. 门禁
+
+```
+  static checks (secrets + compose)  PASS  32s   ← 新增 ARTIFACT_SCOPE=set 的产物集合检查
+  unit tests                         PASS  46s [49 tests]
+  integration tests + gate           PASS 137s [34 tests]
+  image build                        PASS  57s   ← 前端 vue-tsc 在镜像构建里也跑了一遍
+  deploy + health                    PASS  48s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 187s   ← cache-read 100 命中 / 0 回源（预热 3 笔不计入样本）
+  perf snapshot (P95 budgets)        PASS  31s [lane=smoke]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 552s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```

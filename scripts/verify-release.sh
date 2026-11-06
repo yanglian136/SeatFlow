@@ -193,6 +193,10 @@ static_checks() {
     # The README listing is hand-written and had already fallen behind three scripts, so the list is
     # now derived from what is actually on disk.
     bash scripts/check-doc-coverage.sh || return 1
+    # Only the set half of the artifact rules runs here, because that half needs neither Prometheus
+    # nor a running stack: a tier without PERF_SNAPSHOT used to skip the artifact gate entirely, and
+    # "half the snapshot products committed" is exactly the mistake that does not fail any exit code.
+    ARTIFACT_SCOPE=set bash scripts/check-perf-artifacts.sh || return 1
     # ~3s. schema.sql only runs on an empty data directory, so a constraint added after the first
     # release silently does not exist on the volume the stack is actually serving - a fresh-volume
     # integration test stays green while the deployed system keeps the old rule.

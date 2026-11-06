@@ -1007,10 +1007,11 @@ perf_traffic() {
     # 30 per uri, not 20: `increase()` can only count what Prometheus has already scraped (15s), and
     # the gate snapshots ~2s after the smoke ends, so the last batches of the burst can fall outside
     # the visible delta. Measured at 20 the rows landed 14~32 - under the bar for the uri fired third.
-    local n="${PERF_PROBE_COUNT:-30}" row idx tpl half min_rooms
+    local n="${PERF_PROBE_COUNT:-30}" row idx tpl half min_rooms primed=0
     local tmp times fired bad warm_stat cold_stat
     local cnt0="" cnt1="" cnt2="" h0=0 m0=0 h1=0 m1=0 h2=0 m2=0
-    local warm_hits warm_misses cold_hits cold_misses cold_probes expected_misses
+    local warm_hits warm_misses cold_hits cold_misses cold_probes expected_misses miss_pct miss_bar
+    local expected_hits hit_pct hit_bar
     local -a ROOM_PAIRS=() PAIR_KEYS=() PERF_TPL=()
     [ "$n" -gt 0 ] || return 0
     # Rooms to rotate the slots probe over, each with a date that actually has slots. `date` is a
@@ -1072,6 +1073,15 @@ perf_traffic() {
                     return 1
                 }
                 CLEARED_KEYS=0
+                # Reads that are not counted as samples: they put the remain cache into the state the
+                # cache-read row claims to measure. Without them that row of a freshly created
+                # container is partly a back-to-source read (measured 6 of 100 slot reads), which is
+                # the same label problem the cold half of the burst was fixed for.
+                primed="${PERF_PRIME_COUNT:-3}"
+                burst "$tpl" "$primed" prime || {
+                    fail "perf traffic: could not render the priming probe path '$tpl'"
+                    return 1
+                }
                 cnt0="$(remain_counters)" || {
                     fail "perf traffic: the remain-cache counters are not readable, so cache-read and back-to-source cannot be told apart"
                     return 1
@@ -1116,7 +1126,7 @@ perf_traffic() {
         fail "perf traffic: $bad of $fired probe requests did not answer HTTP 200"
         return 1
     fi
-    step "perf traffic: $n probes each (4 at a time) for ${#PERF_TPL[@]} read uris over ${#ROOM_PAIRS[@]} room(s), $fired requests in total"
+    step "perf traffic: $n probes each (4 at a time) for ${#PERF_TPL[@]} read uris over ${#ROOM_PAIRS[@]} room(s), $fired requests in total ($primed of them priming reads, not counted as samples)"
     # Client-side numbers: every curl here opens its own TLS connection through the gateway, so the
     # absolute values sit well above the Prometheus p95 and are NOT comparable with it. What is
     # comparable is cache-read vs back-to-source inside this one run, which is the point of the split.
@@ -1131,18 +1141,20 @@ perf_traffic() {
     expected_misses=$((cold_probes * SLOTS_PER_PAIR))
     miss_pct="${PERF_COLD_MISS_PCT:-80}"
     miss_bar=$((expected_misses * miss_pct / 100))
-    step "perf traffic: slots cache-read $warm_stat ($warm_hits cache reads, $warm_misses went to the database)"
+    expected_hits=$((half * SLOTS_PER_PAIR))
+    hit_pct="${PERF_WARM_HIT_PCT:-80}"
+    hit_bar=$((expected_hits * hit_pct / 100))
+    step "perf traffic: slots cache-read $warm_stat ($warm_hits cache reads, $warm_misses went to the database) after $primed uncounted priming reads"
     step "perf traffic: slots back-to-source read $cold_stat ($cold_misses uncached slot reads of ~$expected_misses, $CLEARED_KEYS keys deleted, one batch at a time)"
+    if [ "$warm_hits" -lt "$hit_bar" ]; then
+        fail "perf traffic: the cache-read phase answered only $warm_hits of ~$expected_hits slot reads from the cache, under ${hit_pct}% even after $primed priming reads - that row is not a cache read, and the gap between the two rows then measures nothing"
+        return 1
+    fi
     if [ "$cold_misses" -lt "$miss_bar" ]; then
         fail "perf traffic: the cold phase counted $cold_misses uncached slot reads, under ${miss_pct}% of the ~$expected_misses an all-cold burst owes ($cold_probes probes x $SLOTS_PER_PAIR slot(s)) - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label; close any open room page (its 30s board poll used to be the culprit) or set PERF_COLD_MISS_PCT lower on purpose"
         return 1
     fi
     step "perf traffic: (client-timed, one fresh TLS connection per request through the gateway - use the cache-read/back-to-source gap, not the absolute ms)"
-    if [ "$warm_misses" -gt 0 ]; then
-        # A freshly created container really does start with an empty cache, so the first half of the
-        # burst is not the "warm" number the name suggests. Saying so keeps the two lines honest.
-        step "perf traffic: the warm phase was not fully warm ($warm_misses slot reads went to the database), as expected on a just-created container"
-    fi
 }
 
 reset_smoke_account_state() {

@@ -8,6 +8,7 @@ import { fetchPublicOverview } from '@/api/public'
 import { myProfile, unreadNotificationCount } from '@/api/student'
 import type { PublicOverview } from '@/types/api'
 import { useIsWide } from '@/utils/viewport'
+import { startVisibleInterval } from '@/utils/visibility'
 import '@/styles/mobile.css'
 
 const route = useRoute()
@@ -25,7 +26,7 @@ const unread = ref(0)
 const wide = useIsWide()
 const overview = ref<PublicOverview | null>(null)
 const title = computed(() => String(route.meta.title || '自习室预约'))
-let timer = 0
+let stopPolling: (() => void) | null = null
 
 /** 侧栏那块"今日余量"只在桌面显示，手机上不发这个请求 */
 async function refreshOverview(): Promise<void> {
@@ -89,13 +90,14 @@ onMounted(() => {
   void refreshUnread()
   void syncProfile()
   void refreshOverview()
-  timer = window.setInterval(() => {
+  // Unread count and the board sweep every room's today slots; a hidden tab should not pay for it.
+  stopPolling = startVisibleInterval(() => {
     void refreshUnread()
     void refreshOverview()
   }, 60000)
 })
 
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => stopPolling?.())
 
 watch(
   () => route.fullPath,
