@@ -120,20 +120,22 @@ async function submit(): Promise<void> {
   }
 }
 
-let clockTimer = 0
+let stopClockTick: (() => void) | null = null
 let stopBoardPolling: (() => void) | null = null
 
 onMounted(() => {
   tick()
   void loadOverview()
-  clockTimer = window.setInterval(tick, 1000)
+  // Both of these are display clocks: a hidden tab has nobody to show them to, and coming back
+  // fires immediately, so nothing is ever displayed late.
+  stopClockTick = startVisibleInterval(tick, 1000)
   // 30 seconds, but only while this tab is visible: a background tab polling the board sweeps every
   // room for a page nobody is reading.
   stopBoardPolling = startVisibleInterval(() => void loadOverview(), 30000)
 })
 
 onBeforeUnmount(() => {
-  window.clearInterval(clockTimer)
+  stopClockTick?.()
   stopBoardPolling?.()
 })
 </script>

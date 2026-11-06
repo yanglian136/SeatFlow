@@ -7,6 +7,7 @@ import TimeGridBackdrop from '@/components/TimeGridBackdrop.vue'
 import { adminLogin, getCaptcha } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/utils/http'
+import { startVisibleInterval } from '@/utils/visibility'
 
 const isDev = import.meta.env.DEV
 
@@ -21,7 +22,7 @@ const captchaImage = ref('')
 const shaking = ref(false)
 
 const now = ref(new Date())
-let ticker: number | undefined
+let stopClockTick: (() => void) | null = null
 
 const clockText = computed(() => {
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -141,16 +142,12 @@ async function submit(): Promise<void> {
 
 onMounted(() => {
   loadCaptcha()
-  ticker = window.setInterval(() => {
+  stopClockTick = startVisibleInterval(() => {
     now.value = new Date()
   }, 1000)
 })
 
-onBeforeUnmount(() => {
-  if (ticker) {
-    window.clearInterval(ticker)
-  }
-})
+onBeforeUnmount(() => stopClockTick?.())
 </script>
 
 <template>

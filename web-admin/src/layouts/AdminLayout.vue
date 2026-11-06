@@ -17,6 +17,7 @@ import {
   User
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { startVisibleInterval } from '@/utils/visibility'
 import { revokeSession } from '@/api/auth'
 
 interface MenuItem {
@@ -61,7 +62,7 @@ watch(collapsed, () => {
 onMounted(moveIndicator)
 
 const now = ref(new Date())
-let ticker: number | undefined
+let stopClockTick: (() => void) | null = null
 
 const clockText = computed(() => {
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -75,16 +76,14 @@ const dateText = computed(() => {
 })
 
 onMounted(() => {
-  ticker = window.setInterval(() => {
+  // Behaviour change worth knowing for anyone who leaves this as a "duty board" in a background
+  // tab: the clock stops while hidden and jumps to the real time the moment the tab is shown again.
+  stopClockTick = startVisibleInterval(() => {
     now.value = new Date()
   }, 1000)
 })
 
-onBeforeUnmount(() => {
-  if (ticker) {
-    window.clearInterval(ticker)
-  }
-})
+onBeforeUnmount(() => stopClockTick?.())
 
 const menuGroups: { label: string; items: MenuItem[] }[] = [
   {

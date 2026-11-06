@@ -939,6 +939,40 @@ remain_counter() {
     printf '%s' "$value"
 }
 
+slots_request_count() {
+    # slots_request_count -> the app's own count of slot-list requests, summed over status labels.
+    # The uri label is matched as a quoted whole value, so no other endpoint can be counted in.
+    local body
+    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null)" || {
+        echo "perf traffic: cannot scrape /actuator/prometheus" >&2
+        return 1
+    }
+    awk -v pat="uri=\"$PERF_SLOTS_PATTERN\"" '
+        index($0, pat) && /^http_server_requests_seconds_count/ { total += $NF }
+        END { printf "%d", total + 0 }
+    ' <<<"$body"
+}
+
+no_foreign_traffic() {
+    # Five seconds in which nobody but this script may read the slots endpoint. Without it the two
+    # phases measure whatever a browser left behind, and the honest answer to "why do these two rows
+    # look alike" used to be a guess between two explanations. Now the interference is measured where
+    # it happens: a non-zero delta here means a client is browsing room pages during the gate.
+    local window="${PERF_SILENCE_WINDOW_S:-5}" c0 c1
+    c0="$(slots_request_count)" || return 1
+    sleep "$window"
+    c1="$(slots_request_count)" || return 1
+    if [ "$c1" -ne "$c0" ]; then
+        {
+            echo "perf traffic: $((c1 - c0)) request(s) to $PERF_SLOTS_PATTERN arrived during the ${window}s silence window" >&2
+            echo "            someone is browsing room pages while this gate runs - close the page (or stop the" >&2
+            echo "            polling tab) and re-run; the cache-read/back-to-source rows are not comparable otherwise." >&2
+        }
+        return 1
+    fi
+    return 0
+}
+
 overview_cache_quiet() {
     # One /api/public/overview call must leave both remain-cache counters exactly where it found them.
     # The board loops every room and used to read them through the cached path, so a login page open
@@ -972,8 +1006,9 @@ overview_cache_quiet() {
     if [ "$h2" -ne "$h1" ] || [ "$m2" -ne "$m1" ]; then
         {
             echo "perf traffic: one /api/public/overview call moved the remain counters by $((h2 - h1)) hits / $((m2 - m1)) back-to-source reads" >&2
-            echo "            the only writers are slot reads, so either the board is back on the cached path, or a" >&2
-            echo "            browser tab read a room page during this check - close it and re-run before changing code." >&2
+            echo "            the only writers are slot reads. The silence window above passed, so this is either" >&2
+            echo "            the board being back on the cached path, or a client that started reading room pages" >&2
+            echo "            mid-burst - close it and re-run before changing code." >&2
         }
         return 1
     fi
@@ -1047,6 +1082,11 @@ perf_traffic() {
     # The reads are listed in scripts/lib-perf-uris.sh - the same list scripts/perf-snapshot.sh
     # judges, so a probe can no longer fire at an endpoint nobody reads. Plain GETs with a student
     # token, none of them covered by RateLimitInterceptor, so firing 30 of each violates no limit.
+    if ! no_foreign_traffic; then
+        fail "perf traffic: the run is not quiet - see the line above"
+        return 1
+    fi
+    step "perf traffic: ${PERF_SILENCE_WINDOW_S:-5}s silence window passed, no other reader on $PERF_SLOTS_PATTERN"
     if ! overview_cache_quiet; then
         fail "perf traffic: the public board is not remain-cache-quiet - see the line above; a back-to-source row is only worth reading when nothing re-warms the cache behind the probes"
         return 1

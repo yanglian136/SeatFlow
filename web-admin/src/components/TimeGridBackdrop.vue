@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { startVisibleInterval } from '@/utils/visibility'
 
 // 背景不是装饰性光斑：它是一张 08:00-22:00 的时段矩阵，亮起来的那一列就是"现在"。
 // 因此它会随真实时间逐格前移，而不是循环播放一段动画。
@@ -10,7 +11,7 @@ const ROW_HEIGHT = 21
 
 const rows = ref(10)
 const nowColumn = ref(-1)
-let clock: number | undefined
+let stopClock: (() => void) | null = null
 
 function currentNowColumn(): number {
   const hour = new Date().getHours()
@@ -48,16 +49,15 @@ const cells = computed(() => {
 onMounted(() => {
   measure()
   window.addEventListener('resize', measure)
-  clock = window.setInterval(() => {
+  // Local recomputation only, but a hidden tab has nobody to draw for; coming back refreshes at once.
+  stopClock = startVisibleInterval(() => {
     nowColumn.value = currentNowColumn()
   }, 30000)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
-  if (clock) {
-    window.clearInterval(clock)
-  }
+  stopClock?.()
 })
 </script>
 

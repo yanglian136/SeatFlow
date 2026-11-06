@@ -1306,3 +1306,58 @@ SMOKE FAIL (1 step(s) failed)   rc=1
   perf artifact set                  PASS   4s
 RELEASE VERIFY: PASS  (total 552s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
 ```
+
+## 43. 前端 6 个定时器全部让位给可见性；门禁加 5 秒静默窗口（2026-11-06）
+
+### 1. 我上一轮的建议低估了范围
+
+我说"两处 1 秒 tick 还挂在裸 setInterval"。实际 `grep -rn window.setInterval web-admin/src` 的结果是**六处**：`DayAxis`（1s 游标）、`MobileLoginView`（1s 时钟 + 30s 看板）、`MobileShell`（60s 未读 + 看板）、`AdminLayout`（1s 表头时钟）、`LoginView`（1s 问候区时钟）、`TimeGridBackdrop`（30s "现在"列）。全部换成 `startVisibleInterval` 之后，`window.setInterval` 只剩在 `utils/visibility.ts` 自己里面。**教训：写"还剩 N 处"这种数量结论之前先 grep 一遍，别凭记忆。**
+
+管理端这一处是行为变更，已单独写明：把管理端当"值班看板"挂在后台标签页时，表头时钟不再自己走，切回前台瞬间跳回真实时间。
+
+### 2. 时钟停摆的浏览器实测
+
+CDP 无头 Edge，用第二个标签页 `Target.activateTarget` 把目标页真正切到后台（不是手工派发 `visibilitychange`）：
+
+```
+visibleTicked               true      18:00:14 -> 18:00:18（可见时秒数在走）
+hiddenFlagWhenBackgrounded  true      document.hidden 真的翻转
+clockWhileHidden            {"atHide": "18:00:18", "after6s": "18:00:18", "frozen": true}
+clockAfterReturning         18:00:28  = hostClock 18:00:28（切回即对齐，不显示旧时间）
+```
+
+配合 §42 的网络侧数据（隐藏 40 秒 0 次请求、切回 3 秒内 1 次补刷、可见时 29861/29997ms 周期），"后台不空转、前台不变慢"两头都量过了。
+
+### 3. 5 秒静默窗口：把"有人在看"从解释变成断言
+
+`perf_traffic` 在两个阶段之前先做一次 `no_foreign_traffic`：抓 `/actuator/prometheus` 里 `http_server_requests_seconds_count{uri="/api/rooms/{id}/slots"}` 的计数，等 `PERF_SILENCE_WINDOW_S`（默认 5）秒再抓一次，**增量必须为 0**。
+
+```
+计数器灵敏度自证：一次真实房间读 -> 172 → 173
+反例（整个冒烟期间每秒读一次 room 103 的今日时段）
+  → perf traffic: 4 request(s) to /api/rooms/{id}/slots arrived during the 5s silence window
+  → [smoke] FAIL: perf traffic: the run is not quiet - see the line above
+  → SMOKE FAIL (1 step(s) failed)   rc=1
+正常轮 → perf traffic: 5s silence window passed, no other reader on /api/rooms/{id}/slots
+```
+
+这样 `overview_cache_quiet` 原来那句"要么看板回潮、要么有人开着页面"里的第二种猜测，被前置成一条可测的判定；如果干扰发生在窗口之后，文案也改成"静默窗口过了，所以是中途才开始读的"。
+
+### 4. 反例本身差点是假的
+
+第一次做 §3 的反例时，我用来挑房间/日期的 SQL 返回**空**（当时库里没有 `status=1` 且有未来时段的房间），于是压循环打到 `/api/rooms//slots` 上——404，不进那条 uri 模式，冒烟照样 PASS，看起来像"静默检查没用"。发现 `hammer target room/date:` 是空行才回查。**反例必须先证明"注入确实落到被测路径上"**（这次是先用一次真实读证明计数器会动，再跑反例），这条上一轮就记过，这轮又差点漏掉。
+
+### 5. 门禁
+
+```
+  static checks (secrets + compose)  PASS  32s
+  unit tests                         PASS  45s [49 tests]
+  integration tests + gate           PASS 140s [34 tests]
+  image build                        PASS  54s   ← 前端 vue-tsc 在构建里再跑一遍
+  deploy + health                    PASS  48s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 196s   ← 含 5 秒静默窗口
+  perf snapshot (P95 budgets)        PASS  28s [lane=smoke]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 557s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```

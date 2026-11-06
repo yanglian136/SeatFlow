@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Slot } from '@/types/api'
 import { SLOT_STATUS } from '@/utils/display'
+import { startVisibleInterval } from '@/utils/visibility'
 
 const props = withDefaults(
   defineProps<{
@@ -66,7 +67,7 @@ const tipStyle = computed(() => {
 })
 
 const nowPct = ref(0)
-let timer = 0
+let stopTick: (() => void) | null = null
 
 function tick(): void {
   const d = new Date()
@@ -78,10 +79,12 @@ onMounted(() => {
     return
   }
   tick()
-  timer = window.setInterval(tick, 1000)
+  // The cursor is a clock hand: a hidden tab has nobody to show it to, and coming back fires tick()
+  // immediately, so the position is never stale.
+  stopTick = startVisibleInterval(tick, 1000)
 })
 
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => stopTick?.())
 </script>
 
 <template>
