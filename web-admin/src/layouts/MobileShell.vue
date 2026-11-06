@@ -152,13 +152,6 @@ watch(wide, (value) => {
           <span>{{ overview.bookableSeats }} 个座位 · {{ overview.date }}</span>
         </button>
 
-        <div class="m-side-foot">
-          <div class="m-side-user">
-            <b>{{ auth.user?.nickname || auth.user?.studentNo }}</b>
-            <span>{{ auth.user?.studentNo }}</span>
-          </div>
-          <button class="m-side-link" type="button" @click="signOut"><span>⏻</span>退出</button>
-        </div>
       </aside>
 
       <div class="m-col">
@@ -169,6 +162,9 @@ watch(wide, (value) => {
             通知<i v-if="unread > 0">{{ unread }}</i>
           </button>
           <button class="m-badge" type="button" @click="signOut">退出</button>
+          <!-- 桌面端与管理端同一个位置：右上角账号 + 退出登录 -->
+          <span v-if="auth.user" class="m-head-user">{{ auth.user.nickname || auth.user.studentNo }}</span>
+          <button class="m-head-out" type="button" @click="signOut">退出登录</button>
         </header>
 
         <main class="m-main">

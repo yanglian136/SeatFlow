@@ -215,6 +215,37 @@ seed_history() {
     echo "history: seeded ${HIST#"$ROOT"/} from the previous baseline file"
 }
 
+prune_history_days() {
+    # One file per day accumulates forever unless something bounds it: two gate runs a day is 700+
+    # files a year, and nobody dares delete them without a stated policy. Keep the most recent
+    # SNAPSHOT_HISTORY_DAYS days (default 14, 0 disables) and say what was removed.
+    local keep="${SNAPSHOT_HISTORY_DAYS:-14}" dir base prefix f day cutoff
+    [ "$keep" -gt 0 ] || return 0
+    dir="$(dirname "$HIST")"
+    base="$(basename "$HIST")"
+    # Strip the date explicitly: `${base%-*}` stops at the last hyphen, and the date is full of
+    # them, so a naive split leaves "x-history-2026-11" behind and the glob matches nothing.
+    prefix="${base%-????-??-??.tsv}"
+    [ "$prefix" = "$base" ] && return 0
+    cutoff="$(date -u -d "-$((keep - 1)) days" +%Y-%m-%d)"
+    for f in "$dir/$prefix"-????-??-??.tsv; do
+        case "$f" in (*'?'*) continue ;; esac
+        day="$(basename "$f")"
+        # Strip the known prefix, not "everything up to the last hyphen": a date is full of hyphens,
+        # and `${day##*-}` reduces 2026-10-01 to "01", which then sorts below every cutoff and
+        # deletes even today's own file.
+        day="${day#"$prefix"-}"
+        day="${day%.tsv}"
+        case "$day" in
+            ????-??-??) ;;
+            *) continue ;;
+        esac
+        if [[ "$day" < "$cutoff" ]]; then
+            rm -f "$f" && echo "history: pruned $day (older than ${keep} days, keeping from $cutoff)"
+        fi
+    done
+}
+
 append_history() {
     local now
     [ -s "$HIST" ] || printf 'captured_at\tscale\turi\tp95_ms\tstatus\tsamples\n' > "$HIST"
@@ -237,6 +268,7 @@ append_history() {
         { head -1 "$HIST"; tail -n "$HISTORY_KEEP" "$HIST"; } > "$HIST.tmp" && mv "$HIST.tmp" "$HIST"
     fi
     echo "history: ${HIST#"$ROOT"/} now holds $(( $(grep -c . "$HIST") - 1 )) row(s)"
+    prune_history_days
 }
 
 # Force a numeric comparison: awk compares two -v values as *strings* when one side is not a number,

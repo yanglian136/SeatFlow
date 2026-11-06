@@ -65,6 +65,11 @@ TOK_A=""
 TOK_B=""
 TOK_C=""
 LOGOUT_DENY=""
+PAIR_KEYS=()
+SLOTS_PER_PAIR=0
+# Deleting and re-checking in one script is what makes "the cache was empty when this probe read it"
+# a checked fact rather than an assumption; see clear_probe_cache.
+CLEAR_REMAIN_LUA="local d=0 for i=1,#KEYS do d=d+redis.call('DEL',KEYS[i]) end local r=0 for i=1,#KEYS do r=r+redis.call('EXISTS',KEYS[i]) end return tostring(d)..' '..tostring(r)"
 
 step() { echo "[smoke] $1"; }
 
@@ -772,6 +777,12 @@ gateway_headers() {
     step "gateway security headers present"
 }
 
+probe_slot() {
+    # probe_slot <probe-index> -> which rotation entry this probe reads. One function owns the rule,
+    # so a probe path and the cache keys cleared in front of it cannot drift onto different rooms.
+    printf '%s' "$(( $1 % ${#ROOM_PAIRS[@]} ))"
+}
+
 render_probe_path() {
     # render_probe_path <template> <index> -> a concrete request path, cycling ROOM_PAIRS for
     # templates that carry PROBE_ROOM so consecutive probes walk different rooms.
@@ -784,7 +795,7 @@ render_probe_path() {
                 echo "perf traffic: '$tpl' needs a room to probe, but none was found" >&2
                 return 1
             fi
-            pair="${ROOM_PAIRS[$(( k % ${#ROOM_PAIRS[@]} ))]}"
+            pair="${ROOM_PAIRS[$(probe_slot "$k")]}"
             tpl="${tpl//PROBE_ROOM/${pair%% *}}"
             tpl="${tpl//PROBE_DATE/${pair##* }}"
             ;;
@@ -798,6 +809,141 @@ render_probe_path() {
     printf '%s' "$tpl"
 }
 
+build_pair_keys() {
+    # One mysql read per rotation entry: the remain-cache keys a probe of that entry touches.
+    # SLOTS_PER_PAIR is what a fully cold probe owes in back-to-source reads, so the cold line can
+    # state an expectation instead of just an observation.
+    PAIR_KEYS=()
+    local pair room day sid keys total=0
+    for pair in "${ROOM_PAIRS[@]}"; do
+        room="${pair%% *}"
+        day="${pair#* }"
+        keys=""
+        for sid in $(mysql_sql "SELECT id FROM time_slot WHERE room_id=$room AND slot_date='$day'"); do
+            case "$sid" in
+                '' | *[!0-9]*) continue ;;
+            esac
+            keys="$keys seatflow:slot:remain:$sid"
+        done
+        if [ -z "${keys// /}" ]; then
+            echo "perf traffic: room $room on $day has no slot rows, so there is nothing to clear" >&2
+            return 1
+        fi
+        PAIR_KEYS+=("${keys# }")
+        for sid in $keys; do
+            total=$((total + 1))
+        done
+    done
+    SLOTS_PER_PAIR=$((total / ${#PAIR_KEYS[@]}))
+    return 0
+}
+
+remain_counters() {
+    # remain_counters -> "<hits> <misses>" straight from the app, one scrape. The counters are
+    # per slot, not per request: a slots response asks for every slot of that room and day, and the
+    # app increments misses for each it has to read out of MySQL. That is the only number which can
+    # show the cold phase really went to the database instead of asserting it did.
+    local body
+    body="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null)" || {
+        echo "perf traffic: cannot scrape /actuator/prometheus" >&2
+        return 1
+    }
+    awk '
+        /^seatflow_slot_remain_cache_hits_total[{ ]/   { h = $NF }
+        /^seatflow_slot_remain_cache_misses_total[{ ]/ { m = $NF }
+        END { printf "%d %d", int(h), int(m) }
+    ' <<<"$body"
+}
+
+clear_probe_cache() {
+    # clear_probe_cache <probe-index> -> how many remain keys were removed, rc 1 if any survived.
+    # DEL and EXISTS live in one Lua script because Redis runs a script without interleaving another
+    # client: the previous shell loop deleted key by key, which left a window of ~40s (one docker exec
+    # per key) in which any other reader repopulated the cache and the verification failed for a
+    # reason that was not a bug. The student login page alone re-warms every room every 30s.
+    local keys="${PAIR_KEYS[$(probe_slot "$1")]}" cnt=0 sid res del rem
+    for sid in $keys; do
+        cnt=$((cnt + 1))
+    done
+    res="$(redis_cmd "eval \"$CLEAR_REMAIN_LUA\" $cnt $keys" | tr -d '\r')"
+    set -- $res
+    del="${1:-}"; rem="${2:-}"
+    case "$del" in '' | *[!0-9]*) del="" ;; esac
+    case "$rem" in '' | *[!0-9]*) rem="" ;; esac
+    if [ -z "$del" ] || [ -z "$rem" ]; then
+        echo "perf traffic: the remain-cache clear answered '$res', expected '<deleted> <left>'" >&2
+        return 1
+    fi
+    [ "${rem:-x}" = "0" ] || {
+        echo "perf traffic: $rem of $cnt remain keys were still there right after DEL, so the cold read would have been a cache hit" >&2
+        return 1
+    }
+    printf '%s' "$del"
+}
+
+burst() {
+    # burst <template> <count> <label> [clear-each] -> fire <count> probes 4 at a time, appending the
+    # HTTP status to $PERF_CODES and "<label> <seconds>" to $PERF_TIMES. Globals rather than stdout
+    # because this is called from a loop whose members run in the background.
+    # clear-each empties this probe's own room/date from the remain cache immediately before its
+    # request, so every sample of that phase is a read that had to go back to the database. The clear
+    # runs in the parent, between the batch spawns, so a failure stops the burst instead of vanishing
+    # into a background subshell whose exit code nobody reads.
+    local tpl="$1" count="$2" label="$3" mode="${4:-}" left="$2" i rendered line removed
+    while [ "$left" -gt 0 ]; do
+        for i in 1 2 3 4; do
+            [ "$left" -gt 0 ] || break
+            left=$((left - 1))
+            if [ "$mode" = "clear-each" ]; then
+                removed="$(clear_probe_cache "$PERF_INDEX")" || return 1
+                CLEARED_KEYS=$((CLEARED_KEYS + removed))
+            fi
+            rendered="$(render_probe_path "$tpl" "$PERF_INDEX")" || return 1
+            PERF_INDEX=$((PERF_INDEX + 1))
+            {
+                line="$($CURL -o /dev/null -s -w '%{http_code} %{time_total}' "$API$rendered" \
+                    -H "Authorization: Bearer $TOK_A")"
+                printf '%s\n' "${line%% *}" >>"$PERF_CODES"
+                printf '%s %s\n' "$label" "${line#* }" >>"$PERF_TIMES"
+            } &
+        done
+        wait
+    done
+    return 0
+}
+
+remain_counter() {
+    # remain_counter <hits|misses> -> the app's own count of remain-cache reads of that kind. The
+    # counter is per slot, not per request: one slots response asks for every slot of that room/day.
+    local name="seatflow_slot_remain_cache_$1_total" value
+    value="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null \
+        | awk -v n="$name" 'index($0, n) == 1 { c = substr($0, length(n) + 1, 1); if (c == "{" || c == " ") { print $NF; exit } }')"
+    value="${value%%.*}"
+    case "$value" in
+        '' | *[!0-9]*)
+            echo "perf traffic: could not read $name from /actuator/prometheus (got '$value')" >&2
+            return 1
+            ;;
+    esac
+    printf '%s' "$value"
+}
+
+phase_stat() {
+    # phase_stat <label> -> "n=15 median 12.1ms max 14.0ms" from the client-side timings.
+    # Deliberately not a p95: with 15 samples the 95th percentile IS the slowest one, and calling it
+    # p95 would suggest more resolution than the burst has.
+    awk -v lab="$1" '
+        $1 == lab { a[++k] = $2 * 1000 }
+        END {
+            if (k == 0) { printf "no samples"; exit }
+            for (i = 1; i <= k; i++)
+                for (j = i + 1; j <= k; j++)
+                    if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
+            med = (k % 2) ? a[(k + 1) / 2] : (a[k / 2] + a[k / 2 + 1]) / 2
+            printf "n=%d median %.1fms max %.1fms", k, med, a[k]
+        }' "$PERF_TIMES"
+}
+
 perf_traffic() {
     # scripts/perf-snapshot.sh only compares P95 with the previous snapshot once the window held
     # MIN_SAMPLES (20) requests for that uri; one smoke run left 1-10, so the light judged the
@@ -809,8 +955,11 @@ perf_traffic() {
     # 30 per uri, not 20: `increase()` can only count what Prometheus has already scraped (15s), and
     # the gate snapshots ~2s after the smoke ends, so the last batches of the burst can fall outside
     # the visible delta. Measured at 20 the rows landed 14~32 - under the bar for the uri fired third.
-    local n="${PERF_PROBE_COUNT:-30}" batch=4 room_id slot_date row left i idx code bad tmp fired rendered
-    local -a ROOM_PAIRS=() PERF_TPL=()
+    local n="${PERF_PROBE_COUNT:-30}" row idx tpl half min_rooms
+    local tmp times fired bad warm_stat cold_stat
+    local cnt0="" cnt1="" cnt2="" h0=0 m0=0 h1=0 m1=0 h2=0 m2=0
+    local warm_hits warm_misses cold_hits cold_misses cold_probes expected_misses
+    local -a ROOM_PAIRS=() PAIR_KEYS=() PERF_TPL=()
     [ "$n" -gt 0 ] || return 0
     # Rooms to rotate the slots probe over, each with a date that actually has slots. `date` is a
     # required parameter, and the Smoke rooms created earlier in this run still exist because
@@ -849,39 +998,91 @@ perf_traffic() {
         [ -n "$row" ] && PERF_TPL+=("$row")
     done < <(perf_probe_paths)
     tmp="$(mktemp)"
-    fired=0
+    times="$(mktemp)"
+    PERF_CODES="$tmp"
+    PERF_TIMES="$times"
+    PERF_INDEX=0
+    half=$(( (n + 1) / 2 ))
     idx=0
     while [ "$idx" -lt "${#PERF_TPL[@]}" ]; do
-        left="$n"
-        while [ "$left" -gt 0 ]; do
-            for i in 1 2 3 4; do
-                [ "$left" -gt 0 ] || break
-                left=$((left - 1))
-                # A fresh counter per request, so consecutive probes walk the room list instead of
-                # hammering one room 30 times.
-                rendered="$(render_probe_path "${PERF_TPL[$idx]}" "$fired")" || {
-                    fail "perf traffic: could not render the probe path '${PERF_TPL[$idx]}'"
+        tpl="${PERF_TPL[$idx]}"
+        case "$tpl" in
+            *PROBE_ROOM*)
+                # Two numbers for the slots read, because one blended figure hides the thing that
+                # actually varies: a remain-cache hit is a MGET, a miss is that read plus the query.
+                build_pair_keys || {
+                    fail "perf traffic: the rotation pool does not map onto slot ids, so nothing can be cleared"
                     return 1
                 }
-                fired=$((fired + 1))
-                {
-                    code="$($CURL -o /dev/null -s -w '%{http_code}' "$API$rendered" -H "Authorization: Bearer $TOK_A")"
-                    printf '%s\n' "$code" >>"$tmp"
-                } &
-            done
-            wait
-        done
+                CLEARED_KEYS=0
+                cnt0="$(remain_counters)" || {
+                    fail "perf traffic: the remain-cache counters are not readable, so cache-read and back-to-source cannot be told apart"
+                    return 1
+                }
+                burst "$tpl" "$half" warm || {
+                    fail "perf traffic: could not render the probe path '$tpl'"
+                    return 1
+                }
+                cnt1="$(remain_counters)" || {
+                    fail "perf traffic: the remain-cache counters are not readable mid-burst"
+                    return 1
+                }
+                # Every cold probe clears its own room+date immediately before its request. One clear
+                # for the whole phase would only make the first read per room go back to the database
+                # and would then label the remaining ~14 hits as cold too.
+                burst "$tpl" "$((n - half))" cold clear-each || {
+                    fail "perf traffic: the remain cache was not empty in front of the cold reads, so they would have measured a warm read"
+                    return 1
+                }
+                cnt2="$(remain_counters)" || {
+                    fail "perf traffic: the remain-cache counters are not readable after the cold phase"
+                    return 1
+                }
+                ;;
+            *)
+                burst "$tpl" "$n" plain || {
+                    fail "perf traffic: could not render the probe path '$tpl'"
+                    return 1
+                }
+                ;;
+        esac
         idx=$((idx + 1))
     done
     bad="$(grep -cv '^200$' "$tmp" 2>/dev/null)"
     bad="${bad:-0}"
     fired="$(wc -l <"$tmp" | tr -d ' ')"
-    rm -f "$tmp"
+    warm_stat="$(phase_stat warm)"
+    cold_stat="$(phase_stat cold)"
+    rm -f "$tmp" "$times"
     if [ "$bad" -gt 0 ]; then
         fail "perf traffic: $bad of $fired probe requests did not answer HTTP 200"
         return 1
     fi
     step "perf traffic: $n probes each (4 at a time) for ${#PERF_TPL[@]} read uris over ${#ROOM_PAIRS[@]} room(s), $fired requests in total"
+    # Client-side numbers: every curl here opens its own TLS connection through the gateway, so the
+    # absolute values sit well above the Prometheus p95 and are NOT comparable with it. What is
+    # comparable is cache-read vs back-to-source inside this one run, which is the point of the split.
+    # The counters make that comparable rather than asserted: the app counts every slot read that
+    # found nothing cached, so the cold line states how many of its probes really went to the database.
+    read -r h0 m0 <<<"${cnt0:-0 0}"
+    read -r h1 m1 <<<"${cnt1:-0 0}"
+    read -r h2 m2 <<<"${cnt2:-0 0}"
+    warm_hits=$((h1 - h0)); warm_misses=$((m1 - m0))
+    cold_hits=$((h2 - h1)); cold_misses=$((m2 - m1))
+    cold_probes=$((n - half))
+    expected_misses=$((cold_probes * SLOTS_PER_PAIR))
+    step "perf traffic: slots cache-read $warm_stat ($warm_hits cache reads, $warm_misses went to the database)"
+    step "perf traffic: slots back-to-source read $cold_stat ($cold_misses uncached slot reads of ~$expected_misses, $CLEARED_KEYS keys deleted, one probe at a time)"
+    if [ "$cold_misses" -lt "$cold_probes" ]; then
+        fail "perf traffic: the cold phase counted only $cold_misses uncached slot reads over $cold_probes probes (~$expected_misses expected) - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label"
+        return 1
+    fi
+    step "perf traffic: (client-timed, one fresh TLS connection per request through the gateway - use the cache-read/back-to-source gap, not the absolute ms)"
+    if [ "$warm_misses" -gt 0 ]; then
+        # A freshly created container really does start with an empty cache, so the first half of the
+        # burst is not the "warm" number the name suggests. Saying so keeps the two lines honest.
+        step "perf traffic: the warm phase was not fully warm ($warm_misses slot reads went to the database), as expected on a just-created container"
+    fi
 }
 
 reset_smoke_account_state() {

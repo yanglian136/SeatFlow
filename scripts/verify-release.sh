@@ -190,6 +190,9 @@ static_checks() {
     # Same idea for the perf side: the smoke's probe list and the snapshot's judged list must stay
     # the same list. Cheap, fork-free, and it catches the drift no exit code would ever show.
     bash scripts/check-perf-uris.sh || return 1
+    # The README listing is hand-written and had already fallen behind three scripts, so the list is
+    # now derived from what is actually on disk.
+    bash scripts/check-doc-coverage.sh || return 1
     # ~3s. schema.sql only runs on an empty data directory, so a constraint added after the first
     # release silently does not exist on the volume the stack is actually serving - a fresh-volume
     # integration test stays green while the deployed system keeps the old rule.

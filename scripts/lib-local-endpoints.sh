@@ -47,15 +47,21 @@ endpoint_clear() {
     endpoint_strip
 }
 
+endpoint_value() {
+    # endpoint_value <KEY> -> the managed block's value for KEY, empty when there is no block.
+    # Reading through here is what stops a caller from re-implementing the file layout, reporting a
+    # port it likes, and leaving the port the application actually dials unmentioned.
+    [ -f "$ENDPOINT_FILE" ] || return 0
+    grep -qF -- "$ENDPOINT_BEGIN" "$ENDPOINT_FILE" || return 0
+    grep -m1 "^$1=" "$ENDPOINT_FILE" | cut -d= -f2- | tr -d '\r'
+}
+
 endpoint_state() {
     # Prints "db=HOST:PORT redis=HOST:PORT" when the block exists, "unset" otherwise.
     if [ -f "$ENDPOINT_FILE" ] && grep -qF -- "$ENDPOINT_BEGIN" "$ENDPOINT_FILE"; then
-        local dbh dbp rhh rhp
-        dbh="$(grep -m1 '^DB_HOST=' "$ENDPOINT_FILE" | cut -d= -f2)"
-        dbp="$(grep -m1 '^DB_PORT=' "$ENDPOINT_FILE" | cut -d= -f2)"
-        rhh="$(grep -m1 '^REDIS_HOST=' "$ENDPOINT_FILE" | cut -d= -f2)"
-        rhp="$(grep -m1 '^REDIS_PORT=' "$ENDPOINT_FILE" | cut -d= -f2)"
-        printf 'db=%s:%s redis=%s:%s' "$dbh" "$dbp" "$rhh" "$rhp"
+        printf 'db=%s:%s redis=%s:%s' \
+            "$(endpoint_value DB_HOST)" "$(endpoint_value DB_PORT)" \
+            "$(endpoint_value REDIS_HOST)" "$(endpoint_value REDIS_PORT)"
     else
         printf 'unset'
     fi

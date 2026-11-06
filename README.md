@@ -305,7 +305,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
   - *回归比对*要求本轮与基线轮都 `>= MIN_SAMPLES`（默认 20），否则显示 `regression check skipped (< 20 samples)`。
     两轮各几笔请求时，估计量自身的抖动就大于 20%——第 9 步第一次报的那个 `+28.8%` FAIL 就是这么来的假警。
 - **冒烟末尾自带一串固定探针，所以灯现在真判回归**：`scripts/smoke-container.sh` 在所有断言跑完、清理之前，对**没有限流规则的四种读**各打 30 笔（4 笔一批，`PERF_PROBE_COUNT` 可调、置 0 关闭）——`GET /api/users/me`、`GET /api/rooms/{id}/slots?date=`、`GET /api/reservations/my`、`GET /api/notifications/my`；给 30 而不是 20，是因为 `increase()` 只算已抓取的增量，最后一批常赶不上快照前那次 15s 抓取。`/api/auth/login`（5 次/分钟·每 IP）**不凑这个数**：把它顶到门槛只有绕过限流一条路，那一行继续只判绝对预算。
-- **时段探针轮换 2~3 个房间，快照说明列写清缓存命中比例**：30 笔全打在同一房间时，第一笔把 Redis 余量缓存填热，之后全是命中，那一行量的其实是"热缓存读"而不是现场分布。现在 `perf_traffic` 从库里取最多 `PERF_PROBE_ROOMS`（默认 3）个"有未来时段的房间+日期"配对，按请求序号轮转；`perf-snapshot.sh` 把窗口内的 `seatflow_slot_remain_cache_hits_total / ..._misses_total` 增量附在该行说明里（实测形如 `slot-remain cache 216 hits / 40 back-to-source in window`），以后谁把这行当混合负载读都会看见这句话。轮换是**被检查守着**的：模板里把房间写死成 `/rooms/7/slots` 会破坏"路径推导的模式 == 声明的模式"这条不变量，`check-perf-uris.sh` 直接判红。**轮换池不足 `PERF_PROBE_MIN_ROOMS`（默认 2）时冒烟直接 FAIL**——这些房间恰好是冒烟自己建的，哪条流程少建一个就会静默退化成单房间热缓存。实测 `PERF_PROBE_MIN_ROOMS=99` → `rotation pool is 3 room(s) but needs 99 - ... not a representative read`；显式 `PERF_PROBE_ROOM` 钉住一间时降级为提示（`pins one room, ... by choice`），不再算池检查失败。那行说明绑定的是 `PERF_SLOTS_PATTERN` 变量而非字面量，`check-perf-uris.sh` 断言"探针里恰好一条是时段模式、且就是声明的那条、且快照没写死字面量"，改名字不会再让那句提示静默消失。
+- **时段探针把"缓存读"和"回源读"分成两个数，而不是一个混合 P95**：30 笔全打在同一房间时，第一笔把 Redis 余量缓存填热，之后全是命中，那一行量的其实是"热缓存读"而不是现场分布。现在 `perf_traffic` 从库里取最多 `PERF_PROBE_ROOMS`（默认 3）个"有未来时段的房间+日期"配对，按请求序号轮转；前 15 笔按缓存现状读（缓存读），后 15 笔**每笔在发请求之前用一条 Lua 脚本原子地 `DEL` 掉自己那个房间/日期的全部余量键并立刻 `EXISTS` 复核**（回源读）。分成两段是必要的：只在段首清一次的话，只有每个房间的第一笔真回源，其余 14 笔仍是命中，那一行就变成"挂着冷标签的热读"。清与查必须在同一条脚本里：先前逐个 key `DEL` + 逐个 `EXISTS` 要 40 次 `docker exec`、约 40 秒，而 `MONITOR` 实测第 13 秒应用就把键全部重新写回来了，检查因此判红——报错的原因不是代码，是窗口太长。`/api/public/overview`（学生端登录页每 30 秒轮询它，`MobileLoginView.vue` 的 `refreshTimer`）会为**每个房间**调 `slotService.query`，进而把所有缺失的余量键 `SET NX` 填回去，所以"没人读缓存"这个前提在有客户端开着页面时并不成立；段内不做全局清、只保证每笔请求前自己那一份是空的，正是为了不被这个 30 秒周期牵着走。这两件事由**应用自己的计数器**收尾证明：冒烟在两段前后各抓一次 `seatflow_slot_remain_cache_hits_total / ..._misses_total`（计数单位是"时段"，一笔请求会一口气读该房间该日全部时段），回源段 misses 小于笔数就 FAIL，并把"实际 misses / 按 `SLOTS_PER_PAIR` 推算的期望"印在行里。实测一轮：缓存读 `n=15 median 50.2ms max 56.0ms（100 次命中，0 次回源）`，回源读 `n=15 median 63.0ms max 98.3ms（100 次回源 / 期望约 90，删除 100 个键）`。`perf-snapshot.sh` 那一行仍给服务端混合 P95，说明列附窗口内的 `slot-remain cache 216 hits / 40 back-to-source in window`，以后谁把这行当纯热缓存读都会看见这句话。轮换是**被检查守着**的：模板里把房间写死成 `/rooms/7/slots` 会破坏"路径推导的模式 == 声明的模式"这条不变量，`check-perf-uris.sh` 直接判红。**轮换池不足 `PERF_PROBE_MIN_ROOMS`（默认 2）时冒烟直接 FAIL**——这些房间恰好是冒烟自己建的，哪条流程少建一个就会静默退化成单房间热缓存。实测 `PERF_PROBE_MIN_ROOMS=99` → `rotation pool is 3 room(s) but needs 99 - ... not a representative read`；显式 `PERF_PROBE_ROOM` 钉住一间时降级为提示（`pins one room, ... by choice`），不再算池检查失败。那行说明绑定的是 `PERF_SLOTS_PATTERN` 变量而非字面量，`check-perf-uris.sh` 断言"探针里恰好一条是时段模式、且就是声明的那条、且快照没写死字面量"，改名字不会再让那句提示静默消失。
 - **绝对差死区是探针逼出来的**：这四行进入回归比对后，第一次门禁就报四行全红（`+117%`、`+109%`、`+60%`、`+53%`）。原因是那一轮 `src/test` 变了 → 镜像重建 → 应用容器被替换，探针量到的是冷 JIT + 空连接池 + 冷余量缓存。同一份代码连跑三轮实测 `/api/users/me` 13.4 → 29.1 → 20.1ms：**每一步都过 20%，但最大只有 15.7ms**。所以判定改成"百分比 + 绝对差"两条都过才红，`MIN_REGRESSION_MS=0` 可退回只看百分比；双向验过：同一份伪造基线（16ms/10ms）下，死区 50ms 时两行显示 `within 50ms dead band (+4.1ms / +16.5ms)` 且退出 0，把死区降到 2ms 后同一批读数立刻 `regression over 20% and 2ms` 且退出 1。压测尺度（P95 秒级）上 50ms 只占 1.7%，不会掩盖真回归。
 - **基线不会被"安静的一轮"抹掉**：某个 uri 本轮无样本时沿用上一轮数值、样本记 0 并标注 `carried forward`；整轮都没有样本时脚本**不覆盖** `perf-snapshot.tsv` 直接以 2 退出（否则回归比对的历史就被 NaN 行冲掉了）。
 - **只有真测出来的行才能当基线**：历史里的行要状态是 `PASS`/`FAIL`、同尺度、同日、样本达标才会被算进中位数；`SKIP`、`carried forward`、薄样本与旧格式行一律排除，全被排除时显示 `no comparable baseline (N eligible history row(s) today)`。tsv 的第 5 列 `samples` 就是为这个判断存在的。
@@ -314,6 +314,7 @@ WINDOW=10m URIS="/api/users/me" bash scripts/perf-snapshot.sh
 - **两条流量尺度分开存基线**：`PROM_SCALE`（默认 `smoke`）决定读哪一路序列，基线文件也跟着分开——门禁读 `docs/test-reports/perf-snapshot.tsv`，压测读 `perf-snapshot-load.tsv`。拿 100ms 的冒烟行去和 4000ms 的压测行互相当基线不是"回退"，是两个实验。序列上的 `scale` 标签由 `monitoring/prometheus.yml` 打（`app:8080 → smoke`，压测 JVM `host.docker.internal:18082 → load`）。
 - `UNKNOWN_STRICT=1` 可把"`uri=UNKNOWN` 计数 > 0"（404/405、前端调错方法）从提示升级为判红；默认只提示，避免一次探测就弄红整条门禁。
 - 产物：`perf-snapshot.md`（人看的表）、`perf-snapshot.tsv`（最近一轮，滚动覆盖）与 `perf-snapshot-history-<UTC日>.tsv`（**每天一个**追加式历史，判定只读当天那个）。按天分文件的原因：单一滚动文件要按行封顶（每轮 6 行，`SNAPSHOT_HISTORY_KEEP=60` 只够十轮），一天跑几次门禁趋势就只剩几小时；按天分之后每天的文件自成窗口（`SNAPSHOT_HISTORY_KEEP` 变成**当天文件**的行上限），diff 小而局部，旧文件天然就是趋势档案。三份都随仓库提交，只写合格（`PASS`/`FAIL`）的行；跨机可比性优先于 diff 干净。冷车道同理：`perf-snapshot-cold-history-<UTC日>.tsv`。
+- **历史保留策略（所以"趋势看多远"有明确答案）**：`perf-snapshot.sh` 写完当天文件后删掉早于 `SNAPSHOT_HISTORY_DAYS`（默认 **14** 天）的日文件，并打印 `history: pruned 2026-10-01 (older than 14 days, keeping from 2026-10-23)`；设 0 关闭。要看更久以前就读 git 历史，不要指望目录里堆着。这段是删文件的逻辑，所以在临时目录里按 1/3/14 天三档验过才接进门禁——第一版把 `2026-10-01` 用 `${day##*-}` 截成了 `"01"`，连**当天文件**都会被删掉，沙箱测试当场抓到。
 - 无样本的 uri 记 `SKIP`（先跑 `bash scripts/smoke-container.sh` 造流量再快照）；`GET /api/reservations` 这类不存在的组合会返回 405，只留下 `UNKNOWN` 标签，不会污染快照。
 
 ### 压测历史可比较
@@ -449,7 +450,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis
 
 ### 2. 配置环境变量
 
-开发运行（IDE 或 `mvn spring-boot:run`）连接 `localhost:13308/seatflow` 与 `localhost:16380`。应用不再内置 JWT/管理员/数据库密码，必须显式提供：
+开发运行（IDE 或 `mvn spring-boot:run`）默认连 `localhost:13308/seatflow` 与 `localhost:16380`——那是 `application.yml` 的默认值；**实际连哪儿由 `secrets/local-env.properties` 里的受管端点块决定**（本机目前是 `127.0.0.1:3306` + `127.0.0.1:16399`，见下面"IDE 连哪个数据库"一节），`bash scripts/dev-offline.sh status` 一屏就能看出真值。应用不再内置 JWT/管理员/数据库密码，必须显式提供：
 
 ```bash
 export DB_USERNAME=seatflow
@@ -469,7 +470,7 @@ mvn spring-boot:run
 | `DB_USERNAME` | `seatflow` | 数据库用户 |
 | `DB_PASSWORD` | 空 | 数据库密码；开发读 secrets，Compose 由 configtree 注入 |
 | `REDIS_HOST` | `localhost` | Redis 主机 |
-| `REDIS_PORT` | `16380` | Redis 端口（Docker 开发库） |
+| `REDIS_PORT` | `16380` | Redis 端口（Docker 开发库默认值；有受管端点块时被块里的值覆盖，本机为 `16399`） |
 | `REDIS_PASSWORD` | 空 | Redis 密码；Compose 由 secret 注入 `spring.data.redis.password` |
 | `REDIS_DATABASE` | `0` | Redis 库号 |
 | `REDIS_TIMEOUT` | `500ms` | Redis 命令超时；JMeter 验收使用 2s |
@@ -589,7 +590,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
 - **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它**先跑 `check-secrets.sh` 再碰 Docker**——少一个 `secrets/*.txt` 时脚本直接点名是哪个文件、退出 1，而不是等 compose 抛一句看不懂的 secret 错。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
 - 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。**`up-demo.sh` 起的演示栈会导出 `ADMIN_FORCE_PASSWORD_CHANGE=false`**，种子管理员不需要先改密，`cat` 出来的那行在任何时刻都是当前可用口令；不设这个变量的部署（含直接 `docker compose up`）保持产品默认 `true`，首登必须先改密。
-- **学生端（V2.6）：同一个工程的 `/m/*` 路由，不用另起服务**。浏览器开 <http://localhost:5173/m>（手机访问把 localhost 换成局域网 IP，Vite 已 `host: '0.0.0.0'`），未登录会跳到 `/m/login`。学生登录**不需要验证码**，演示账号 `demo0001..3` 的口令见 `scripts/seed-demo.sh` 的 `DEMO_PASSWORD`；页面覆盖自习室与选时段、下单、我的预约与取消、候补、通知、个人中心。学生端不依赖 Element Plus，是手写的移动层（`src/styles/mobile.css` + `src/layouts/MobileShell.vue`），与管理端共用 `http/session/types`。管理端与学生端在同一浏览器里会互相顶掉会话（只有一份令牌），演示时请用两个浏览器或一个隐身窗口。
+- **学生端（V2.6）：同一个工程的 `/m/*` 路由，不用另起服务**。浏览器开 <http://localhost:5173/m>（手机访问把 localhost 换成局域网 IP，Vite 已 `host: '0.0.0.0'`），未登录会跳到 `/m/login`。学生登录**不需要验证码**，演示账号 `demo0001..3` 的口令见 `scripts/seed-demo.sh` 的 `DEMO_PASSWORD`；页面覆盖自习室与选时段、下单、我的预约与取消、候补、通知、个人中心。学生端不依赖 Element Plus，是手写的移动层（`src/styles/mobile.css` + `src/layouts/MobileShell.vue`），与管理端共用 `http/session/types`。**两套会话按受众分键**（`seatflow_admin_*` / `seatflow_student_*`），同一浏览器里同时开着两个端不会互相顶掉。**退出入口与受众一致**：手机壳在顶栏右侧的"退出"徽章；桌面壳（≥1000px）在**顶栏右上角**——账号名 + "退出登录"，与管理端 `.account-trigger` 同一位置（1280px 下实测两者左边缘 x=1184 / x=1183），侧栏底部不再有第二个退出按钮，也不重复显示昵称。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
 - 若本机已有进程占用 `8080`，先停止开发用后端再启动 Compose。
 - **在 PowerShell 里跑本仓库的 `.sh` 脚本**：直接写 `bash xxx.sh` 会去叫 WSL 的 bash，而这台机器的 WSL 里没有 `/bin/bash`，报 `execvpe(/bin/bash) failed`。用 Git 自带的那个：
@@ -612,7 +613,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
   ```
   然后 IDEA 点 Run，管理端页面 `cd web-admin && npm run dev` → http://localhost:5173/。
   **备选：完全独立的私有实例** `bash scripts/dev-offline.sh up` 会另起一台 `13399` 的 MySQL（自带 `schema.sql`，数据在 `D:/_tools/seatflow-dev`，不碰你 3306）+ Redis，并把端点指向它们；`down` 收回。**这条路的实例你在 Navicat 里看不到**，所以只适合临时验证，别当日常开发库——曾经因为它占了 `13308` 导致 IDE 静默连到空库，见 `docs/test-reports/full-code-review-fixes-2026-11-03.md` §11。
-  随时查"IDE 现在会连谁"：`bash scripts/dev-offline.sh status`（末行 `IDE endpoint -> db=… redis=…`，`unset` 表示走 `application.yml` 默认值）。
+  随时查"IDE 现在会连谁"：`bash scripts/dev-offline.sh status`。末三行分别是 `IDE endpoint -> db=… redis=…`（`unset` 表示走 `application.yml` 默认值）、`IDE redis -> host:port reachable/DOWN`、`host database -> …`。**`IDE redis` 那一行探的是端点块里那个地址本身**，不是脚本自己的默认端口，探测方式是 bash 的 `/dev/tcp`（这台机器的 `netstat -ano` 会漏掉明明在监听的端口，实测 16399 在监听时 netstat 一行都没有）；端点块缺失时它退回读 `application.yml` 里的 `${REDIS_PORT:…}` 默认值，并且**明确说出这个值是从哪来的**——因为"块被抹掉→静默连到另一个库/另一个 Redis"是本仓库真发生过的事故。端点不可达时 `status` 退出码为 1 并直接给恢复命令（`DEV_ONLY=redis bash scripts/dev-offline.sh up`），这样它除了给人看，也能被脚本 gate 住。附件那种"应用日志里只有一句 `Unable to connect to Redis`"的情况，现在一行就能对上原因。
 - Docker 开发栈（`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql redis`，`127.0.0.1:13308/16380`）与 `bash scripts/idea-env.sh`（打印一行四个凭证供手工粘贴）都仍然可用；`idea-env.sh` 会把本机 secrets 打到 stdout，别把输出贴进 issue 或提交信息。
 - **本机 Redis 是 3.2.100**：`--no-auth-warning`（4.0+）和 `REDISCLI_AUTH`（4.0+）都不存在，`redis-cli -a` 会把口令写进命令行。`dev-offline.sh` 因此把 `AUTH` 从 stdin 喂进去，口令只在配置文件里。
 - **前端页面也不要 Docker**：后端在 8080 跑起来后，直接在 `web-admin/` 下 `npm run dev`，Vite 会开在 <http://localhost:5173/> 并把 `/api` 反代到 `http://127.0.0.1:8080`（`vite.config.ts` 的 `server.proxy`，可用 `VITE_PROXY_TARGET` 改目标）。这条路和容器里 nginx 的同源反代等价，只是没有 TLS 与 CSP 那些响应头——**用它做功能验收可以，别把它当成生产形态的验收**。`vite.config.ts` 里 `host: '0.0.0.0'` 是有意的（方便手机/局域网联调），不需要就改成 `127.0.0.1`，否则同网段能直连你的开发后端。
@@ -739,6 +740,8 @@ SeatFlow/
 │   ├── lib-test-counts.sh        # 从 surefire/failsafe 汇总数本次真正执行的用例数
 │   ├── test-slot-window.sh       # 时刻矩阵：跨午夜逐分钟/逐 5 秒扫窗口不变量（门禁静态阶段跑）
 │   ├── test-schema-migration.sh  # schema.sql 的约束/索引改动必须有对应迁移步骤（门禁静态阶段跑）
+│   ├── check-doc-coverage.sh     # scripts/*.sh 必须都出现在本清单里，反向也查（门禁静态阶段跑）
+│   ├── lib-db-probe.sh           # 共用库：用 mysql 客户端错误号判断本机库是"在恢复/静默/可答"
 │   ├── idea-env.sh               # 打印 IDE 直接跑所需的环境变量（本地开发用）
 │   ├── dev-offline.sh            # 本机拉起 13399/16399 的 MySQL+Redis（或 DEV_ONLY=redis 只起 Redis）
 │   ├── setup-host-db.sh          # 把 IDE 指向你自己在 3306 的 seatflow 库并补齐结构（交互式输口令）

@@ -2,15 +2,16 @@
 # Run MySQL and Redis for this project on the host, so an IDE launch needs neither Docker nor any
 # run-configuration edits.
 #
-# Why this exists: SeatFlowApplication needs three things an IDE does not have - credentials,
-# MySQL on 13308 and Redis on 16380. The container path supplies all three, but when Docker Desktop
-# is wedged the IDE button dies with "seatflow.jwt.secret must be at least 32 bytes", which reads
-# like a code problem and is really a missing-supply problem. Credentials now arrive through
-# secrets/local-env.properties (see scripts/init-secrets.sh), and this script supplies the two
-# servers with the ports and passwords application.yml already defaults to.
+# Why this exists: SeatFlowApplication needs three things an IDE does not have - credentials, a MySQL
+# and a Redis. The container path supplies all three, but when Docker Desktop is wedged the IDE button
+# dies with "seatflow.jwt.secret must be at least 32 bytes", which reads like a code problem and is
+# really a missing-supply problem. Credentials now arrive through secrets/local-env.properties (see
+# scripts/init-secrets.sh), and this script supplies the two servers on its own ports, 13399 and
+# 16399 - deliberately NOT the 13308/16380 that docker-compose.dev.yml publishes, because a second
+# instance on the same port and the same database name is how "my data disappeared" happened once.
 #
 # Nothing here touches a server you did not start: it uses its own data directory under
-# D:/_tools/seatflow-dev, binds 127.0.0.1 only, and refuses to run if 13308/16380 are already
+# D:/_tools/seatflow-dev, binds 127.0.0.1 only, and refuses to run if its own ports are already
 # listening without a matching pid file. Port 3306 is never referenced.
 #
 # Usage:
@@ -39,6 +40,7 @@ MYSQL_PORT="${DEV_MYSQL_PORT:-13399}"
 REDIS_PORT="${DEV_REDIS_PORT:-16399}"
 WORK="${DEV_WORK_ROOT:-D:/_tools/seatflow-dev}"
 SCHEMA="src/main/resources/db/schema.sql"
+APP_YML="src/main/resources/application.yml"
 DB_NAME="seatflow"
 DB_APP_USER="seatflow"
 
@@ -85,6 +87,43 @@ listening() {
     netstat -ano 2>/dev/null | grep -Eq "[:.]$1[[:space:]].*LISTENING"
 }
 
+tcp_reachable() {
+    # tcp_reachable <host> <port> -> 0 when a socket actually opens. Deliberately not netstat: on this
+    # Git Bash netstat has repeatedly left out listeners that answer perfectly well (16399 among
+    # them), and the question an IDE run asks is "can I connect", not "did a snapshot list the port".
+    (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
+}
+
+yml_default() {
+    # yml_default <ENV KEY> -> the fallback inside application.yml's "${KEY:fallback}" placeholder,
+    # read out of the file so this check can never drift away from the value it is talking about.
+    # One awk rule, not two: `i = index(...)` on its own line is a pattern with no action, so awk
+    # applies its default print and the yaml line itself lands on stdout ahead of the value.
+    [ -f "$APP_YML" ] || return 0
+    awk -v k="$1" '{
+        i = index($0, "${" k ":")
+        if (i) { s = substr($0, i + length(k) + 3); sub(/\}.*/, "", s); print s; exit }
+    }' "$APP_YML"
+}
+
+endpoint_redis_target() {
+    # Prints "<host> <port> <where that came from>" for the Redis the application will really dial:
+    # the managed block when it exists, application.yml's own default when it does not. status used
+    # to print only this script's port, which hid the actual outage - the block pointed the IDE at
+    # 16399, that server was down, the app logged a bare "Unable to connect to Redis", and the two
+    # facts never met in one sentence.
+    local host port
+    host="$(endpoint_value REDIS_HOST)"
+    port="$(endpoint_value REDIS_PORT)"
+    if [ -n "$port" ]; then
+        printf '%s %s endpoint block\n' "$host" "$port"
+        return 0
+    fi
+    host="$(yml_default REDIS_HOST)"
+    port="$(yml_default REDIS_PORT)"
+    printf '%s %s application.yml default\n' "${host:-localhost}" "${port:-none}"
+}
+
 require_binaries() {
     for b in "$MYSQLD" "$MYSQL" "$MYSQLADMIN" "$REDIS_SERVER" "$REDIS_CLI"; do
         [ -x "$b" ] || die "missing executable: $b (override with MYSQL_BASE / REDIS_SERVER)"
@@ -121,13 +160,33 @@ redis_ready() {
     [ "$(redis_cli_authed PING | tail -1)" = "PONG" ]
 }
 
+redis_endpoint_report() {
+    # One line that answers the question the app log cannot: is the endpoint the IDE dials actually
+    # there, and which command puts it back. Without it "Unable to connect to Redis" and "the offline
+    # server is stopped" stay two facts that nobody meets.
+    local host port origin
+    read -r host port origin <<<"$(endpoint_redis_target)"
+    case "$origin" in
+        "endpoint block") origin="from the endpoint block" ;;
+        *) origin="application.yml's default, the block is absent" ;;
+    esac
+    if tcp_reachable "$host" "$port"; then
+        printf '%s:%s reachable (%s)\n' "$host" "$port" "$origin"
+        return 0
+    fi
+    EP_UNREACHABLE=1
+    printf '%s:%s DOWN (%s) - the app will log "Unable to connect to Redis"\n' "$host" "$port" "$origin"
+    printf '                recover with: DEV_ONLY=redis bash scripts/dev-offline.sh up\n'
+    return 0
+}
+
 host_db_probe() {
     # Tell "not running" apart from "running but still in InnoDB crash recovery" - see
     # scripts/lib-db-probe.sh for why that distinction matters before anyone reaches for the kill.
     local file="$SECRETS/local-env.properties" host port verdict
     [ -f "$file" ] || { echo "unknown (no secrets/local-env.properties)"; return; }
-    host="$(grep -m1 '^DB_HOST=' "$file" | cut -d= -f2 | tr -d '\r')"
-    port="$(grep -m1 '^DB_PORT=' "$file" | cut -d= -f2 | tr -d '\r')"
+    host="$(endpoint_value DB_HOST)"
+    port="$(endpoint_value DB_PORT)"
     [ -n "$host" ] && [ -n "$port" ] || { echo 'unknown (DB_HOST/DB_PORT not recorded)'; return; }
     if [ "$port" = "$MYSQL_PORT" ]; then
         echo 'same server as above'
@@ -311,7 +370,9 @@ EOF
         printf 'datadir %s -> ' "$MYSQL_DATA"
         [ -d "$MYSQL_DATA/mysql" ] && echo "present" || echo "absent (a RESET=1 up would create it)"
         printf 'IDE endpoint -> %s\n' "$(endpoint_state)"
+        printf 'IDE redis    -> '; redis_endpoint_report
         printf 'host database -> '; host_db_probe
+        [ "${EP_UNREACHABLE:-0}" -eq 0 ] || exit 1
         ;;
     *)
         die "unknown action '$ACTION' (use up | down | status)"

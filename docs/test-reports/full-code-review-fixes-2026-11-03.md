@@ -980,3 +980,118 @@ RELEASE VERIFY: PASS  (total 250s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 ```
 
 本轮无 Java/前端文件改动，跑 `--smoke-only` 档；单测/集成显示 SKIP 是档位行为，不是被跳过——两阶段的 `[43 tests] / [32 tests]` 实测记录在上面 §35（`--fast` PASS 376s）。
+
+## 38. 一句 `Unable to connect to Redis` 牵出两个真 bug（2026-11-06）
+
+用户这次给的不是需求，是一段 IDEA 控制台日志：应用起来后每隔 30 秒刷 `Failed to poll expiry queue: Unable to connect to Redis`，根因链是 `RedisConnectionFailureException` → `Unable to connect to 127.0.0.1/<unresolved>:16399` → `Connection refused`。日志本身只说"连不上"，不说"连的是谁、谁该在"。查下去得到两个独立 bug，加上一个我自己的操作错误。
+
+### 1. IDE 端点体检：`status` 报的是自己的端口，不是应用要连的地址
+
+`secrets/local-env.properties` 的受管块（`lib-local-endpoints.sh` 写）把 IDE 指到 `db=127.0.0.1:3306 redis=127.0.0.1:16399`，而 16399 那台离线 Redis 是**启动它的终端的后台进程**，窗口一关就没了：
+
+```
+BEFORE  bash scripts/dev-offline.sh status
+        redis 127.0.0.1:16399 -> down
+        IDE endpoint -> db=127.0.0.1:3306 redis=127.0.0.1:16399        ← 两行并排放着，谁也没说这俩是同一件事
+AFTER   IDE redis    -> 127.0.0.1:16399 reachable (from the endpoint block)
+```
+
+现在 `status` 探的是**块里那个地址本身**（`endpoint_value REDIS_HOST/REDIS_PORT`），块缺失时退回读 `application.yml` 的 `${REDIS_HOST:…}` / `${REDIS_PORT:…}` 并说明值的来源；不可达就打恢复命令并**退出码 1**，这样它不只给人看，也能被脚本 gate。实测两个分支：
+
+```
+块存在且服务活着     → IDE redis -> 127.0.0.1:16399 reachable (from the endpoint block)      rc=0
+块被 down 删掉       → IDE redis -> localhost:16380 DOWN (application.yml's default, the
+                       block is absent) - the app will log "Unable to connect to Redis"       rc=1
+                       recover with: DEV_ONLY=redis bash scripts/dev-offline.sh up
+```
+
+**探测方式换掉了，这点值得单独记。** 第一版用脚本里已有的 `listening()`（`netstat -ano | grep LISTENING`），但同一时刻实测：`/dev/tcp` 连得上、`redis-cli PING` 回 `PONG`，而 `netstat` 里匹配 16399 的 LISTENING 行数量是 **0**。这台机器的 netstat 会漏掉明明在监听的端口（§84 早就记过 5173/16399 两次），所以判定改成 bash 的 `/dev/tcp` 直接开一个 socket——问的本来就该是"能不能连上"。
+
+恢复动作没有代码风险：`start_redis` 第一件事就是 `redis_ready` 探测，已经在跑就打印 `Redis already answering on 127.0.0.1:16399` 后返回，所以 `DEV_ONLY=redis bash scripts/dev-offline.sh up` 可以重复执行；顺手也验证了 IDE 端点里那条 `REDIS_PASSWORD` 与离线实例的 `requirepass` 确实是同一个值（`AUTH`+`PING` 回 `PONG`，口令只在管道里走、没有打印）。
+
+### 2. 半块端点配置是一条静态红线
+
+`init-secrets.sh` 用 `>` 截断重写 `local-env.properties`、把端点块一起抹掉那起事故（§33 记过）说明：块"缺半截"比"整段没有"更危险，因为 `REDIS_PORT` 缺失时应用会**静默用默认端口连上另一个地方**。`check-secrets.sh` 因此加一条：块存在则四键必须齐全。双向验证：
+
+```
+真文件 → ok:   IDE endpoint block is complete: db=127.0.0.1:3306 redis=127.0.0.1:16399   rc=0
+半块   → FAIL: /tmp/half.properties has the managed block but no value for: REDIS_HOST REDIS_PORT  rc=1
+```
+
+### 3. 时段探针那两个数：清缓存的窗口本身就是 bug
+
+上一轮把 `/api/rooms/{id}/slots` 的探针分成"暖段/冷段"，做法是段首逐个 key `DEL` 再逐个 `EXISTS` 复核，门禁判红 `the remain cache was still present after clearing`。挂 `redis-cli MONITOR` 过滤 `slot:remain` 才看见真相：
+
+```
+1793938332.676 [127.0.0.1] "del" "seatflow:slot:remain:2907"      ← 我的删除
+1793938345.745 [172.20.0.3] "MGET" seatflow:slot:remain:2907 …    ← 13 秒后应用在读同一批键
+1793938345.747 [172.20.0.3] "SET" seatflow:slot:remain:2907 "2" PX 4654253 NX
+1793938355.235 [127.0.0.1] "exists" "seatflow:slot:remain:2907"   → 1，我的复核判红
+```
+
+两个结论，缺一不可：
+
+- **窗口太长**：20 个键 × 两轮 `docker exec` ≈ 40 秒，每次往返约 1.1 秒。现在 `DEL` 与 `EXISTS` 写进同一条 Lua（Redis 执行脚本不与其他客户端交错），一次往返返回"删了几个 / 还剩几个"，`rem != 0` 才是真异常。
+- **一次清理根本量不出"回源"**：应用 `getRemaining` 是 miss 之后 `setIfAbsent` 立刻回填，所以段首清一次只有每个房间的第一笔真回源，后面 14 笔仍是命中——那行数字挂着"冷"标签却是热读。现在**每笔冷探针在发请求之前先清自己那个房间/日期**（`burst … clear-each`），并且用应用自己的计数器收尾：`seatflow_slot_remain_cache_misses_total`（单位是"时段"，一笔请求读该房间该日全部时段）在两段前后各抓一次，回源段 misses 小于笔数直接 FAIL。
+
+**为什么会有第 13 秒那次读？** 顺着 `MONITOR` 找到调用方：`/api/public/overview` → `PublicOverviewService` 对每个房间调 `slotService.query` → `getRemaining` 重建全部缺失键，而学生端登录页 `MobileLoginView.vue:129` 的 `refreshTimer` 每 30 秒打它一次（`MONITOR` 里两次 MGET 间隔正好 30 秒）。也就是说"没人读缓存"这个前提，在任何还开着页面的环境里都不成立——这条已经写进 README 与需求文档的口径里，而不是留成下次再踩的坑。
+
+实测（同一轮门禁里）：
+
+```
+slots cache-read      n=15 median 48.5ms max 58.5ms  (100 cache reads, 0 went to the database)
+slots back-to-source  n=15 median 61.2ms max 86.2ms  (100 uncached slot reads of ~90, 100 keys deleted)
+```
+
+反例注入（把 `clear-each` 去掉，另存 `scripts/tmp-cc.sh` 跑完整冒烟，跑完即删）：
+
+```
+slots cache-read      n=15 median 51.0ms max 71.4ms  (100 cache reads, 0 went to the database)
+slots back-to-source  n=15 median 51.8ms max 72.9ms  (0 uncached slot reads of ~90, 0 keys deleted)
+FAIL: perf traffic: the cold phase counted only 0 uncached slot reads over 15 probes (~90 expected)
+      - something re-warmed the cache in front of the probes, so that number is a cache read wearing a cold label
+SMOKE FAIL (1 step(s) failed)
+```
+
+两行中位数 51.0 / 51.8 几乎相等——这正是断言要拦的那种假数；断言红、清理与后续步骤照常跑完（`SMOKE FAIL` 后仍有 `smoke data removed and verified`）。
+
+### 4. 我这一轮自己犯的四个错，都记下来
+
+- **跑 `up` 忘了带 `DEV_ONLY=redis`**：本想造一个"端点指向死端口"的反例，结果走了完整 `up` 分支，在本机另起了一台 `13399` 的 mysqld + `16999` 的 Redis，还把端点块改写到那两个端口上，而且我把整条命令的输出重定向到了 `/dev/null`，所以现场什么都没看见。后果是可恢复的（`down` 之后 `DEV_ONLY=redis up` 把块写回 `3306 + 16399`，用户的 3306 全程未受影响，实测 `SELECT COUNT(*) FROM user` = 7），但两个 Redis 实例共用 `D:/_tools/seatflow-dev/redis-data` 这个 AOF 目录是真实风险。**规矩：动进程的实验不许吞输出**，反例也优先用"改配置文件"而不是"再起一个服务"来造。
+- **一次 Edit 写坏了 `check-secrets.sh`**：`old_string` 只带一个换行、`new_string` 不带，结果 `LOCAL_ENV="..."` 和下一行 `if [ -f … ]` 黏成一行。文件仍能通过 `bash -n`？不，`bash -n` 立刻报了出来——所以这条流程有效：**每次编辑脚本先 `bash -n`，再看一眼 diff 的行数变化是否符合预期**。
+- **一次 `python - <<EOF` 想删掉一个旧函数，脚本报"成功"但文件没动**：`grep` 复查发现函数还在。改用 Edit 工具后一次成功。教训是**批量文本处理之后必须用第二种手段确认磁盘状态**，不能信"命令退出 0"。（这台机器上 `python` 也不是可用的解释器。）
+- **门禁日志里那行 `verify rc=0` 是我自己的笔误**（重定向写错文件名），权威结论必须以 `RELEASE VERIFY:` 那一行为准——上一轮我差点把它当成"已经绿了"的证据。
+
+### 5. 本轮门禁实测
+
+```
+--smoke-only 档（本轮改的是脚本与文档，含快照红绿灯）：
+
+```
+  static checks (secrets + compose)  PASS  29s   ← 含 check-secrets 新增的端点块断言 + check-doc-coverage
+  image build                        PASS  11s
+  deploy + health                    PASS  17s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 180s   ← cache-read 48.5ms / back-to-source 61.2ms 两段都有数
+  perf snapshot (P95 budgets)        PASS  26s [lane=smoke]
+RELEASE VERIFY: PASS  (total 269s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only]
+```
+
+再跑 `--fast` 档证明**旧功能没被这轮改动碰坏**（Java、前端源码本轮零改动，但脚本与门禁结构动了，单测/集成/冒烟三段都要真跑）：
+
+```
+  static checks (secrets + compose)  PASS  29s
+  unit tests                         PASS  53s [43 tests]
+  integration tests + gate           PASS 144s [32 tests]
+  image build                        PASS  11s
+  deploy + health                    PASS  18s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 187s
+  backup + restore drill             SKIP  -
+  perf snapshot (P95 budgets)        SKIP  set PERF_SNAPSHOT=1
+RELEASE VERIFY: PASS  (total 447s)   [bash scripts/verify-release.sh --fast]
+```
+
+`/api/rooms/{id}/slots` 那行在快照里仍是服务端混合 P95（实测 `21.8ms`，说明列 `slot-remain cache 174 hits / 35 back-to-source in window`，与 5 次合格行的中位数比 `-1.4%`）——分段两个数是**冒烟里的客户端计时**，不进 TSV；两边口径各说各的，不混用。
+
+前端与浏览器复验（退出位置那条用户报的缺陷）：`npm run build`（`vue-tsc --noEmit` + vite）通过；CDP 无头 Edge 在 1280px 与 390px 各测一遍——学生端桌面壳"退出登录"左边缘 `x=1184`，管理端 `.account-trigger` `x=1183`，差 1px；侧栏底部按钮数 `footButtons=0`（旧的第二个退出入口已移除）；点击后落 `/m/login` 且 `seatflow_student_token` 已清空；手机壳顶栏徽章为 `["通知","退出"]`，点击"退出"同样落 `/m/login`（手机段重新登录再测，避免复用已进拒绝名单的那枚 jti）。

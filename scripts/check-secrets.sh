@@ -207,6 +207,28 @@ if [ -f docker-compose.yml ] && [ -f secrets/admin_password.container.txt ]; the
     pass "host and container admin credentials are separate files"
 fi
 
+# 10. The managed IDE endpoint block is either complete or absent. The recorded incident was
+#     init-secrets.sh truncating local-env.properties and taking the block with it: REDIS_PORT then
+#     falls back to application.yml's default, the IDE connects to a different server than the one
+#     the operator started, and nothing complains.
+# shellcheck source=scripts/lib-local-endpoints.sh
+. scripts/lib-local-endpoints.sh
+if [ -f "$ENDPOINT_FILE" ] && grep -qF -- "$ENDPOINT_BEGIN" "$ENDPOINT_FILE"; then
+    INCOMPLETE=""
+    for ep_key in DB_HOST DB_PORT REDIS_HOST REDIS_PORT; do
+        [ -n "$(endpoint_value "$ep_key")" ] || INCOMPLETE="$INCOMPLETE $ep_key"
+    done
+    if [ -n "$INCOMPLETE" ]; then
+        fail "$ENDPOINT_FILE has the managed block but no value for:$INCOMPLETE"
+        echo "       the IDE would silently use application.yml defaults for those keys."
+        echo "       rewrite the whole block with: bash scripts/dev-offline.sh up   (or setup-host-db.sh)"
+    else
+        pass "IDE endpoint block is complete: $(endpoint_state)"
+    fi
+else
+    pass "no IDE endpoint block (the app uses application.yml's own defaults)"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     echo
     echo "Secret gate FAILED."
