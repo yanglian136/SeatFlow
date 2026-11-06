@@ -1064,7 +1064,6 @@ SMOKE FAIL (1 step(s) failed)
 
 ### 5. 本轮门禁实测
 
-```
 --smoke-only 档（本轮改的是脚本与文档，含快照红绿灯）：
 
 ```
