@@ -16,23 +16,22 @@ PERF_PROBES=(
     "/api/rooms/{id}/slots|/rooms/PROBE_ROOM/slots?date=PROBE_DATE"
     "/api/reservations/my|/reservations/my"
     "/api/notifications/my|/notifications/my"
+    # The board is public and cached, so 30 back-to-back probes mostly measure the snapshot HIT path -
+    # which is exactly the thing that can silently stop working (window <= poll period, or a stack
+    # started with OVERVIEW_SNAPSHOT_SECONDS=0). perf-snapshot.sh labels the row with the loads/hits
+    # delta of the same window so nobody reads it as "30 full sweeps".
+    # This is not a rate-limit exception: the gateway allows 60/minute per IP and 30 probes fit inside
+    # that with room for the smoke's own board calls - measured, 30 requests, every one HTTP 200.
+    "/api/public/overview|/public/overview"
 )
 
 # Judged against the absolute budget only. These are deliberately NOT probed up to MIN_SAMPLES:
 # /api/auth/login is limited to 5 requests/minute per IP and POST /api/reservations to 10/minute
 # plus the per-day seat rules, so forcing them to the bar would mean routing around a security
 # limit or inventing bookings.
-#
-# /api/public/overview belongs here for the same reason: the gateway limits it to 60/minute per IP,
-# so 30 probes would be a self-inflicted 429. It still gets a row because it is the most public
-# endpoint the system has and the one the login page polls - before this it had no budget judgement
-# at all, and a board regression (a sweep that stopped being batched, a snapshot that stopped
-# folding) showed up nowhere. Its samples come from real traffic: the smoke calls it, the pages
-# poll it. A window with no samples is reported as SKIP, not red.
 PERF_THIN_URIS=(
     "/api/reservations"
     "/api/auth/login"
-    "/api/public/overview"
 )
 
 # The micrometer pattern for the slot query, declared once because two other places have to agree
@@ -40,6 +39,12 @@ PERF_THIN_URIS=(
 # must not be read as mixed load), and scripts/check-perf-uris.sh asserts the probe set contains
 # exactly one "/slots" pattern and that it is this one. A literal in each file would drift silently.
 PERF_SLOTS_PATTERN="/api/rooms/{id}/slots"
+
+# Same discipline for the board row: perf-snapshot.sh attaches the snapshot built/served note to
+# exactly this pattern, and scripts/check-perf-uris.sh asserts the probe set contains it and that the
+# snapshot binds the variable instead of a literal. Without the rule, renaming the endpoint would
+# quietly drop the note that tells a reader the row is mostly the cache-hit path.
+PERF_OVERVIEW_PATTERN="/api/public/overview"
 
 # How many probe entries target a slots path. Zero means the cache note vanished without anybody
 # noticing; more than one makes "the hot-cache row" ambiguous.

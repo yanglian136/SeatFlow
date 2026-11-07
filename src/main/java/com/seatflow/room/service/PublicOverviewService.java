@@ -38,6 +38,13 @@ public class PublicOverviewService {
         Gauge.builder("seatflow.overview.snapshot.hits", snapshot, TimedSnapshot::hits)
                 .description("Public board requests answered from the shared snapshot")
                 .register(meterRegistry);
+        // Not loads/hits derived - the actual setting in force. scripts/check-board-sql.sh spaces its
+        // sweeps past this number, because the file it could read instead only says what the image
+        // ships: Compose passes OVERVIEW_SNAPSHOT_SECONDS through, so a deployment can run with a
+        // different window than the one under review.
+        Gauge.builder("seatflow.overview.snapshot.window.seconds", snapshot, TimedSnapshot::windowSeconds)
+                .description("Shared board snapshot window currently in force, in seconds (0 = folding off)")
+                .register(meterRegistry);
     }
 
     public PublicOverviewResponse today() {

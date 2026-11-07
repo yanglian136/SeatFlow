@@ -78,7 +78,8 @@ const dateText = computed(() => {
 onMounted(() => {
   // The header clock shows the real time and calls no endpoint, so it is the exception to the
   // hidden-tab rule: an admin leaving this layout open as a duty board would otherwise see the clock
-  // freeze and have to click back into the tab to trust it.
+  // freeze and have to click back into the tab to trust it. While hidden it advances once a minute
+  // instead of once a second (see startWallClock), and it re-syncs the moment the tab is shown.
   stopClockTick = startWallClock(() => {
     now.value = new Date()
   }, 1000)

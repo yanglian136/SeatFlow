@@ -130,6 +130,27 @@ cache_note_for_slots() {
     awk -v h="$h" -v m="$m" 'BEGIN { printf "slot-remain cache %d hits / %d back-to-source in window", h + 0, m + 0 }'
 }
 
+snapshot_counter() {
+    # snapshot_counter <loads|hits> -> what the shared board snapshot did in this window. They are
+    # cumulative gauges read with increase(), the same way cache_counter reads the remain counters.
+    local query enc body
+    query="sum(increase(seatflow_overview_snapshot_$1$SCALE_ONLY_SEL[$WINDOW]))"
+    enc="$(encode_query "$query")"
+    body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
+    printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1
+}
+
+board_note_for_overview() {
+    # -> "board snapshot N built / M answered from it in window", or empty when the counters are not
+    # scraped. 30 probes of a cached endpoint mostly measure the hit path, and a row that does not say
+    # so will be read as "30 full sweeps of every room".
+    local l h
+    l="$(snapshot_counter loads)"
+    h="$(snapshot_counter hits)"
+    [ -n "$l" ] && [ -n "$h" ] && [ "$l" != "NaN" ] && [ "$h" != "NaN" ] || return 0
+    awk -v l="$l" -v h="$h" 'BEGIN { printf "board snapshot %d built / %d answered from it in window", l + 0, h + 0 }'
+}
+
 if ! timeout 20 curl -s -o /dev/null "$PROM/-/ready"; then
     echo "perf: Prometheus is not reachable at $PROM" >&2
     echo "      start it with: docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d prometheus" >&2
@@ -305,6 +326,7 @@ THIN=0
 # after the write) also keeps the seed from being this run's own numbers.
 seed_history
 SLOTS_NOTE="$(cache_note_for_slots)"
+BOARD_NOTE="$(board_note_for_overview)"
 for uri in "${URIS_ARRAY[@]}"; do
     raw="$(p95_seconds "$uri")"
     budget="$(budget_for "$uri")"
@@ -381,6 +403,9 @@ for uri in "${URIS_ARRAY[@]}"; do
         # Bound to the declared pattern, not to a copy of the string here: scripts/check-perf-uris.sh
         # fails if the probe set stops containing it, so this row can no longer lose its note silently.
         detail="$detail, $SLOTS_NOTE"
+    fi
+    if [ "$uri" = "$PERF_OVERVIEW_PATTERN" ] && [ -n "$BOARD_NOTE" ]; then
+        detail="$detail, $BOARD_NOTE"
     fi
     ROWS="$ROWS$uri	$ms	$budget	$status	$count_int	$detail"$'\n'
 done

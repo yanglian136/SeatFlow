@@ -41,9 +41,33 @@ export function startVisibleInterval(fn: () => void, ms: number): () => void {
 // nothing, and the page left open as a duty board is read precisely by someone glancing at it from
 // behind another window. Data polling stops when hidden; a display of real time does not. Both live
 // here so `window.setInterval` never appears in a view.
-export function startWallClock(fn: () => void, ms: number): () => void {
-  const timer = window.setInterval(fn, ms)
+//
+// Running it every second forever in a tab nobody is looking at is still work - one reactive update
+// per second, all day, on a duty board. So the hidden period is separate: a background tab advances
+// once a minute, and the moment it is shown again it fires immediately and goes back to seconds.
+// The visible page never shows a stale second; the hidden one is at most a minute coarse.
+export function startWallClock(fn: () => void, ms: number, hiddenMs = 60_000): () => void {
+  let timer = 0
+
+  const runAt = (period: number): void => {
+    if (timer !== 0) {
+      window.clearInterval(timer)
+    }
+    timer = window.setInterval(fn, period)
+  }
+
+  const onVisibility = (): void => {
+    fn()
+    runAt(document.hidden ? hiddenMs : ms)
+  }
+
+  document.addEventListener('visibilitychange', onVisibility)
+  runAt(ms)
+
   return (): void => {
-    window.clearInterval(timer)
+    if (timer !== 0) {
+      window.clearInterval(timer)
+    }
+    document.removeEventListener('visibilitychange', onVisibility)
   }
 }

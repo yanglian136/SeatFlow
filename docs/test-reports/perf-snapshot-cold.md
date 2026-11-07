@@ -1,21 +1,21 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-06 21:12:46 +0800
+- 生成时间：2026-11-06 21:42:16 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
 - 流量尺度：`scale=smoke`，车道 `cold`（基线 `docs/test-reports/perf-snapshot-cold.tsv`，历史 `docs/test-reports/perf-snapshot-cold-history-2026-11-06.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
 
-- 判定：**PASS**（超预算或回退 0 项，无样本 1 项，样本过少未做回归比对 2 项）
+- 判定：**PASS**（超预算或回退 0 项，无样本 2 项，样本过少未做回归比对 1 项）
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 22.2 | 500 | PASS | 31 | budget 500ms, 31 samples, median 24.6ms of 4 run(s) (-9.8%) |
-| `/api/rooms/{id}/slots` | 48.9 | 500 | PASS | 36 | budget 500ms, 36 samples, median 49.1ms of 4 run(s) (-0.4%), slot-remain cache 151 hits / 101 back-to-source in window |
-| `/api/reservations/my` | 39.1 | 500 | PASS | 23 | budget 500ms, 23 samples, median 37.3ms of 2 run(s) (+4.8%) |
-| `/api/notifications/my` | 27.9 | 500 | PASS | 32 | budget 500ms, 32 samples, median 32.1ms of 4 run(s) (-13.1%) |
-| `/api/reservations` | 110.7 | 500 | PASS | 1 | budget 500ms, 1 samples, regression check skipped (< 20 samples) |
+| `/api/users/me` | 22.2 | 500 | PASS | 31 | budget 500ms, 31 samples, median 24.6ms of 5 run(s) (-9.8%) |
+| `/api/rooms/{id}/slots` | 56.6 | 500 | PASS | 36 | budget 500ms, 36 samples, median 48.9ms of 5 run(s) (+15.7%), slot-remain cache 157 hits / 124 back-to-source in window |
+| `/api/reservations/my` | 39.1 | 500 | SKIP | 0 | no samples in 5m |
+| `/api/notifications/my` | 27.7 | 500 | PASS | 34 | budget 500ms, 34 samples, median 31.9ms of 5 run(s) (-13.2%) |
+| `/api/public/overview` | 11.7 | 500 | PASS | 32 | budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 2 built / 32 answered from it in window |
+| `/api/reservations` | 110.4 | 500 | PASS | 8 | budget 500ms, 8 samples, regression check skipped (< 20 samples) |
 | `/api/auth/login` | 242.7 | 500 | SKIP | 0 | no samples in 5m |
-| `/api/public/overview` | 22.2 | 500 | PASS | 5 | budget 500ms, 5 samples, regression check skipped (< 20 samples) |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。
 

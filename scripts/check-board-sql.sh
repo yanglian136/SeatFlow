@@ -27,7 +27,12 @@ cd "$ROOT"
 
 YML="src/main/resources/application.yml"
 GATEWAY="${GATEWAY:-https://127.0.0.1:8081}"
-SWEEPS="${BOARD_SWEEPS:-3}"
+SWEEPS="${BOARD_SWEEPS:-}"
+SWEEPS_AUTOSET=0
+if [ -z "$SWEEPS" ]; then
+    SWEEPS=3
+    SWEEPS_AUTOSET=1
+fi
 FAILED=0
 
 fail() { echo "FAIL: $1"; FAILED=1; }
@@ -40,12 +45,35 @@ D_BATCHED='FROM `time_slot` WHERE ( `room_id` IN (...) AND `slot_date` = ? ) ORD
 D_PER_ROOM='FROM `time_slot` WHERE ( `room_id` = ? AND `slot_date` = ? ) ORDER BY `start_time` ASC'
 D_ROOM_BY_ID='FROM `room` WHERE `id` = ?'
 
-WINDOW="$(sed -n 's/^[[:space:]]*snapshot-seconds:[[:space:]]*\${OVERVIEW_SNAPSHOT_SECONDS:\([0-9][0-9]*\)}.*/\1/p' "$YML")"
+# The window in force on the stack, not the one the file ships: Compose passes
+# OVERVIEW_SNAPSHOT_SECONDS through, so a deployment - or a counterfactual run - can be serving a
+# different value than the reviewed default, and spacing sweeps by the file would then quietly
+# measure folded responses. The app publishes the number it is actually using.
+WINDOW="$(docker exec -i seatflow-app sh -c 'wget -qO- http://127.0.0.1:8080/actuator/prometheus' </dev/null 2>/dev/null \
+    | awk '/^seatflow_overview_snapshot_window_seconds[{ ]/ { printf "%d", $NF + 0; exit }')"
+WINDOW_SOURCE="the running app's gauge"
+if [ -z "$WINDOW" ]; then
+    WINDOW="$(sed -n 's/^[[:space:]]*snapshot-seconds:[[:space:]]*\${OVERVIEW_SNAPSHOT_SECONDS:\([0-9][0-9]*\)}.*/\1/p' "$YML")"
+    WINDOW_SOURCE="$YML (the app reported no window gauge - an image older than the gauge?)"
+fi
 case "$WINDOW" in
-    '' | *[!0-9]*) fail "$YML: could not read the snapshot window, so the sweep spacing cannot be derived"; WINDOW=35 ;;
+    '' | *[!0-9]*) fail "could not read an integer snapshot window from either the app or $YML, so the sweep spacing cannot be derived"; WINDOW=35 ;;
 esac
-GAP=$((WINDOW + 5))
-[ "$GAP" -ge 6 ] || GAP=6
+
+# Sweeps spaced past the window so each one really rebuilds. The stage's wall clock grows with the
+# window, so above 45 s the run drops to two sweeps instead of quietly becoming a three-minute stage:
+# the rules are per-sweep deltas, and two samples still tell an N+1 from a batch. With folding off
+# (window 0) nothing can be folded, so the spacing only has to separate the requests at all.
+if [ "$WINDOW" -eq 0 ]; then
+    GAP=5
+else
+    GAP=$((WINDOW + 5))
+fi
+[ "$GAP" -ge 5 ] || GAP=5
+if [ "$SWEEPS_AUTOSET" -eq 1 ] && [ "$GAP" -gt 45 ]; then
+    echo "note:   window ${WINDOW}s puts the sweeps ${GAP}s apart; using 2 instead of 3 to keep this near 90s (BOARD_SWEEPS overrides)"
+    SWEEPS=2
+fi
 
 SQL_FILE="$(mktemp)"
 cat >"$SQL_FILE" <<'SQL'
@@ -79,7 +107,7 @@ BEFORE="$(mktemp)"
 AFTER="$(mktemp)"
 digests >"$BEFORE" || { rm -f "$SQL_FILE" "$BEFORE" "$AFTER"; fail "cannot read performance_schema digests"; exit 1; }
 
-echo "board SQL gate: $SWEEPS sweeps of /api/public/overview, ${GAP}s apart (window ${WINDOW}s + margin)"
+echo "board SQL gate: $SWEEPS sweeps of /api/public/overview, ${GAP}s apart (window ${WINDOW}s from $WINDOW_SOURCE)"
 i=1
 while [ "$i" -le "$SWEEPS" ]; do
     if ! curl -sk --max-time 15 -o /dev/null "$GATEWAY/api/public/overview"; then

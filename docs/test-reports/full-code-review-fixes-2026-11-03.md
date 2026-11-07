@@ -1652,4 +1652,85 @@ RELEASE VERIFY: PASS  (total 840s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 
 `--fast` 不跑 `board sweep statements`（它要 N × 窗口秒数），摘要里显式 `SKIP` 并写明原因，不会让人以为已经查过。
 
+---
+
+## 47. 看板那一行真判回归；窗口门禁读实际值；墙钟后台降频（2026-11-06）
+
+### 1. 我上一轮把限流说成障碍，说过头了
+
+原话是"要补上回归判定只能探测它，而网关按 IP 限 60 次/分钟，硬凑 30 笔样本就是自造 429"。执行前先量了一遍：连打 30 笔 `/api/public/overview`，**30 个 HTTP 200，0 个 429**。60/分钟的桶装得下 30 笔探测，也装得下冒烟自己那几次看板调用。所以这一条不需要动任何安全预算——`RATE_LIMIT_PUBLIC_PER_MINUTE` 保持 60，Compose 也没有为它加插值。把"限流会挡住"当成不探测的理由，是我没量就下的结论；这类结论一旦写进文档就会变成以后没人敢碰的约束。
+
+于是 `/api/public/overview` 从 `PERF_THIN_URIS` 移进 `PERF_PROBES`（路径 `/public/overview`，无占位符），本轮快档实测：
+
+```
+[smoke] perf traffic: 30 probes each (4 at a time) for 5 read uris over 3 room(s), 153 requests in total
+/api/public/overview  11.7  500  PASS  32  budget 500ms, 32 samples,
+    no comparable baseline (0 eligible history row(s) today),
+    board snapshot 2 built / 32 answered from it in window
+```
+
+三件事同时成立：① 样本 32 ≥ `MIN_SAMPLES`(20)，回归比对这条路真的打开了（"no comparable baseline"是因为今天还没有一条合格的历史行，不是跳过判定）；② 冒烟的"所有探针必须 200"断言顺带证明了探测没有撞限流；③ 说明列写明 **2 次构建 / 32 次由快照回答**——30 笔背靠背探测量的是"看板被缓存回答时的延迟"，不是"30 次全场扫描"，不写这句就会被读错。
+
+说明的绑定与时段那行同一套纪律：`PERF_OVERVIEW_PATTERN` 唯一声明在 `lib-perf-uris.sh`，`check-perf-uris.sh` 新增四条断言（探针里恰好一条看板模式、就是声明那条、快照绑变量而非字面量、`board_note_for_overview` 不得消失），实测输出 `5 probed, 2 budget-only, cache note bound to /api/rooms/{id}/slots, board note bound to /api/public/overview`。
+
+### 2. 窗口门禁读"实际在用的值"，耗时不再随参数漂
+
+`check-board-sql.sh` 原先按 `application.yml` 的窗口算扫描间隔。但 §46 给 Compose 加了 `OVERVIEW_SNAPSHOT_SECONDS` 透传之后，**部署里的窗口可能与被评审文件不同**——我跑反例时就把栈设成 0 过，那时按文件算间隔会白等 40 秒，而且"间隔必须大于窗口"这个前提本身就不成立了。
+
+现在应用把实际值发成 gauge `seatflow_overview_snapshot_window_seconds`（`TimedSnapshot.windowSeconds()` 本来就有，只是没暴露），脚本读它；读不到才退回文件并在输出里标明来源。间隔与样本数随之自适应：
+
+```
+board SQL gate: 3 sweeps of /api/public/overview, 40s apart (window 35s from the running app's gauge)
+ok:   room list read once per sweep (3/3)
+ok:   slot rows read once per sweep, batched (3/3)
+ok:   no per-room slot read during the sweeps (0)
+ok:   no per-room room read during the sweeps (0)
+board SELECTs per sweep: 2 (budget 2)
+```
+
+窗口 > 45 秒时自动降到 2 次扫描并打印原因（规则是"每次扫描的增量"，两次样本照样分得清 N+1 与批量）；窗口为 0 时间隔降到 5 秒，因为那时没有可折叠的东西。`BOARD_SWEEPS` 始终可显式覆盖。
+
+**证据分两层，不混着说**：35 秒那一态是在真栈上量的（上面第一段输出，引擎还活着的时候）。跑到一半 Docker Desktop 的引擎掉了（`com.docker.service` Stopped、`dockerDesktopLinuxEngine` 管道消失，这台机器已知的故障模式），按规矩我没有擅自重启它，所以 0 秒与 60 秒两态改用**桩环境**验证——`docker`/`curl` 换成桩，gauge 值由桩给出，指纹增量按"每次扫描 +1"生成，验的是脚本自己的分支算术与规则在 2 个样本下是否仍成立，**不是真栈实测**：
+
+```
+STUB_WINDOW=0   board SQL gate: 3 sweeps ..., 5s apart (window 0s from the running app's gauge)   → OK
+STUB_WINDOW=60  note:   window 60s puts the sweeps 65s apart; using 2 instead of 3 to keep this near 90s (BOARD_SWEEPS overrides)
+                board SQL gate: 2 sweeps ..., 65s apart (window 60s from the running app's gauge) → OK（2/2 两条规则都过）
+STUB_WINDOW=35  board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge) → OK
+```
+
+真栈三态（`OVERVIEW_SNAPSHOT_SECONDS=0/60/默认` 各起一次栈再跑本检查）留待引擎恢复后补跑；脚本与桩脚本都在 `D:/_tools/seatflow-shots/`（`cf-window.sh` / `stub-window.sh`），恢复后一条命令即可。
+
+### 3. 墙钟后台降频（你点头的那条）
+
+`startWallClock(fn, ms, hiddenMs = 60_000)`：隐藏时把周期换成一分钟，`visibilitychange` 一触发就立刻补一次并恢复每秒。后台标签页不再每秒重渲染，前台永远不显示旧的秒。CDP 实测（真实登录进管理端，第二个标签页抢前台）：
+
+```
+visibleTicked              true     21:44:03 -> 21:44:07（前台每秒在走）
+hiddenFlagWhenBackgrounded true
+whileHidden                atHide 21:44:08 / after5s 21:44:08 / after65s 21:45:08
+stoppedCoarselyAfter5s     true     （5 秒内不再每秒跳）
+advanceSeconds             60       （一分钟内正好跳一次）
+clockAfterReturning        21:45:16 = hostClock 21:45:17（差 1 秒，切回即对齐）
+```
+
+### 4. 门禁
+
+```
+  static checks (secrets + compose)  PASS  36s
+  unit tests                         PASS  48s [50 tests]
+  integration tests + gate           PASS 150s [37 tests]
+  image build                        PASS  77s
+  deploy + health                    PASS  70s [lane=cold]
+  published ports                    PASS   3s
+  container smoke                    PASS 226s   ← 五种读、153 笔探针
+  backup + restore drill             SKIP  -
+  board sweep statements             SKIP  full tier only
+  perf snapshot (P95 budgets)        PASS  33s [lane=cold]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 653s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+`board sweep statements` 在快档里显式 SKIP，本轮单独跑了它（§2 的第一段输出）与三种窗口状态的反例。
+
 

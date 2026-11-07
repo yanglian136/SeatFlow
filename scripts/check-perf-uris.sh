@@ -102,9 +102,30 @@ if ! grep -q 'PERF_SLOTS_PATTERN' "$SNAP"; then
     fail "$SNAP binds the cache note to a literal instead of PERF_SLOTS_PATTERN"
 fi
 
+# 7. The board row carries its own note (built vs answered from the shared snapshot), so the same
+#    three checks apply: it is probed exactly once, it is the declared pattern, and the snapshot
+#    binds the variable. A board row without that note reads as "30 full sweeps".
+overview_count=0
+while IFS= read -r pattern; do
+    [ -n "$pattern" ] || continue
+    [ "$pattern" = "$PERF_OVERVIEW_PATTERN" ] && overview_count=$((overview_count + 1))
+done < <(perf_probe_patterns)
+if [ "$overview_count" -ne 1 ]; then
+    fail "$LIB: expected exactly 1 board probe for the snapshot note, found $overview_count"
+fi
+if ! printf '%s\n' "$(perf_probe_patterns)" | grep -qxF "$PERF_OVERVIEW_PATTERN"; then
+    fail "$LIB: PERF_OVERVIEW_PATTERN='$PERF_OVERVIEW_PATTERN' is not among the probe patterns"
+fi
+if ! grep -q 'PERF_OVERVIEW_PATTERN' "$SNAP"; then
+    fail "$SNAP binds the board note to a literal instead of PERF_OVERVIEW_PATTERN"
+fi
+if ! grep -q 'board_note_for_overview' "$SNAP"; then
+    fail "$SNAP no longer builds the board snapshot note (board_note_for_overview) - the overview row would be judged without saying what it measures"
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     printf '\nperf uri sync FAILED\n'
     exit 1
 fi
-printf '\nperf uri sync passed (%d probed, %d budget-only, cache note bound to %s)\n' \
-    "${#PERF_PROBES[@]}" "${#PERF_THIN_URIS[@]}" "$PERF_SLOTS_PATTERN"
+printf '\nperf uri sync passed (%d probed, %d budget-only, cache note bound to %s, board note bound to %s)\n' \
+    "${#PERF_PROBES[@]}" "${#PERF_THIN_URIS[@]}" "$PERF_SLOTS_PATTERN" "$PERF_OVERVIEW_PATTERN"
