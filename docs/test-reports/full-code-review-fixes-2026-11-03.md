@@ -1697,6 +1697,8 @@ STUB_WINDOW=0   board SQL gate: 3 sweeps ..., 5s apart (window 0s from the runni
 STUB_WINDOW=60  note:   window 60s puts the sweeps 65s apart; using 2 instead of 3 to keep this near 90s (BOARD_SWEEPS overrides)
                 board SQL gate: 2 sweeps ..., 65s apart (window 60s from the running app's gauge) → OK（2/2 两条规则都过）
 STUB_WINDOW=35  board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge) → OK
+STUB_NOGAUGE=1  board SQL gate: 3 sweeps ..., 40s apart (window 35s from src/main/resources/application.yml
+                (the app reported no window gauge - an image older than the gauge?)) → OK（退回分支也验了）
 ```
 
 真栈三态（`OVERVIEW_SNAPSHOT_SECONDS=0/60/默认` 各起一次栈再跑本检查）留待引擎恢复后补跑；脚本与桩脚本都在 `D:/_tools/seatflow-shots/`（`cf-window.sh` / `stub-window.sh`），恢复后一条命令即可。
