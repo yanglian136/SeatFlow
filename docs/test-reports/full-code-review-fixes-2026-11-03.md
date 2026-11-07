@@ -1862,4 +1862,44 @@ README 验收分档一节加了同口径的说明。上一轮它连红两次（c
 RELEASE VERIFY: PASS  (total 555s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
 ```
 
+---
+
+## 50. 收尾两件：seed-demo 的 demo 账号自愈；搬移后的真栈三态脚本补跑（2026-11-07）
+
+### 1. `seed-demo.sh` 对本机 demo 账号的口令漂移自愈
+
+§49 记过的既有坏点：demo0001..3 是早期用别的常量建的，与当前 `DEMO_PASSWORD` 默认值不符，登录回 `20002`，脚本只报 FAIL，于是"造预约"这半条链路在本机是坏的。现在照冒烟夹具同一套自愈：登录失败 → 按外键顺序删掉该账号的通知/候补/签到/违约/预约与账号行 → 清 `seatflow:limit:register:*`（注册 3 小时/IP，重注册前必须清）→ 用应用重注册（BCrypt 列不能 `UPDATE` 成已知值）→ 重新登录继续。
+
+顺手把登录循环抽成 `login_demo <no>`，限流等待文案改走 stderr——它现在会被 `$( )` 调用，提示文字若走 stdout 就会拼进令牌里（冒烟早就因为同类问题定了 `step_err` 的规矩）。实测：
+
+```
+[seed] demo0001 exists, reusing
+[seed] demo0001 rejects $DEMO_PASSWORD - resetting the account
+[seed] login limited for demo0001, waiting 20s        ← 5/分钟·IP 的登录桶，重试即可
+...
+[seed] new demo reservations: 3
+[seed] rooms=6 slots=58 reservations=3 pending=3 users=8
+SEED OK
+```
+
+再跑一次 seed 仍 `SEED OK`（口令已对的路径不受影响），`PURGE=1` 清理复核 `SEED PURGE OK`、`reservations=0 pending=0`。
+
+### 2. 搬移后的 `counterfactual-board-window.sh` 真栈补跑
+
+§49 说这个脚本搬移后没重跑。现在从 `scripts/` 跑：
+
+```
+=== folding off (OVERVIEW_SNAPSHOT_SECONDS=0) ===  app healthy after 6 checks
+board SQL gate: 3 sweeps ..., 5s apart (window 0s from the running app's gauge)   OK   rc=0
+=== big window (OVERVIEW_SNAPSHOT_SECONDS=60) ===  app healthy after 5 checks
+note:   window 60s puts the sweeps 65s apart; using 2 instead of 3 ...
+board SQL gate: 2 sweeps ..., 65s apart (window 60s from the running app's gauge) OK   rc=0
+=== shipped default ===                            app healthy after 6 checks
+board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge) OK   rc=0
+```
+
+至此四个反例脚本都以仓库内的形式跑过至少一次（stub / engine-down / board-sql / board-window）。
+
+这两处都是脚本自身的改动，门禁里没有任何阶段会执行它们（`seed-demo` 与 `counterfactual-*` 都是手动工具），所以没有重跑整轮门禁——上一轮 555s 的 PASS 覆盖的是同一棵树里的被测代码；这里的验收就是上面两次真跑的结果。
+
 

@@ -141,8 +141,45 @@ seed_slots() {
     done
 }
 
+login_demo() {
+    # login_demo <studentNo> -> token on stdout, empty on failure. Rate-limit notices go to stderr so
+    # callers can use this in $( ) without the notice ending up inside the token (the smoke hit that
+    # bug and named the rule step_err).
+    local no="$1" resp tok attempt
+    for attempt in 1 2 3 4; do
+        resp="$($CURL -X POST "$API/auth/login" -H 'Content-Type: application/json' -d "{\"studentNo\":\"$no\",\"password\":\"$DEMO_PASSWORD\"}")"
+        tok="$(printf '%s' "$resp" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+        [ ${#tok} -ge 40 ] && { printf '%s' "$tok"; return 0; }
+        # Login is rate-limited per IP per minute; a smoke run or a previous seed can use it up.
+        printf '%s' "$resp" | grep -q '"code":10005' && [ $attempt -lt 4 ] && { echo "[seed] login limited for $no, waiting 20s" >&2; sleep 20; }
+    done
+    return 1
+}
+
+reset_demo_student() {
+    # The row exists but does not accept $DEMO_PASSWORD: an older seed created it with a different
+    # constant, and a BCrypt column cannot be UPDATEd into a known value. Self-heal the way the smoke
+    # fixture does - drop dependent rows in FK order, delete the account, let register recreate it.
+    local no="$1" uid
+    uid="$(mysql_sql "SELECT id FROM user WHERE student_no='$no'")"
+    [ -n "$uid" ] || return 0
+    mysql_sql "
+DELETE FROM notification WHERE user_id=$uid;
+DELETE FROM waitlist WHERE user_id=$uid;
+DELETE c FROM check_in c JOIN reservation r ON r.id=c.reservation_id WHERE r.user_id=$uid;
+DELETE FROM violation WHERE user_id=$uid;
+DELETE FROM reservation WHERE user_id=$uid;
+DELETE FROM user WHERE id=$uid;" >/dev/null || return 1
+    # Registration is limited to 3/hour/IP: re-registering inside the same hour needs the bucket empty.
+    docker exec -i seatflow-redis sh -c '
+        PW="$(cat /run/secrets/redis_password.txt 2>/dev/null || cat /run/secrets/redis_password)"
+        redis-cli -a "$PW" --no-auth-warning --scan --pattern "seatflow:limit:register:*" 2>/dev/null |
+        while IFS= read -r k; do [ -n "$k" ] && redis-cli -a "$PW" --no-auth-warning del "$k" >/dev/null; done
+    ' >/dev/null 2>&1 || true
+}
+
 seed_students() {
-    local i no resp tok attempt
+    local i no resp tok
     for i in 1 2 3; do
         no="demo000$i"
         if [ "$(mysql_sql "SELECT COUNT(*) FROM user WHERE student_no='$no'")" != "0" ]; then
@@ -152,15 +189,15 @@ seed_students() {
             printf '%s' "$resp" | grep -q '"code":0' || { fail "register $no: $(printf '%s' "$resp" | head -c 140)"; continue; }
             step "$no registered"
         fi
-        tok=""
-        for attempt in 1 2 3 4; do
-            resp="$($CURL -X POST "$API/auth/login" -H 'Content-Type: application/json' -d "{\"studentNo\":\"$no\",\"password\":\"$DEMO_PASSWORD\"}")"
-            tok="$(printf '%s' "$resp" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-            [ ${#tok} -ge 40 ] && break
-            # Login is rate-limited per IP per minute; a smoke run or a previous seed can use it up.
-            printf '%s' "$resp" | grep -q '"code":10005' && [ $attempt -lt 4 ] && { echo "[seed] login limited for $no, waiting 20s"; sleep 20; }
-        done
-        if [ ${#tok} -lt 40 ]; then
+        tok="$(login_demo "$no")"
+        if [ -z "$tok" ]; then
+            step "$no rejects \$DEMO_PASSWORD - resetting the account"
+            reset_demo_student "$no" || { fail "could not reset $no"; continue; }
+            resp="$(post_json "" /auth/register "{\"studentNo\":\"$no\",\"password\":\"$DEMO_PASSWORD\",\"nickname\":\"演示用户 $i\"}")"
+            printf '%s' "$resp" | grep -q '"code":0' || { fail "re-register $no: $(printf '%s' "$resp" | head -c 140)"; continue; }
+            tok="$(login_demo "$no")"
+        fi
+        if [ -z "$tok" ]; then
             fail "login $no returned no token"
         else
             TOKENS[$i]="$tok"
