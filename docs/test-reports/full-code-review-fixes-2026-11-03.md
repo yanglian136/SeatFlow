@@ -1790,4 +1790,25 @@ then re-run this gate (the JVM suites do not need the engine):
 RELEASE VERIFY: FAIL  (stopped at: engine down during image build, total 1s)   rc=1
 ```
 
+### 4. 门禁，以及两次"该红的红"
+
+本轮代码改完后的第一次 `--fast` 在 **perf artifact set** 判红：UTC 已跨到 2026-11-07，快照新写了 `perf-snapshot-cold-history-2026-11-07.tsv` 而它还没被 git 跟踪——产物成套检查拒绝半套提交，正是它存在的意义。把新历史文件与代码同提交后重跑，第二次又红在同一阶段：这次栈是热的、走 smoke 车道，于是新写的是 `perf-snapshot-history-2026-11-07.tsv`。再同提交、再跑，全绿：
+
+```
+  static checks (secrets + compose)  PASS  34s
+  unit tests                         PASS  41s [50 tests]
+  integration tests + gate           PASS 137s [37 tests]
+  image build                        PASS  11s
+  deploy + health                    PASS  18s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 208s
+  backup + restore drill             SKIP  -
+  board sweep statements             SKIP  full tier only
+  perf snapshot (P95 budgets)        PASS  34s [lane=smoke]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 495s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
+看板行在新 counter 名下依旧带说明：`board snapshot 2 built / 31 answered from it in window`（32 样本）。跨天产生的新历史文件以后每次都会先红一次再随提交转绿，这是预期行为，不是回归。
+
 
