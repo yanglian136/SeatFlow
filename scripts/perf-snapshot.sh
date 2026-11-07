@@ -134,7 +134,7 @@ snapshot_counter() {
     # snapshot_counter <loads|hits> -> what the shared board snapshot did in this window. They are
     # cumulative gauges read with increase(), the same way cache_counter reads the remain counters.
     local query enc body
-    query="sum(increase(seatflow_overview_snapshot_$1$SCALE_ONLY_SEL[$WINDOW]))"
+    query="sum(increase(seatflow_overview_snapshot_$1_total$SCALE_ONLY_SEL[$WINDOW]))"
     enc="$(encode_query "$query")"
     body="$(timeout 20 curl -s "$PROM/api/v1/query?query=$enc")"
     printf '%s' "$body" | sed -n 's/.*"value":\[[^,]*,"\([^"]*\)"\].*/\1/p' | head -1

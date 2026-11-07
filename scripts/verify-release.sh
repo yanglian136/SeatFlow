@@ -39,6 +39,12 @@ esac
 START_MS="$(date +%s)"
 
 RESULTS=""
+# Set when a stage fails AND the engine probe says the daemon is gone. The remaining stages are then
+# recorded as SKIP(engine down) instead of vanishing from the table, and finish() prints how to bring
+# the stack back - a wedged engine can leave containers half-created, and "FAIL, stopped at X" alone
+# does not tell the operator that the stack itself needs attention before the re-run.
+ENGINE_DOWN=0
+FAILED_STAGE=""
 # A step may publish one machine-derived detail (e.g. "43 tests"); run_step appends it to the
 # summary line so the table carries real numbers instead of a number someone typed into README.
 STEP_DETAIL=""
@@ -50,6 +56,10 @@ add_result() {
 run_step() {
     local name="$1"; shift
     local start end rc detail
+    if [ "$ENGINE_DOWN" -eq 1 ]; then
+        add_result "$name" "SKIP" "engine down"
+        return 0
+    fi
     echo
     echo "==== $name ===="
     start="$(date +%s)"
@@ -66,6 +76,12 @@ run_step() {
         add_result "$name" "SKIP" "$((end - start))s${detail:+ [$detail]}"
     else
         add_result "$name" "FAIL" "$((end - start))s${detail:+ [$detail]}"
+        if ! docker_alive; then
+            ENGINE_DOWN=1
+            FAILED_STAGE="$name"
+            echo "the Docker engine stopped answering during '$name'; the stages after it are recorded as SKIP." >&2
+            return 0
+        fi
         finish 1 "$name"
     fi
 }
@@ -80,6 +96,14 @@ finish() {
         printf '  %-34s %-5s %s\n' "$name" "$status" "$secs"
     done
     echo "------------------------------------------------------"
+    if [ "$ENGINE_DOWN" -eq 1 ]; then
+        echo "The Docker engine died mid-run, so the stack may be left half-created. After restarting"
+        echo "Docker Desktop, bring it back to the reviewed configuration before re-running anything:"
+        echo "  docker compose $(compose_files | tr '\n' ' ')up -d"
+        echo "then re-run this gate (the JVM suites do not need the engine):"
+        echo "  PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast"
+        echo "------------------------------------------------------"
+    fi
     if [ "$code" -eq 0 ]; then
         echo "RELEASE VERIFY: PASS  (total ${total}s)"
     else
@@ -410,4 +434,7 @@ else
 fi
 
 echo "mode: $MODE"
+if [ "$ENGINE_DOWN" -eq 1 ]; then
+    finish 1 "engine down during $FAILED_STAGE"
+fi
 finish 0

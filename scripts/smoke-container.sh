@@ -1032,8 +1032,8 @@ overview_snapshot_counters() {
     local body
     body="$(prom_scrape)" || return 1
     awk '
-        /^seatflow_overview_snapshot_loads[{ ]/ { l = $NF }
-        /^seatflow_overview_snapshot_hits[{ ]/  { h = $NF }
+        /^seatflow_overview_snapshot_loads_total[{ ]/ { l = $NF }
+        /^seatflow_overview_snapshot_hits_total[{ ]/  { h = $NF }
         END { printf "%d %d", int(l), int(h) }
     ' <<<"$body"
 }

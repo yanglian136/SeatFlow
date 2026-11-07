@@ -4,6 +4,7 @@ import com.seatflow.common.cache.TimedSnapshot;
 import com.seatflow.room.dto.PublicOverviewResponse;
 import com.seatflow.room.dto.RoomResponse;
 import com.seatflow.room.dto.SlotResponse;
+import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,10 +33,17 @@ public class PublicOverviewService {
         this.roomService = roomService;
         this.slotService = slotService;
         this.snapshot = new TimedSnapshot<>(snapshotSeconds);
-        Gauge.builder("seatflow.overview.snapshot.loads", snapshot, TimedSnapshot::loads)
+        // FunctionCounter, not Gauge: these are monotonic counts and the snapshot script reads them
+        // with increase(). A Gauge that resets to zero on restart is not a counter series: Prometheus
+        // applies counter-reset correction and extrapolation to it anyway, so the window's "increase"
+        // matches neither the raw delta nor the true number of builds (measured on the old gauge: raw
+        // 3 since restart, increase(...[10m]) 4.08), and Prometheus warns "metric might not be a
+        // counter". A real counter series resets are handled correctly instead.
+        // (SlotRemainCache's hits/misses were already counters.)
+        FunctionCounter.builder("seatflow.overview.snapshot.loads", snapshot, TimedSnapshot::loads)
                 .description("Public board snapshots actually built from MySQL")
                 .register(meterRegistry);
-        Gauge.builder("seatflow.overview.snapshot.hits", snapshot, TimedSnapshot::hits)
+        FunctionCounter.builder("seatflow.overview.snapshot.hits", snapshot, TimedSnapshot::hits)
                 .description("Public board requests answered from the shared snapshot")
                 .register(meterRegistry);
         // Not loads/hits derived - the actual setting in force. scripts/check-board-sql.sh spaces its

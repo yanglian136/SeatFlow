@@ -1703,6 +1703,8 @@ STUB_NOGAUGE=1  board SQL gate: 3 sweeps ..., 40s apart (window 35s from src/mai
 
 真栈三态（`OVERVIEW_SNAPSHOT_SECONDS=0/60/默认` 各起一次栈再跑本检查）留待引擎恢复后补跑；脚本与桩脚本都在 `D:/_tools/seatflow-shots/`（`cf-window.sh` / `stub-window.sh`），恢复后一条命令即可。
 
+**补记（2026-11-07，引擎恢复后）**：真栈三态已跑完，与桩的结论一致——0 → `3 sweeps, 5s apart (window 0s from the running app's gauge)` OK；60 → 降档 note + `2 sweeps, 65s apart (window 60s ...)` OK；默认 → `3 sweeps, 40s apart (window 35s ...)` OK。"栈没起"的 rc=2 路径也在真环境走过：`docker stop seatflow-mysql` 后跑本检查得到 `note: the stack's MySQL is not answering ...` 与 rc=2，随后 `docker start seatflow-mysql` 并等健康恢复。
+
 ### 3. 墙钟后台降频（你点头的那条）
 
 `startWallClock(fn, ms, hiddenMs = 60_000)`：隐藏时把周期换成一分钟，`visibilitychange` 一触发就立刻补一次并恢复每秒。后台标签页不再每秒重渲染，前台永远不显示旧的秒。CDP 实测（真实登录进管理端，第二个标签页抢前台）：
@@ -1734,5 +1736,58 @@ RELEASE VERIFY: PASS  (total 653s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 ```
 
 `board sweep statements` 在快档里显式 SKIP，本轮单独跑了它（§2 的第一段输出）与三种窗口状态的反例。
+
+---
+
+## 48. 真栈补跑三态与 rc=2；loads/hits 改 Counter；引擎掉线收尾（2026-11-07）
+
+### 1. 上一轮欠的真栈验证补上了
+
+引擎恢复后（栈以默认配置自愈，gauge 读回 35，没有留下 `OVERVIEW_SNAPSHOT_SECONDS=0` 的残留），`cf-window.sh` 三态真栈实测：
+
+```
+=== folding off (OVERVIEW_SNAPSHOT_SECONDS=0) ===
+board SQL gate: 3 sweeps of /api/public/overview, 5s apart (window 0s from the running app's gauge)
+Board SQL gate OK.   check rc=0
+=== big window (OVERVIEW_SNAPSHOT_SECONDS=60) ===
+note:   window 60s puts the sweeps 65s apart; using 2 instead of 3 to keep this near 90s (BOARD_SWEEPS overrides)
+board SQL gate: 2 sweeps of /api/public/overview, 65s apart (window 60s from the running app's gauge)
+Board SQL gate OK.   check rc=0
+=== shipped default ===
+board SQL gate: 3 sweeps of /api/public/overview, 40s apart (window 35s from the running app's gauge)
+Board SQL gate OK.   check rc=0
+```
+
+"栈没起"的 rc=2 路径也在真环境走了：`docker stop seatflow-mysql` 后跑 `check-board-sql.sh` → `note: the stack's MySQL is not answering - this gate needs the deployed containers.` + rc=2；随后 `docker start seatflow-mysql` 并等健康恢复。上一轮这两组都只有桩证据，现在桩与真栈结论一致。
+
+### 2. loads/hits 改 Counter，以及我把失败机制说错的那一句
+
+改法：`PublicOverviewService` 里两个 `Gauge.builder` 换 `FunctionCounter.builder`（Prometheus 名因此带 `_total`），窗口值保持 Gauge；消费方同步改名——冒烟 `overview_snapshot_counters` 的两条 awk、快照 `snapshot_counter` 的 PromQL、`OverviewSnapshotIT` 的查找从 `.gauge()` 换 `.functionCounter()`（不换会静默拿到 null）。`check-board-sql.sh` 只读窗口 gauge，确认无需改。
+
+**机制纠正**：我上一轮写"Gauge 归零会让 `increase()` 报负增量、说明列印负数"。负数是 `delta()` 的行为；`increase()` 对会归零的序列照样做 counter-reset 校正与外推，错误形态是**读数与真实计数对不上**。实测旧 gauge：重启后 raw=3，`increase(seatflow_overview_snapshot_loads[10m])`=4.08；跨三次容器生命周期的 40m 窗口（真实 3+2+3=8 次构建）也读成 4.08。Prometheus 还会直接在查询 infos 里警告 `metric might not be a counter, name does not end in _total/...`。改成真 counter 后 reset 由 Prometheus 正确处理，这条警告消失。
+
+**另一处更正**：我括号里说"`cache_counter` 也是这个既有做法"——查了注册代码，`SlotRemainCache` 的 hits/misses 用的是 `meterRegistry.counter(...)`，本来就是真 counter；要改的只有看板这一处。
+
+### 3. 引擎掉线收尾（你点头的那条）
+
+`verify-release.sh`：阶段失败且 `docker_alive` 不通时置 `ENGINE_DOWN=1`，该阶段记 FAIL、其后所有 `run_step` 记 `SKIP engine down`（不再从表里消失），`finish` 打印恢复块——`docker compose -f docker-compose.yml [-f docker-compose.tls.yml] up -d` 先把栈拉回被评审配置，再重跑门禁；退出码仍 1。掉线可能留下半创建的容器，所以恢复命令必须出现在失败输出里，而不是只说一句 "stopped at X"。
+
+验证用 harness 抽取真脚本里的 `add_result/run_step/finish/compose_files`，以标记文件假扮引擎在第三个阶段死亡（不真停引擎）：
+
+```
+  static checks (secrets + compose)  PASS  0s
+  unit tests                         PASS  0s
+  image build                        FAIL  1s
+  deploy + health                    SKIP  engine down
+  container smoke                    SKIP  engine down
+------------------------------------------------------
+The Docker engine died mid-run, so the stack may be left half-created. After restarting
+Docker Desktop, bring it back to the reviewed configuration before re-running anything:
+  docker compose -f docker-compose.yml up -d
+then re-run this gate (the JVM suites do not need the engine):
+  PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast
+------------------------------------------------------
+RELEASE VERIFY: FAIL  (stopped at: engine down during image build, total 1s)   rc=1
+```
 
 
