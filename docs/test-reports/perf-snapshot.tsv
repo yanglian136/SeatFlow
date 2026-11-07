@@ -1,7 +1,8 @@
 uri	p95_ms	budget_ms	status	samples	note
-/api/users/me	11.5	500	PASS	34	budget 500ms, 34 samples, median 13.6ms of 3 run(s) (-15.4%)
-/api/rooms/{id}/slots	26.6	500	PASS	37	budget 500ms, 37 samples, median 30.7ms of 3 run(s) (-13.4%), slot-remain cache 157 hits / 124 back-to-source in window
-/api/reservations/my	21.2	500	PASS	32	budget 500ms, 32 samples, median 21.5ms of 3 run(s) (-1.4%)
-/api/notifications/my	16.2	500	PASS	39	budget 500ms, 39 samples, median 19.4ms of 3 run(s) (-16.5%)
-/api/reservations	78.3	500	PASS	11	budget 500ms, 11 samples, regression check skipped (< 20 samples)
-/api/auth/login	222.0	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)
+/api/users/me	16.6	500	PASS	34	budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today)
+/api/rooms/{id}/slots	32.5	500	PASS	37	budget 500ms, 37 samples, no comparable baseline (0 eligible history row(s) today), slot-remain cache 157 hits / 124 back-to-source in window
+/api/reservations/my	27.0	500	PASS	32	budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today)
+/api/notifications/my	22.1	500	PASS	34	budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today)
+/api/public/overview	17.8	500	PASS	35	budget 500ms, 35 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 2 built / 32 answered from it in window
+/api/reservations	100.7	500	PASS	11	budget 500ms, 11 samples, regression check skipped (< 20 samples)
+/api/auth/login	242.7	500	PASS	3	budget 500ms, 3 samples, regression check skipped (< 20 samples)
