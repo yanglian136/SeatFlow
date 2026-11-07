@@ -41,6 +41,16 @@ MISSING="$(comm -13 <(printf '%s\n' "$DISK") <(printf '%s\n' "$TRACKED"))"
 if [ -n "$UNTRACKED" ]; then
     fail "snapshot artifact(s) exist on disk but are not tracked by git - committing anyway leaves the set half-submitted:"
     printf '%s\n' "$UNTRACKED" | sed 's/^/        /'
+    # The usual cause is not a mistake: history is one file per UTC day, so the first run after
+    # midnight writes a file nobody has committed yet. Say so, or the next reader treats a healthy
+    # gate as a regression and starts "fixing" the snapshot.
+    TODAY_UTC="$(date -u +%F)"
+    if printf '%s\n' "$UNTRACKED" | grep -qE "perf-snapshot(-cold)?-history-${TODAY_UTC}\.tsv$"; then
+        echo "        note: the untracked file(s) include the history for the NEW UTC day ${TODAY_UTC}."
+        echo "              History is one file per day, so the first gate run after midnight always"
+        echo "              writes one. This is expected, not a regression: commit it together with"
+        echo "              the code and this gate goes green on the next run."
+    fi
     echo "        fix: git add those files in the same commit that writes them"
 else
     pass "every $REPORT_DIR/perf-snapshot* file on disk is tracked by git"

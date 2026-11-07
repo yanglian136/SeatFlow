@@ -1811,4 +1811,55 @@ RELEASE VERIFY: PASS  (total 495s)   [PERF_SNAPSHOT=1 bash scripts/verify-releas
 
 看板行在新 counter 名下依旧带说明：`board snapshot 2 built / 31 answered from it in window`（32 样本）。跨天产生的新历史文件以后每次都会先红一次再随提交转绿，这是预期行为，不是回归。
 
+---
+
+## 49. 跨天判红说清原因；反例脚本进仓库；快档纳入看板语句门禁（2026-11-07）
+
+### 1. 跨 UTC 天的红要自己解释自己
+
+`check-perf-artifacts.sh` 的"未跟踪产物"失败文案现在会检查未跟踪集合里有没有 `perf-snapshot(-cold)?-history-<今日UTC>.tsv`，有就追加：
+
+```
+note: the untracked file(s) include the history for the NEW UTC day 2026-11-07.
+      History is one file per day, so the first gate run after midnight always
+      writes one. This is expected, not a regression: commit it together with
+      the code and this gate goes green on the next run.
+```
+
+README 验收分档一节加了同口径的说明。上一轮它连红两次（cold、smoke 两车道各写一个新日文件），若文案不说清，下一个人会把它当回归去"修"快照。
+
+### 2. 四个反例脚本从 D:/_tools 搬进 scripts/
+
+`counterfactual-board-sql.sh`、`counterfactual-board-window.sh`、`counterfactual-board-window-stub.sh`、`counterfactual-engine-down.sh`：路径全部相对仓库根、临时目录 `mktemp -d` + `trap` 清理，README 目录清单挂名（过 `check-doc-coverage.sh`）。四个都是 opt-in，没有任何门禁会自动跑。
+
+搬移不是复制粘贴就算完，逐个重跑：
+
+- **stub 版**改成带断言的测试（错分支 = exit 1），并桩掉 `sleep` 让它秒级跑完：四个分支全绿——窗口 0 → `5s apart`；窗口 60 → 降档 note + 2 sweeps；窗口 35 → 3 sweeps/40s；gauge 缺失 → 退回文件并标明来源。搬移过程中真抓到一个自己的错：第一版用 `env ... -- PATH=...` 传参，Git Bash 的 `env` 把 `--` 当命令名，四个分支全 FAIL；改成"标签、模式、环境变量"顺序后通过。
+- **engine-down 版**同样带断言：FAIL 行、`SKIP engine down` 行、恢复命令、失败原因点名阶段、rc=1，五项全过。
+- **真栈注入版**：第一次跑报 `no enabled room with a bookable-window slot to hammer; seed one first`——守卫正确（当时库里确实没有可约时段）。用文档化的 `seed-demo.sh` 造数据后再跑：18 笔注入全 HTTP 200，门禁两条 N+1 规则判红、`board SELECTs per sweep: 19 (budget 2)`、rc=1，随后 `PURGE=1` 清理复核 OK。中间还踩了两个环境坑并如实记录：seed 之后立刻登录会撞 5/分钟·IP 的登录桶（等 65 秒再跑就好）；`PURGE=1` 会把刚造的房间清掉，所以顺序必须是 seed → 反例 → purge。
+- **真栈三态版**（`counterfactual-board-window.sh`）本轮未重跑（它会重启 app 三次，约 6 分钟）；其搬移前版本已在 §48 真栈跑过三态，搬移只改路径不改逻辑，`bash -n` 通过。
+
+**顺带发现一个既有问题，不在本轮修**：`seed-demo.sh` 的预约步骤在本机失败（`login demo0001 returned no token`，实测 `20002 账号或密码错误`）——demo 账号是早期用别的口令建的，与现在 `DEMO_PASSWORD` 默认值不符；房间/时段仍建成功，所以不影响上面的反例，但 seed 的"造预约"半条链路在这台机器上是坏的。 smoke 那套有口令自愈（`register_and_login` 遇 20001 会重置），seed 没有。
+
+### 3. `--fast` 也跑 board sweep statements（你点头的那条）
+
+`verify-release.sh`：full 保持默认 3 次扫描；fast 用 `env BOARD_SWEEPS=2` 跑同一脚本（约 +85 秒）；`--smoke-only` 仍只跑引擎侧半条链路并显式 SKIP。理由写在代码注释里：N+1 回退最可能出现在改看板代码的提交里，提交前档就该拦得住。
+
+实测比估的便宜：两次扫描之间只有**一个** 40 秒间隔，所以该阶段在快档里是 **48 秒**而不是 85 秒（估时按两个间隔算错了，文档已改成实测值）。本轮快档：
+
+```
+  static checks (secrets + compose)  PASS  36s
+  unit tests                         PASS  48s [50 tests]
+  integration tests + gate           PASS 143s [37 tests]
+  image build                        PASS  10s
+  deploy + health                    PASS  17s [lane=smoke]
+  published ports                    PASS   3s
+  container smoke                    PASS 209s
+  backup + restore drill             SKIP  -
+  board sweep statements             PASS  48s   ← 现在在快档里
+  perf snapshot (P95 budgets)        PASS  33s [lane=smoke]
+  perf artifact set                  PASS   4s
+RELEASE VERIFY: PASS  (total 555s)   [PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast]
+```
+
 

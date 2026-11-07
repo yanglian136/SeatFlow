@@ -1,6 +1,6 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-07 13:33:42 +0800
+- 生成时间：2026-11-07 14:05:47 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
 - 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history-2026-11-07.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
@@ -9,13 +9,13 @@
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 14.6 | 500 | PASS | 34 | budget 500ms, 34 samples, median 16.6ms of 1 run(s) (-12.0%) |
-| `/api/rooms/{id}/slots` | 31.5 | 500 | PASS | 37 | budget 500ms, 37 samples, median 32.5ms of 1 run(s) (-3.1%), slot-remain cache 157 hits / 124 back-to-source in window |
-| `/api/reservations/my` | 23.8 | 500 | PASS | 32 | budget 500ms, 32 samples, median 27ms of 1 run(s) (-11.9%) |
-| `/api/notifications/my` | 22.0 | 500 | PASS | 34 | budget 500ms, 34 samples, median 22.1ms of 1 run(s) (-0.5%) |
-| `/api/public/overview` | 17.8 | 500 | PASS | 35 | budget 500ms, 35 samples, median 17.8ms of 1 run(s) (+0.0%), board snapshot 2 built / 32 answered from it in window |
+| `/api/users/me` | 13.6 | 500 | PASS | 34 | budget 500ms, 34 samples, median 15.6ms of 2 run(s) (-12.8%) |
+| `/api/rooms/{id}/slots` | 29.4 | 500 | PASS | 37 | budget 500ms, 37 samples, median 32.0ms of 2 run(s) (-8.1%), slot-remain cache 157 hits / 124 back-to-source in window |
+| `/api/reservations/my` | 25.2 | 500 | PASS | 32 | budget 500ms, 32 samples, median 25.4ms of 2 run(s) (-0.8%) |
+| `/api/notifications/my` | 17.9 | 500 | PASS | 34 | budget 500ms, 34 samples, median 22.1ms of 2 run(s) (-19.0%) |
+| `/api/public/overview` | 18.2 | 500 | PASS | 37 | budget 500ms, 37 samples, median 17.8ms of 2 run(s) (+2.2%), board snapshot 3 built / 32 answered from it in window |
 | `/api/reservations` | 65.7 | 500 | PASS | 11 | budget 500ms, 11 samples, regression check skipped (< 20 samples) |
-| `/api/auth/login` | 222.0 | 500 | PASS | 3 | budget 500ms, 3 samples, regression check skipped (< 20 samples) |
+| `/api/auth/login` | 222.6 | 500 | PASS | 3 | budget 500ms, 3 samples, regression check skipped (< 20 samples) |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。
 

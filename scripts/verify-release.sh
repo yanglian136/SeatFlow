@@ -422,9 +422,14 @@ run_step "container smoke" run_smoke
 if [ "$MODE" = "full" ]; then
     run_step "backup + restore drill" backup_and_drill
     run_step "board sweep statements" board_sql_stage
+elif [ "$MODE" = "fast" ]; then
+    add_result "backup + restore drill" "SKIP" "-"
+    # The N+1 this stage guards against is most likely introduced by a commit that touches the board,
+    # so the pre-commit tier pays for it too - two sweeps instead of three, measured 48 seconds.
+    run_step "board sweep statements" env BOARD_SWEEPS=2 bash scripts/check-board-sql.sh
 else
     add_result "backup + restore drill" "SKIP" "-"
-    add_result "board sweep statements" "SKIP" "full tier only (N x window seconds, needs the stack)"
+    add_result "board sweep statements" "SKIP" "smoke-only tier keeps to the engine-side half"
 fi
 if [ "$PERF_SNAPSHOT" = "1" ]; then
     run_step "perf snapshot (P95 budgets)" perf_snapshot_stage
