@@ -1902,4 +1902,18 @@ board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge
 
 这两处都是脚本自身的改动，门禁里没有任何阶段会执行它们（`seed-demo` 与 `counterfactual-*` 都是手动工具），所以没有重跑整轮门禁——上一轮 555s 的 PASS 覆盖的是同一棵树里的被测代码；这里的验收就是上面两次真跑的结果。
 
+---
+
+## 51. UI 巡检进仓库；清掉早期验证留下的空房间（2026-11-08）
+
+### 1. `scripts/ui-pass.js`：只读 UI 巡检成为可复跑工具
+
+把上一轮的一次性脚本改造成仓库工具：路径相对仓库根、截图写 `mkdtemp` 临时目录并打印位置、`UI_PASS_ORIGIN`/`EDGE_PATH`/`UI_PASS_STUDENT`/`UI_PASS_ADMIN_PW_FILE` 可覆盖、登录带限流重试、汇总行用真实计数、看板无房间时跳过时段页并说明。opt-in，没有任何门禁会自动跑它。实测 `UI PASS: 9/9 pages`（管理端 4 + 学生端 5，含 `/m/rooms/533` 时段页）。
+
+改造时修掉一次性脚本的两个自身缺陷（都不是产品 bug）：注入会话时对象被 `setItem` 强转成 `"[object Object]"`（改为双重 stringify 传字符串字面量）；学生端房间列表的真实路由是 `/m`，`/m/rooms` 不存在、详情才是 `/m/rooms/:roomId`。
+
+### 2. 受控清理早期验证残留房间
+
+看板占用条里那排 0/0 来自早期验证留下的房间。先断言再删：五个房间（`ReproRoom231649`、`ShiftRepro141430`、`PerfDrive170940`、`VisRender045613`、`VisRender141334`）合计 **0 条预约**，其中只有 181 还是启用状态。按外键顺序删 notification/waitlist/check_in/violation/reservation/time_slot/room（与 seed purge 清 `Demo%` 同一套路，口令留在容器内）。复核：残留房间 **0**、启用房间 **1**（`DemoStudyRoom`）、`/api/public/overview` 只列 `DemoStudyRoom`。演示看板不再有一排空条。
+
 
