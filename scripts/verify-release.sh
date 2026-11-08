@@ -333,6 +333,13 @@ board_sql_stage() {
     bash scripts/check-board-sql.sh
 }
 
+ui_pass_stage() {
+    # Opt-in UI layer: read-only page sweep (admin 4 + student desktop 5 + student phone 4). Needs node
+    # and headless Edge on the gate host, which is why it is off by default - the rest of the chain
+    # must stay runnable on a box without a browser.
+    node scripts/ui-pass.js
+}
+
 perf_artifact_stage() {
     # The snapshot writes a SET of files (two lanes x TSV+MD, plus today's history per lane) and the
     # regression median reads the history back. Nothing used to check that the set stayed whole, so a
@@ -436,6 +443,11 @@ if [ "$PERF_SNAPSHOT" = "1" ]; then
     run_step "perf artifact set" perf_artifact_stage
 else
     add_result "perf snapshot (P95 budgets)" "SKIP" "set PERF_SNAPSHOT=1"
+fi
+if [ "$MODE" = "full" ] && [ "${UI_PASS:-0}" = "1" ]; then
+    run_step "ui pass (read-only)" ui_pass_stage
+else
+    add_result "ui pass (read-only)" "SKIP" "full tier with UI_PASS=1 (needs node + headless Edge)"
 fi
 
 echo "mode: $MODE"

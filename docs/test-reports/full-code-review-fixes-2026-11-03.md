@@ -1918,4 +1918,16 @@ board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge
 
 看板占用条里那排 0/0 来自早期验证留下的房间。先断言再删：五个房间（`ReproRoom231649`、`ShiftRepro141430`、`PerfDrive170940`、`VisRender045613`、`VisRender141334`）合计 **0 条预约**，其中只有 181 还是启用状态。按外键顺序删 notification/waitlist/check_in/violation/reservation/time_slot/room（与 seed purge 清 `Demo%` 同一套路，口令留在容器内）。复核：残留房间 **0**、启用房间 **1**（`DemoStudyRoom`）、`/api/public/overview` 只列 `DemoStudyRoom`。演示看板不再有一排空条。
 
+---
+
+## 52. 预约页验到"有行"分支；UI 巡检挂进完整档（2026-11-08）
+
+### 1. 管理端预约页不再只验空态
+
+`ReservationsView` 的日期过滤默认"今天"且只在点"查询"时重载，而演示预约在明天——于是巡检永远命中 `.el-table__empty-text`，"有行"分支从没被验过。没有造今日预约（现在已是深夜，今日无可约时段，硬塞就是假数据），改为在巡检里做只读交互：hover 日期框 → 点清空图标（`.el-input__clear`）→ 点"查询"。并且**该验哪个分支由数据决定**：先查 `GET /api/admin/reservations?page=1&size=1` 的 total，>0 就要求 `.el-table__row`，=0 才接受空态。实测输出 `(reservations filter: cleared, 3 reservation(s) in the stack)` 后命中 `.el-table__row`，13/13。
+
+### 2. `UI_PASS=1` 把巡检挂进完整档
+
+`verify-release.sh` 新增 `ui_pass_stage`（跑 `node scripts/ui-pass.js`），仅当 `MODE=full` 且 `UI_PASS=1` 时执行，否则摘要记 `SKIP full tier with UI_PASS=1 (needs node + headless Edge)`。默认不开的理由写在注释里：链路其余部分必须能在没有浏览器的机器上跑。开启后缺 Edge 时 ui-pass 退 2、该阶段判 FAIL——既然显式要求了 UI 验收，环境不满足就该红，而不是悄悄跳过。
+
 

@@ -71,6 +71,10 @@ async function loginWithRetry(url, body) {
   const student = await loginWithRetry(`${ORIGIN}/api/auth/login`, { studentNo: STUDENT, password: STUDENT_PW });
   const board = await getJson(`${ORIGIN}/api/public/overview`);
   const roomId = board.data && board.data.rooms && board.data.rooms[0] && board.data.rooms[0].roomId;
+  // Whether the reservations table SHOULD have rows: the view defaults its date filter to today, so
+  // with only future bookings it renders the empty state and the row branch never gets exercised.
+  const resAll = await fetch(`${ORIGIN}/api/admin/reservations?page=1&size=1`, { headers: { Authorization: `Bearer ${admin.token}` } }).then((r) => r.json());
+  const resTotal = (resAll.data && resAll.data.total) || 0;
 
   const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${path.join(OUT, 'profile')}`,
     '--no-first-run', '--disable-gpu', '--ignore-certificate-errors', '--hide-scrollbars', '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
@@ -82,7 +86,26 @@ async function loginWithRetry(url, body) {
   const c = makeClient(ws);
   const ev = async (sid, e) => { const r = await c.send('Runtime.evaluate', { expression: e, returnByValue: true }, sid); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 200)); return r.result.value; };
 
-  const visit = async (sess, route, name, selectors, w, h) => {
+  // The admin reservations view defaults its date filter to today and only reloads on 查询, so with
+  // only future bookings it would always show the empty state. Clear the date (read-only filter
+  // change) and press 查询 so the row branch is exercised whenever any reservation exists.
+  const clearDateAndSearch = async (sid) => {
+    await ev(sid, `(() => { const ed = document.querySelector('.filter-bar .el-date-editor'); if (ed) ed.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return !!ed; })()`);
+    await sleep(500);
+    const cleared = await ev(sid, `(() => {
+      const icon = document.querySelector('.filter-bar .el-date-editor .el-input__clear')
+        || document.querySelector('.filter-bar .el-date-editor .el-input__suffix .el-icon');
+      if (!icon) return 'no-clear-icon';
+      icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      return 'cleared';
+    })()`);
+    await sleep(400);
+    await ev(sid, `(() => { const b = [...document.querySelectorAll('.filter-bar button')].find((x) => /查询/.test(x.textContent)); if (b) b.click(); return !!b; })()`);
+    await sleep(1500);
+    console.log(`     (reservations filter: ${cleared}, ${resTotal} reservation(s) in the stack)`);
+  };
+
+  const visit = async (sess, route, name, selectors, w, h, interact) => {
     const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId: sid } = await c.send('Target.attachToTarget', { targetId, flatten: true });
     await c.send('Page.enable', {}, sid);
@@ -93,6 +116,7 @@ async function loginWithRetry(url, body) {
     await ev(sid, `sessionStorage.setItem('${sess.key}', ${JSON.stringify(sess.token)}); sessionStorage.setItem('${sess.userKey}', ${JSON.stringify(JSON.stringify(sess.user))}); 'ok'`);
     await c.send('Page.navigate', { url: `${ORIGIN}${route}` }, sid);
     await sleep(4000);
+    if (interact) await interact(sid);
     // Assert the page's MAIN CONTENT rendered, not just that some sidebar text happens to contain a
     // keyword: each entry lists characteristic elements of the content area, including its explicit
     // empty state, and at least one must exist. A route that landed but rendered nothing fails here.
@@ -112,7 +136,7 @@ async function loginWithRetry(url, body) {
     [A, '/dashboard', 'admin-dashboard', ['.stat-cell'], 1440, 900],
     [A, '/rooms', 'admin-rooms', table, 1440, 900],
     [A, '/slots', 'admin-slots', ['.capacity-cell', '.el-table__empty-text'], 1440, 900],
-    [A, '/reservations', 'admin-reservations', table, 1440, 900],
+    [A, '/reservations', 'admin-reservations', resTotal > 0 ? ['.el-table__row'] : ['.el-table__empty-text'], 1440, 900, clearDateAndSearch],
     [S, '/m', 'student-home', ['.m-room', '.m-empty'], 1280, 900],
     [S, '/m', 'student-rooms-list', ['.m-room', '.m-empty'], 1280, 900],
     [S, '/m/reservations', 'student-reservations', ['.m-card', '.m-table tbody tr', '.m-empty'], 1280, 900],
@@ -130,7 +154,7 @@ async function loginWithRetry(url, body) {
   }
 
   let bad = 0;
-  for (const [sess, route, name, sels, w, h] of pages) if (!await visit(sess, route, name, sels, w, h)) bad++;
+  for (const [sess, route, name, sels, w, h, interact] of pages) if (!await visit(sess, route, name, sels, w, h, interact)) bad++;
   ws.close();
   console.log(`screenshots: ${OUT}`);
   console.log(bad === 0 ? `UI PASS: ${pages.length}/${pages.length} pages` : `UI FAIL: ${bad}/${pages.length} page(s)`);
