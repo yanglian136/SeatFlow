@@ -79,11 +79,27 @@ bash scripts/check-secrets.sh || {
 export ADMIN_FORCE_PASSWORD_CHANGE="${ADMIN_FORCE_PASSWORD_CHANGE:-false}"
 
 FILES=(-f docker-compose.yml)
-if [ -f "$SECRETS/tls/fullchain.pem" ] && [ -f "$SECRETS/tls/privkey.pem" ]; then
-    FILES+=(-f docker-compose.tls.yml)
-    SCHEME="https"; PORT_NOTE="8081 -> 443 (自签证书，浏览器会告警)"
-else
+TLS_REISSUED=0
+if [ "${TLS_DISABLE:-0}" = 1 ]; then
+    echo "up-demo: TLS_DISABLE=1 - the gateway will publish plaintext HTTP on 8081" >&2
     SCHEME="http"; PORT_NOTE="8081 -> 80 (明文，仅本机验收)"
+else
+    # Bring the certificate up to date before the gateway is created, not after somebody notices the
+    # browser will not open the page. The leaf that shipped with this stack expired on 2026-11-01 and
+    # had no subjectAltName; a lapsed certificate is a hard block, not a dismissible warning.
+    # gen-tls.sh is idempotent: it reissues only when the leaf is missing, unchained, SAN-less or
+    # inside the renewal floor, so a healthy stack prints "nothing to do".
+    GEN_TLS_OUT="$(bash scripts/gen-tls.sh 2>&1)"
+    GEN_TLS_RC=$?
+    printf '%s\n' "$GEN_TLS_OUT" | grep -vE '^Next steps:|^  docker compose|^  curl |^  certutil|^One-time|^$'
+    if [ "$GEN_TLS_RC" -ne 0 ]; then
+        echo "up-demo: the TLS material is unusable, so the gateway would publish a certificate no browser accepts." >&2
+        echo "           fix it, or opt out with: TLS_DISABLE=1 bash scripts/up-demo.sh" >&2
+        exit 1
+    fi
+    printf '%s\n' "$GEN_TLS_OUT" | grep -q 'wrote secrets/tls/fullchain.pem' && TLS_REISSUED=1
+    FILES+=(-f docker-compose.tls.yml)
+    SCHEME="https"; PORT_NOTE="8081 -> 443 (本地 CA 签发的证书，含 SAN)"
 fi
 if [ "$NO_OBSERVABILITY" != "1" ]; then
     FILES+=(-f docker-compose.observability.yml)
@@ -145,9 +161,30 @@ fi
 bash scripts/migrate-db.sh || exit 1
 compose_up "up -d (all services)" "${FILES[@]}" up -d || exit 1
 
+if [ "$TLS_REISSUED" = 1 ]; then
+    # `up -d` compares the service definition, not the contents of a bind-mounted file, and a
+    # single-file mount keeps the inode it opened at create time - so a renewed certificate stays
+    # unpublished until the container is recreated. Same reason prometheus is recreated below.
+    compose_up "recreate admin (new certificate)" "${FILES[@]}" up -d --force-recreate --no-deps admin || exit 1
+fi
+
 for c in seatflow-mysql seatflow-redis seatflow-app seatflow-admin; do
     wait_healthy "$c" || exit 1
 done
+
+if [ "$SCHEME" = https ]; then
+    # The one place the stack is checked the way a browser checks it: chain to the local CA, SAN for
+    # the address that gets typed, lifetime, and a real request over the encrypted connection. Every
+    # other script here reaches 8081 with verification switched off, which is exactly how the 2026
+    # -11-01 expiry stayed hidden behind a green gate for a week.
+    if ! TLS_CHECK_OUT="$(bash scripts/check-tls.sh 2>&1)"; then
+        printf '%s\n' "$TLS_CHECK_OUT" >&2
+        echo "up-demo: the stack is up but its TLS does not verify - fix the FAIL lines above" >&2
+        echo "           (this is what makes the browser refuse https://127.0.0.1:8081)" >&2
+        exit 1
+    fi
+    echo "up-demo: gateway TLS verifies against secrets/tls/ca.pem (chain, SAN, lifetime, request)"
+fi
 if [ "$NO_OBSERVABILITY" != "1" ]; then
     # `up -d` compares the service definition, not the contents of a bind-mounted config file, so
     # editing monitoring/prometheus.yml leaves a running Prometheus serving the old scrape targets.
@@ -172,6 +209,10 @@ fi
 echo
 echo "up-demo: stack is up"
 echo "  管理端      ${SCHEME}://127.0.0.1:8081   (${PORT_NOTE})"
+if [ "$SCHEME" = https ]; then
+    echo "  证书体检    bash scripts/check-tls.sh      (按浏览器的方式验证，不是 curl -k)"
+    echo "  去掉告警    certutil -user -addstore -f secrets/tls/ca.pem   (每台机器一次)"
+fi
 echo "  管理员账号  admin + $( [ -n "${ADMIN_PASSWORD:-}" ] && echo '$ADMIN_PASSWORD' || echo 'cat secrets/admin_password.container.txt' )"
 echo "  首登改密    ADMIN_FORCE_PASSWORD_CHANGE=$ADMIN_FORCE_PASSWORD_CHANGE (演示栈跳过，好让上面那行一直是真话；产品默认 true)"
 if [ "$NO_OBSERVABILITY" != "1" ]; then

@@ -229,6 +229,76 @@ else
     pass "no IDE endpoint block (the app uses application.yml's own defaults)"
 fi
 
+# 11. The TLS material the admin gateway mounts has to be a certificate a browser can accept.
+#     The recorded incident: the leaf in secrets/tls/ was created once with `openssl req -x509
+#     -days 1` and no extension section, expired on 2026-11-01, never had a subjectAltName, and no
+#     gate noticed because every probe in this repo switches verification off. This is the static
+#     half; scripts/check-tls.sh is the live half.
+TLS_LEAF="secrets/tls/fullchain.pem"
+TLS_KEY="secrets/tls/privkey.pem"
+TLS_CA="secrets/tls/ca.pem"
+if [ -f "$TLS_LEAF" ] || [ -f "$TLS_KEY" ]; then
+    if [ ! -f "$TLS_LEAF" ] || [ ! -f "$TLS_KEY" ]; then
+        fail "secrets/tls/ has a half pair: $([ -f "$TLS_LEAF" ] && echo "$TLS_KEY" || echo "$TLS_LEAF") is missing"
+        echo "       docker-compose.tls.yml mounts both; issue them together with: bash scripts/gen-tls.sh"
+    elif [ ! -f "$TLS_CA" ]; then
+        fail "$TLS_LEAF exists but $TLS_CA does not - nothing can verify the chain"
+        echo "       run: bash scripts/gen-tls.sh --force"
+    else
+        TLS_EXT="$(openssl x509 -in "$TLS_LEAF" -noout -ext subjectAltName 2>/dev/null || true)"
+        SAN_OK=1
+        case "$TLS_EXT" in *"IP Address:127.0.0.1"*) ;; *) SAN_OK=0 ;; esac
+        case "$TLS_EXT" in *"DNS:localhost"*) ;; *) SAN_OK=0 ;; esac
+        if [ "$SAN_OK" = 1 ]; then
+            pass "leaf SAN covers 127.0.0.1 and localhost"
+        else
+            fail "$TLS_LEAF has no usable subjectAltName (Chrome/Edge ignore CN and refuse it)"
+            echo "       reissue with: bash scripts/gen-tls.sh --force"
+        fi
+        if openssl verify -CAfile "$TLS_CA" "$TLS_LEAF" >/dev/null 2>&1; then
+            pass "leaf chains to $TLS_CA"
+        else
+            fail "$TLS_LEAF does not chain to $TLS_CA"
+            echo "       reissue with: bash scripts/gen-tls.sh --force"
+        fi
+        TLS_END="$(openssl x509 -in "$TLS_LEAF" -noout -enddate 2>/dev/null | cut -d= -f2)"
+        TLS_LEFT=$(( ( $(date -u -d "$TLS_END" +%s 2>/dev/null || echo 0) - $(date -u +%s) ) / 86400 ))
+        if [ "$TLS_LEFT" -lt 30 ] 2>/dev/null; then
+            fail "leaf expires in ${TLS_LEFT} day(s) - under the 30-day floor"
+            echo "       reissue and reload: bash scripts/gen-tls.sh --force && bash scripts/up-demo.sh"
+        else
+            pass "leaf is valid for another ${TLS_LEFT} day(s)"
+        fi
+        # The private key and the leaf must match, or nginx starts happily and every handshake dies.
+        LEAF_PUB="$(openssl x509 -in "$TLS_LEAF" -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}')"
+        KEY_PUB="$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}')"
+        if [ -z "$LEAF_PUB" ] || [ -z "$KEY_PUB" ]; then
+            fail "$TLS_LEAF or $TLS_KEY is not readable as a certificate/key pair"
+            echo "       reissue both with: bash scripts/gen-tls.sh --force"
+        elif [ "$LEAF_PUB" != "$KEY_PUB" ]; then
+            fail "$TLS_KEY does not match $TLS_LEAF"
+            echo "       reissue both with: bash scripts/gen-tls.sh --force"
+        else
+            pass "leaf and private key match"
+        fi
+    fi
+fi
+
+# 12. No long HSTS pin on a local certificate. A recorded pin turns the next lapsed leaf into a
+#     full-page block with no "proceed" link, which is how an expiring certificate stops being a
+#     renew-it problem and becomes "I cannot open the admin page at all".
+if [ -f web-admin/nginx-tls.conf ]; then
+    HSTS_MAX="$(grep -oE 'max-age=[0-9]+' web-admin/nginx-tls.conf | head -1 | cut -d= -f2)"
+    if [ -z "$HSTS_MAX" ]; then
+        pass "nginx-tls.conf sends no HSTS pin"
+    elif [ "$HSTS_MAX" -le 2592000 ] 2>/dev/null; then
+        pass "HSTS max-age is ${HSTS_MAX}s (30 days or less) - a lapsed leaf stays dismissible"
+    else
+        fail "nginx-tls.conf pins HSTS for ${HSTS_MAX}s on a certificate this repo renews by hand"
+        echo "       a browser that recorded it cannot bypass the next expiry; keep max-age <= 2592000"
+    fi
+fi
+
 if [ "$FAILED" -ne 0 ]; then
     echo
     echo "Secret gate FAILED."

@@ -143,7 +143,7 @@
 - Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081` 且绑定 `127.0.0.1`，MySQL/Redis/应用仅容器内网络可达。
 - 凭据通过 Docker secrets 注入：MySQL root/应用密码、JWT 密钥、管理员种子密码；secret 文件由 `scripts/init-secrets.sh` 生成且不入库。
 - 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`；已启用 CSP、X-Frame-Options、Referrer-Policy、Permissions-Policy 与 `/api` 20r/s 限流。
-- 可选 TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`，将 8081 改为 HTTPS；需要域名证书或本地自签名证书。
+- 可选 TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`，将 8081 改为 HTTPS；本机证书由 `bash scripts/gen-tls.sh` 生成（本地 CA + 带 SAN 的服务证书，397 天），生产把 `secrets/tls/` 换成域名证书即可。
 - 后端使用 `docker/Dockerfile` 多阶段构建，应用连接容器内 `mysql:3306` / `redis:6379`，时区固定 `Asia/Shanghai`。
 - 接口限流（P1）：登录 5 次/分钟/IP、注册 3 次/小时/IP、预约与签到 10 次/分钟/用户、管理端写操作 30 次/分钟；Redis 不可用时放行并记录日志，测试 profile 关闭。
 
@@ -196,17 +196,18 @@
 - `CacheReconciliationService` 每 5 分钟扫描未来时段，比较 Redis `seatflow:slot:remain:{slotId}` 与 MySQL `remaining`。
 - 发现偏差时以 MySQL 为准修正 Redis 并输出告警日志；Redis 不可用时跳过本轮，不影响业务主链路。
 
-> 已在本机完成四容器健康验收；当前运行的是 TLS 覆盖（自签名证书）：管理端 <https://127.0.0.1:8081>，验证码登录与 `/api` 反代通过；生产替换 `secrets/tls/` 中的证书并把 `server_name _` 改为域名即可。
+> 已在本机完成四容器健康验收；当前运行的是 TLS 覆盖（本地 CA 签发的证书，SAN 覆盖 `127.0.0.1` 与 `localhost`）：管理端 <https://127.0.0.1:8081>，验证码登录与 `/api` 反代通过，`bash scripts/check-tls.sh` 按浏览器的方式验证握手。生产替换 `secrets/tls/` 中的证书并把 `server_name _` 改为域名即可。
 
 ## 生产安全加固
 
 - 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
 - 端口：生产 Compose 只发布管理端 `8081` 且绑定 `127.0.0.1`（基础 HTTP 与 TLS 覆盖一致），MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑 `127.0.0.1`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
-- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存、Compose `secrets:` 引用的文件是否都存在且未被跟踪（管理员那份必须指向 `.container`）；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；`bash scripts/check-perf-uris.sh` 检查冒烟探针列表与快照判定列表是不是同一份来源。都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
+- 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存、Compose `secrets:` 引用的文件是否都存在且未被跟踪（管理员那份必须指向 `.container`）、`secrets/tls/` 里那对证书是否**浏览器能用**（SAN 覆盖 `127.0.0.1`+`localhost`、能链到 `ca.pem`、剩余有效期 ≥30 天、私钥与证书匹配），以及 `nginx-tls.conf` 的 HSTS 是否又回到一年（长 pin + 过期证书 = 浏览器连"继续访问"都不给）；`bash scripts/check-tls.sh` 是同一件事的**在线**版本，对真实端口做带验证的握手；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；`bash scripts/check-perf-uris.sh` 检查冒烟探针列表与快照判定列表是不是同一份来源。都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
-- TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS）。
-- 已知限制：本机自签证书、TLS overlay 下 80→301 需另开 80 端口、Redis ACL 分级用户与镜像/依赖漏洞扫描未做；详见验收记录。
+- TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS `max-age=2592000`）。证书不再手工 `openssl req -x509` 拍一份：`bash scripts/gen-tls.sh` 生成本地 CA（`secrets/tls/ca.pem`，730 天）+ 带 SAN 的服务证书（397 天，链到该 CA），幂等——只在缺失、无 SAN、链不上或剩余不足 30 天时重签，`--force` 立刻重签，`--check` 只判不写。`bash scripts/up-demo.sh` 在 compose 之前跑它，并在重签后 force-recreate `admin`（单文件 bind mount 记住的是创建时的 inode，只换文件不重建容器等于没换）。
+- 浏览器告警只由"根不受信"引起，与证书本身无关：一次性信任本地 CA 就变成正常小锁图标 `certutil -user -addstore -f secrets/tls/ca.pem`（只写当前用户存储，不需要管理员权限；撤销：`certutil -user -delstore ROOT "SeatFlow Local CA"`）。
+- 已知限制：TLS 走的是本机自建 CA（不是公网信任链）；`up-demo.sh` / `check-tls.sh` 已把验证打开，但 compose 健康检查、`smoke-container.sh`、`seed-demo.sh` 与 `ui-pass.js` 的浏览器侧仍按 `-k`/`--ignore-certificate-errors` 跑，功能验收不受根存储状态影响；TLS overlay 下 80→301 需另开 80 端口；Redis ACL 分级用户与镜像/依赖漏洞扫描未做；详见验收记录。
 
 实测证据与遗留项见 [security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)。
 
@@ -601,15 +602,18 @@ docker compose up -d --build
 
 - 生产模式只发布管理端 `8081`，MySQL/Redis/应用只在容器网络内可达。
 - HTTP 管理端：<http://127.0.0.1:8081>（Nginx 托管，`/api` 反代到 `app:8080`）
-- 可选 TLS 覆盖（当前本机使用自签名证书验证）：
+- 可选 TLS 覆盖（本机证书由 `scripts/gen-tls.sh` 用自建 CA 签发，SAN 覆盖 `127.0.0.1` 与 `localhost`）：
 
 ```bash
+bash scripts/gen-tls.sh                        # 缺失/无 SAN/快过期才重签，平时打印"nothing to do"
 docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 # https://127.0.0.1:8081
+bash scripts/check-tls.sh                      # 0=浏览器能信 1=有问题 2=栈没起
 ```
 
+- **管理端打不开时按这三步定位，不要猜**：① `bash scripts/check-tls.sh`——它按浏览器的方式做带验证的握手（链、SAN、剩余天数、磁盘上的证书与容器里那份是否同一份），退出 1 就照它给的命令修；② 端口通不通：`docker ps --filter name=seatflow-admin`，没起就 `bash scripts/up-demo.sh`；③ 地址写法：TLS overlay 下只有 `https://127.0.0.1:8081`，写 `http://` 会拿到 nginx 的 400（明文请求打到 443），`localhost` 在部分网络栈下先解析到 IPv6 `::1` 而端口只绑了 `127.0.0.1`，直接用 IP 最稳。背景：2026-11-08 那次"Vue 端突然打不开"，是证书 11-01 到期且从来没有 SAN，而仓库里每一处探测都关了验证（`wget --no-check-certificate`、`curl -sk`、`--ignore-certificate-errors`），门禁连着绿了一周。
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
-- **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它**先跑 `check-secrets.sh` 再碰 Docker**——少一个 `secrets/*.txt` 时脚本直接点名是哪个文件、退出 1，而不是等 compose 抛一句看不懂的 secret 错。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
+- **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它**先跑 `check-secrets.sh` 再碰 Docker**——少一个 `secrets/*.txt` 时脚本直接点名是哪个文件、退出 1，而不是等 compose 抛一句看不懂的 secret 错。碰 Docker 之前还先跑 `gen-tls.sh`：证书缺、无 SAN 或剩不到 30 天就重签，并在重签后 force-recreate `admin`（不然容器还在用创建时那个 inode）；栈起来以后跑 `check-tls.sh` 把验证打开证明"浏览器打得开"，判红就直接退出并给出修法——`TLS_DISABLE=1` 是明确的逃生口。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
 - 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。**`up-demo.sh` 起的演示栈会导出 `ADMIN_FORCE_PASSWORD_CHANGE=false`**，种子管理员不需要先改密，`cat` 出来的那行在任何时刻都是当前可用口令；不设这个变量的部署（含直接 `docker compose up`）保持产品默认 `true`，首登必须先改密。
 - **学生端（V2.6）：同一个工程的 `/m/*` 路由，不用另起服务**。浏览器开 <http://localhost:5173/m>（手机访问把 localhost 换成局域网 IP，Vite 已 `host: '0.0.0.0'`），未登录会跳到 `/m/login`。学生登录**不需要验证码**，演示账号 `demo0001..3` 的口令见 `scripts/seed-demo.sh` 的 `DEMO_PASSWORD`；页面覆盖自习室与选时段、下单、我的预约与取消、候补、通知、个人中心。学生端不依赖 Element Plus，是手写的移动层（`src/styles/mobile.css` + `src/layouts/MobileShell.vue`），与管理端共用 `http/session/types`。**两套会话按受众分键**（`seatflow_admin_*` / `seatflow_student_*`），同一浏览器里同时开着两个端不会互相顶掉。**退出入口与受众一致**：手机壳在顶栏右侧的"退出"徽章；桌面壳（≥1000px）在**顶栏右上角**——账号名 + "退出登录"，与管理端 `.account-trigger` 同一位置（1280px 下实测两者左边缘 x=1184 / x=1183），侧栏底部不再有第二个退出按钮，也不重复显示昵称。
 - 开发全栈需要直连 8080/13308/16380 时使用：`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`（端口仅绑定 loopback）。
@@ -792,6 +796,9 @@ SeatFlow/
 │   ├── run-jmeter.sh             # 真实 HTTP 压测编排
 │   ├── perf_health_floor.py      # 200 并发 HTTP 底噪测量
 │   ├── init-secrets.sh           # 生成不入库的 Docker secrets
+│   ├── gen-tls.sh                # 自建 CA + 带 SAN 的服务证书（幂等：只在缺失/无 SAN/快到期时重签）
+│   ├── check-tls.sh              # 按浏览器的方式验证 8081：链、SAN、剩余天数、容器里那份=磁盘那份
+│   ├── counterfactual-tls.sh     # 反例：过期无 SAN / 只剩 3 天 / 密钥不匹配三种证书，门禁必须逐个拒（opt-in）
 │   ├── jmeter_tokens.py          # 离线 JWT 生成
 │   └── jmeter_summarize.py       # JTL 汇总
 ├── web-admin/                 # Vue 3 管理端

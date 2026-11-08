@@ -199,6 +199,25 @@ check_published_ports() {
     echo "only seatflow-admin publishes non-loopback host ports"
 }
 
+# Verifies the gateway the way a browser does: chain to the local CA, SAN for the address that gets
+# typed, lifetime, the exact bytes on disk, and one request over the encrypted connection. Every
+# other stage reaches 8081 with `curl -k`, which is how the 2026-11-01 certificate expiry stayed
+# hidden behind a green table for a week.
+tls_stage() {
+    local out rc
+    out="$(bash scripts/check-tls.sh 2>&1)"; rc=$?
+    printf '%s\n' "$out"
+    if [ "$rc" -eq 0 ]; then
+        STEP_DETAIL="$(printf '%s\n' "$out" | grep -m1 'valid for another' | grep -oE '[0-9]+ day' || echo 'verified')"
+        return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+        echo "the gateway is not answering, so there is no handshake to verify (stack down, or TLS_DISABLE=1)"
+        return 99
+    fi
+    return 1
+}
+
 static_checks() {
     bash scripts/check-secrets.sh || return 1
     local files=()
@@ -425,6 +444,7 @@ fi
 run_step "image build" build_images
 run_step "deploy + health" deploy_stack
 run_step "published ports" check_published_ports
+run_step "gateway TLS (browser view)" tls_stage
 run_step "container smoke" run_smoke
 if [ "$MODE" = "full" ]; then
     run_step "backup + restore drill" backup_and_drill

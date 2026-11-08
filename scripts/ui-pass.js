@@ -15,6 +15,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const tls = require('tls');
 const { execFileSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -26,7 +27,41 @@ const STUDENT = process.env.UI_PASS_STUDENT || 'demo0001';
 const STUDENT_PW = process.env.UI_PASS_STUDENT_PW || 'Demo@123';
 const ADMIN_PW_FILE = process.env.UI_PASS_ADMIN_PW_FILE || path.join(ROOT, 'secrets', 'admin_password.container.txt');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// The functional sweep stays tolerant (the browser runs with --ignore-certificate-errors and the
+// API calls below use fetch), because a screenshot pass should report a broken page, not a broken
+// root store. What it may NOT do is stay silent about trust: verifyTls() below switches verification
+// back on and is the reason this script can now fail on the exact certificate that expired
+// 2026-11-01 while every UI pass after it still printed "UI PASS".
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
+// One handshake with verification turned on: chain to the local CA, name matching, lifetime.
+async function verifyTls(origin) {
+  const { hostname, port } = new URL(origin);
+  const caPath = process.env.UI_PASS_CA || path.join(ROOT, 'secrets', 'tls', 'ca.pem');
+  if (!fs.existsSync(caPath)) {
+    throw new Error(`no trust anchor at ${caPath}; issue one with: bash scripts/gen-tls.sh`);
+  }
+  const socket = await new Promise((resolve, reject) => {
+    const s = tls.connect({ host: hostname, port: Number(port || 443), ca: fs.readFileSync(caPath),
+      rejectUnauthorized: true, timeout: 8000 }, () => resolve(s));
+    s.on('error', reject);
+    s.on('timeout', () => { s.destroy(); reject(new Error(`TLS handshake with ${hostname}:${port} timed out`)); });
+  });
+  const cert = socket.getPeerCertificate();
+  const days = Math.floor((Date.parse(cert.valid_to) - Date.now()) / 86400000);
+  const san = cert.subjectaltname || '';
+  socket.end();
+  if (!socket.authorized) {
+    throw new Error(`the gateway's certificate does not verify against ${caPath}: ${socket.authorizationError}`);
+  }
+  if (!san.includes('IP Address:127.0.0.1') || !san.includes('DNS:localhost')) {
+    throw new Error(`the served certificate has no usable SAN (got "${san}"); browsers ignore CN - reissue with: bash scripts/gen-tls.sh --force`);
+  }
+  if (days < 14) {
+    throw new Error(`the served certificate expires in ${days} day(s); reissue and reload with: bash scripts/gen-tls.sh --force && bash scripts/up-demo.sh`);
+  }
+  return { days, san };
+}
 
 const getJson = (u) => fetch(u).then((r) => r.json());
 const connect = (u) => new Promise((res, rej) => { const ws = new WebSocket(u); ws.onopen = () => res(ws); ws.onerror = rej; });
@@ -59,6 +94,13 @@ async function loginWithRetry(url, body) {
   if (!fs.existsSync(ADMIN_PW_FILE)) { console.error(`admin password file missing: ${ADMIN_PW_FILE}`); process.exit(2); }
   const adminPw = fs.readFileSync(ADMIN_PW_FILE, 'utf8').replace(/\r?\n/g, '');
   fs.mkdirSync(OUT, { recursive: true });
+
+  if (ORIGIN.startsWith('https://')) {
+    const t = await verifyTls(ORIGIN);
+    console.log(`tls: verified against the local CA, ${t.days} day(s) left, SAN covers 127.0.0.1 + localhost`);
+  } else {
+    console.log(`note: ${ORIGIN} is plaintext, skipping the TLS preflight`);
+  }
 
   const cap = await getJson(`${ORIGIN}/api/auth/captcha`);
   await sleep(800);

@@ -40,10 +40,40 @@ Rotation note for the two admin password files (V2.4, split per stack in V2.7):
 
 Rotate all secrets with `FORCE=1 bash scripts/init-secrets.sh` while the stack is stopped, then update the DB/admin credentials as documented in README. `scripts/check-secrets.sh` additionally fails when Compose references an admin password file that is missing, tracked by git, or not the `.container` one.
 
-For optional TLS, place `fullchain.pem` and `privkey.pem` under `secrets/tls/` and use the TLS Compose overlay:
+## TLS (`secrets/tls/`, ignored)
+
+Do not hand-roll these files. `bash scripts/gen-tls.sh` creates them:
+
+- `ca-key.pem`, `ca.pem` — a local CA (730 days) that only ever signs this project's leaf
+- `privkey.pem`, `fullchain.pem` — the server certificate nginx mounts (397 days, leaf first then
+  the CA), with `subjectAltName = DNS:localhost, DNS:host.docker.internal, IP:127.0.0.1,`
+  `IP:0:0:0:0:0:0:0:1` (the IPv6 loopback has to be spelled out — `IP:::1` makes OpenSSL 3.5 fail)
+- `archive/` — whatever a previous step moved aside (e.g. `expired-2026-11-08`, the leaf that
+  shipped with a one-day validity and no SAN and made the admin page unopenable)
+
+The script is idempotent: it reissues only when the leaf is missing, has no SAN, does not chain to
+`ca.pem`, or is inside the 30-day renewal floor. `--check` judges without writing, `--force` reissues
+now. After a reissue the **admin container has to be recreated** — a single-file bind mount keeps the
+inode it opened at create time, so `up -d` alone leaves the old certificate published.
+
+```bash
+bash scripts/gen-tls.sh
+bash scripts/up-demo.sh          # recreates admin when the leaf changed, then verifies the handshake
+bash scripts/check-tls.sh        # 0 = a browser would accept it, 1 = broken, 2 = stack not up
+```
+
+A browser will still warn about an unknown root until the CA is trusted on that machine, once:
+
+```
+certutil -user -addstore -f secrets\tls\ca.pem
+certutil -user -delstore ROOT "SeatFlow Local CA"     # to undo
+```
+
+For a real deployment, drop the domain certificate in as `fullchain.pem` + `privkey.pem`, replace
+`server_name _` in `web-admin/nginx-tls.conf` with the domain, and keep `check-tls.sh` pointed at it.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 ```
 
-The overlay keeps only `8081` exposed and serves HTTPS on it. Replace `server_name _` in `web-admin/nginx-tls.conf` with your domain after DNS and certificate issuance.
+The overlay keeps only `8081` exposed and serves HTTPS on it.
