@@ -4,9 +4,11 @@
 //   UI_PASS_ORIGIN=http://127.0.0.1:5173 node scripts/ui-pass.js   # against a Vite dev server
 //
 // Logs in as admin (captcha read from the stack's Redis) and as a demo student, then visits nine
-// pages and asserts each landed on its route and renders its keyword. Writes nothing: no bookings,
-// no marks-read, no config changes. Screenshots go to a temp dir (or UI_PASS_OUT) and the path is
-// printed so a human can eyeball them.
+// pages and asserts each landed on its route AND rendered its main content: every page lists
+// characteristic content-area selectors (including its explicit empty state) and at least one must
+// exist, so "route correct but content blank" fails. Writes nothing: no bookings, no marks-read, no
+// config changes. Screenshots go to a temp dir (or UI_PASS_OUT) and the path is printed so a human
+// can eyeball them.
 //
 // Needs: node with global fetch/WebSocket (>=22), a reachable stack, headless Edge (EDGE_PATH), and
 // docker CLI for the captcha read. Exits 1 if any page fails, 2 if the environment is unusable.
@@ -80,7 +82,7 @@ async function loginWithRetry(url, body) {
   const c = makeClient(ws);
   const ev = async (sid, e) => { const r = await c.send('Runtime.evaluate', { expression: e, returnByValue: true }, sid); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 200)); return r.result.value; };
 
-  const visit = async (sess, route, name, keyword, w, h) => {
+  const visit = async (sess, route, name, selectors, w, h) => {
     const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId: sid } = await c.send('Target.attachToTarget', { targetId, flatten: true });
     await c.send('Page.enable', {}, sid);
@@ -91,32 +93,44 @@ async function loginWithRetry(url, body) {
     await ev(sid, `sessionStorage.setItem('${sess.key}', ${JSON.stringify(sess.token)}); sessionStorage.setItem('${sess.userKey}', ${JSON.stringify(JSON.stringify(sess.user))}); 'ok'`);
     await c.send('Page.navigate', { url: `${ORIGIN}${route}` }, sid);
     await sleep(4000);
-    const probe = JSON.parse(await ev(sid, `JSON.stringify({url: location.pathname, text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 140)})`));
+    // Assert the page's MAIN CONTENT rendered, not just that some sidebar text happens to contain a
+    // keyword: each entry lists characteristic elements of the content area, including its explicit
+    // empty state, and at least one must exist. A route that landed but rendered nothing fails here.
+    const probe = JSON.parse(await ev(sid, `JSON.stringify({url: location.pathname, hit: ${JSON.stringify(selectors)}.filter((s) => document.querySelector(s))})`));
     const shot = await c.send('Page.captureScreenshot', { format: 'png' }, sid);
     fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(shot.data, 'base64'));
-    const ok = probe.url.startsWith(route.split('?')[0]) && probe.text.includes(keyword);
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name} url=${probe.url} keyword="${keyword}"`);
+    const ok = probe.url.startsWith(route.split('?')[0]) && probe.hit.length > 0;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name} url=${probe.url} content=${probe.hit.join(',') || 'NONE'}`);
     await c.send('Target.closeTarget', { targetId });
     return ok;
   };
 
   const A = { key: 'seatflow_admin_token', userKey: 'seatflow_admin_user', token: admin.token, user: admin.user };
   const S = { key: 'seatflow_student_token', userKey: 'seatflow_student_user', token: student.token, user: student.user };
+  const table = ['.el-table__row', '.el-table__empty-text'];
   const pages = [
-    [A, '/dashboard', 'admin-dashboard', '预约', 1440, 900],
-    [A, '/rooms', 'admin-rooms', '自习室', 1440, 900],
-    [A, '/slots', 'admin-slots', '时段', 1440, 900],
-    [A, '/reservations', 'admin-reservations', '预约', 1440, 900],
-    [S, '/m', 'student-home', '余量', 1280, 900],
-    [S, '/m', 'student-rooms-list', '自习室', 1280, 900],
-    [S, '/m/reservations', 'student-reservations', '预约', 1280, 900],
-    [S, '/m/notifications', 'student-notifications', '通知', 1280, 900]
+    [A, '/dashboard', 'admin-dashboard', ['.stat-cell'], 1440, 900],
+    [A, '/rooms', 'admin-rooms', table, 1440, 900],
+    [A, '/slots', 'admin-slots', ['.capacity-cell', '.el-table__empty-text'], 1440, 900],
+    [A, '/reservations', 'admin-reservations', table, 1440, 900],
+    [S, '/m', 'student-home', ['.m-room', '.m-empty'], 1280, 900],
+    [S, '/m', 'student-rooms-list', ['.m-room', '.m-empty'], 1280, 900],
+    [S, '/m/reservations', 'student-reservations', ['.m-card', '.m-table tbody tr', '.m-empty'], 1280, 900],
+    [S, '/m/notifications', 'student-notifications', ['.m-note-item', '.m-empty'], 1280, 900]
   ];
-  if (roomId) pages.splice(6, 0, [S, `/m/rooms/${roomId}`, 'student-slots', '余', 1280, 900]);
+  if (roomId) pages.splice(6, 0, [S, `/m/rooms/${roomId}`, 'student-slots', ['.m-slot', '.m-empty'], 1280, 900]);
   else console.log('note: no room on the board, skipping the slots-detail page');
+  // The student shell has two layouts (phone <=999px, desktop >=1000px) with different markup, so a
+  // desktop-width pass alone would never exercise the card branch. Sweep the phone width too.
+  const phoneRoutes = [['/m', 'student-home'], ['/m/reservations', 'student-reservations'], ['/m/notifications', 'student-notifications']];
+  if (roomId) phoneRoutes.splice(1, 0, [`/m/rooms/${roomId}`, 'student-slots']);
+  for (const [route, name] of phoneRoutes) {
+    const src = pages.find((p) => p[1] === route && p[0] === S);
+    pages.push([S, route, `${name}-phone`, src[3], 430, 900]);
+  }
 
   let bad = 0;
-  for (const [sess, route, name, kw, w, h] of pages) if (!await visit(sess, route, name, kw, w, h)) bad++;
+  for (const [sess, route, name, sels, w, h] of pages) if (!await visit(sess, route, name, sels, w, h)) bad++;
   ws.close();
   console.log(`screenshots: ${OUT}`);
   console.log(bad === 0 ? `UI PASS: ${pages.length}/${pages.length} pages` : `UI FAIL: ${bad}/${pages.length} page(s)`);

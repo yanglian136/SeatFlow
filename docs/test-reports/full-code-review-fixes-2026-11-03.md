@@ -1908,7 +1908,9 @@ board SQL gate: 3 sweeps ..., 40s apart (window 35s from the running app's gauge
 
 ### 1. `scripts/ui-pass.js`：只读 UI 巡检成为可复跑工具
 
-把上一轮的一次性脚本改造成仓库工具：路径相对仓库根、截图写 `mkdtemp` 临时目录并打印位置、`UI_PASS_ORIGIN`/`EDGE_PATH`/`UI_PASS_STUDENT`/`UI_PASS_ADMIN_PW_FILE` 可覆盖、登录带限流重试、汇总行用真实计数、看板无房间时跳过时段页并说明。opt-in，没有任何门禁会自动跑它。实测 `UI PASS: 9/9 pages`（管理端 4 + 学生端 5，含 `/m/rooms/533` 时段页）。
+把上一轮的一次性脚本改造成仓库工具：路径相对仓库根、截图写 `mkdtemp` 临时目录并打印位置、`UI_PASS_ORIGIN`/`EDGE_PATH`/`UI_PASS_STUDENT`/`UI_PASS_ADMIN_PW_FILE` 可覆盖、登录带限流重试、汇总行用真实计数、看板无房间时跳过时段页并说明。opt-in，没有任何门禁会自动跑它。
+
+**断言随后收紧到主内容区特征元素**（关键词太松：时段页的"余"会匹配到侧栏"今日余量"，主内容没渲染也判过）。每页列一组内容区选择器、含显式空态，至少命中一个才算过：管理端 `.stat-cell` / `.el-table__row`|`.el-table__empty-text` / `.capacity-cell`；学生端 `.m-room` / `.m-slot` / `.m-table tbody tr`|`.m-card` / `.m-note-item`|`.m-empty`。收紧当场抓到一个自己的选择器缺口：1280px 下"我的预约"走 PC 表格变体（`.m-table`），只列 `.m-card` 会判 NONE——截图复核页面其实渲染正常，补上表格分支；并给学生页加 430px 手机宽度一遍，让卡片分支也被断言到。最终 **13/13**（管理端 4 + 学生桌面 5 + 学生手机 4）。
 
 改造时修掉一次性脚本的两个自身缺陷（都不是产品 bug）：注入会话时对象被 `setItem` 强转成 `"[object Object]"`（改为双重 stringify 传字符串字面量）；学生端房间列表的真实路由是 `/m`，`/m/rooms` 不存在、详情才是 `/m/rooms/:roomId`。
 
