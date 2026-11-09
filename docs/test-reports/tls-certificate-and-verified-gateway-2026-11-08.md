@@ -45,6 +45,7 @@
 6. `scripts/verify-release.sh`：新增 `gateway TLS (browser view)` 步骤，`rc=2` 记 SKIP，`rc=1` 判红。
 7. `scripts/ui-pass.js`：新增 Node 侧带 CA 的握手预检（authorized + SAN + 剩余 ≥14 天）。功能巡检仍用忽略证书错误的浏览器（截图工具不该因为根存储状态报"页面坏了"），但证书坏了现在会在第一步就说清楚。
 8. `scripts/counterfactual-tls.sh`（新增，opt-in）：把三种坏形状喂给静态门禁，要求逐个点名拒绝。
+9. 第二轮（见 §5）：本机信任本地 CA；`docker-compose.tls.yml` 同时发布 `[::1]`；端口门禁改问 `docker compose config`（新增 `scripts/lib-loopback-ports.sh` + `scripts/counterfactual-loopback-port.sh`）。
 
 ## 4. 实测
 
@@ -126,11 +127,141 @@ RELEASE VERIFY: PASS  (total 569s)
 
 `gateway TLS` 这一步在 `deploy + health` 之后跑，也就是它判的是"刚被重建过的那套栈现在对外提供的证书"，不是磁盘上的期望值。
 
-## 5. 还剩什么
+## 5. 第二轮：把"打不开"的两条尾巴收掉（同日）
 
-- **浏览器仍然会告警**，因为"根不受信"与证书本身无关，且这是一台机器的系统状态。一次性信任即可（写当前用户存储，不需要管理员权限，我没有代你执行）：
-  `certutil -user -addstore -f secrets\tls\ca.pem`，撤销 `certutil -user -delstore ROOT "SeatFlow Local CA"`。
-  信任之后 `check-tls.sh` 那行 note 会变成 `the local CA is trusted in the current user's root store`。
-- `nginx:alpine` 镜像里没有 `openssl` CLI，busybox `wget` 也只支持 `--no-check-certificate`，所以容器内健康检查没法做带验证的握手；在线验证放在宿主机侧的 `check-tls.sh`。要连健康检查一起收口，得给网关镜像加 openssl，属于镜像体积决策，暂缓。
-- `localhost` 在这里靠不住：`docker-compose.tls.yml` 只发布 `127.0.0.1:8081`，IPv6 的 `::1` 没有监听，所以浏览器把 `localhost` 解析到 IPv6 时会连不上。写 `https://127.0.0.1:8081`，或者把 `::1` 也发布出去。
+### 5a. 本机已信任本地 CA（§1 最后那条症状消除）
+
+`certutil -user -addstore -f secrets\\tls\\ca.pem` 执行成功（当前用户存储，非管理员）：
+
+```text
+ROOT "受信任的根证书颁发机构"
+证书 "SeatFlow Local CA" 添加到存储。
+CertUtil: -addstore 命令成功完成。
+```
+
+`check-tls.sh` 的那行 note 随之变成 `ok: the local CA is trusted in the current user's root store, so the browser shows no warning`。内置浏览器实测（不是带 `--ignore-certificate-errors` 的巡检实例）：
+
+| 地址 | 结果 |
+| --- | --- |
+| `https://127.0.0.1:8081/` | 打开，落地 `/login`，`document.title="SeatFlow 管理端"`，`window.isSecureContext === true` |
+| `https://localhost:8081/` | 打开，同上 |
+
+撤销方法留在 `secrets/README.md` 与 `gen-tls.sh` 输出里：`certutil -user -delstore ROOT "SeatFlow Local CA"`。
+
+### 5b. `::1` 也发布，`localhost` 不再依赖客户端回退
+
+上一版我写的是"`localhost` 解析到 `::1` 而端口只绑了 `127.0.0.1`，所以打不开"。**这句对浏览器是错的**：Chrome 会 Happy-Eyeballs 回退，实测 `https://localhost:8081/` 当时就打得开。真问题更窄也更值得修：`curl -6 https://[::1]:8081/healthz` 被拒（rc=7）、`curl -4` 是 200 —— **不做回退的客户端**（`curl -6`、Node 在 Windows 的默认解析顺序）看到"连接被拒"，与"服务挂了"完全无法区分。
+
+- `docker-compose.tls.yml`：`ports: !override ["127.0.0.1:8081:443", "[::1]:8081:443"]`（仍是回环，不外网），证书 SAN 本来就含 `::1`。
+- 实测：`docker ps` 显示 `127.0.0.1:8081->443/tcp, [::1]:8081->443/tcp`；`curl -6` 与 `curl -4` 均 200。
+- `check-tls.sh` 新增在线判据：`[::1]:8081` 必须用**同一条验证链**答 `GET /healthz`。负例 `TLS_V6=2001:db8::1` → `FAIL: [2001:db8::1]:8081 is not published ...` + rc=1。
+- 静态判据从"正则扫 YAML"换成问 Compose：新增 `scripts/lib-loopback-ports.sh` 读 `docker compose config` 每条映射的 `host_ip`。**为什么换**：覆盖式 overlay 是 `ports: !override [...]` 流式写法，行式 `- "..."` 扫描读不到它；而裸写 `:8081:443` 根本不产生 `host_ip`（那是发布到所有网卡），只查"有没有坏值"会漏。所以既看值，也比"映射条数 == 带 host_ip 的条数"。
+- 反例 `scripts/counterfactual-loopback-port.sh`（只用 `docker compose config`，客户端动作，不需要引擎）：
+
+```text
+ok:   0.0.0.0:8081:443 -> refused with:  0.0.0.0
+ok:   8081:443 (every interface) -> refused with:  1 mapping(s) with no host_ip, i.e. every interface
+ok:   IPv4-only loopback still passes - it is not a violation, just narrower
+ok:   127.0.0.1 + [::1] passes
+counterfactual-loopback-port: both wide bindings are refused and loopback passes
+```
+
+写它的时候踩到自己：替换 `ports: !override ...` 整行时漏写 `!override`，Compose 把覆盖值**追加**到基础文件的映射之后，于是第 2、3 用例仍在报第 1 用例的 `0.0.0.0`（现场表现是"文件改了、结果不变"）。现在替换完先 `grep -q 'ports: !override'` 自证那个状态真的存在，再判门禁。**反例脚本必须能证明它要验的那个状态确实被造出来了**，否则它证明的是别的东西。
+
+`check-secrets.sh` 第 3 条现在打印真实数字，而不是"看起来没坏值"：
+
+```text
+ok:   docker-compose.yml publishes only loopback (PUBLISHED=1 BOUND=1 IPS=127.0.0.1 )
+ok:   docker-compose.yml + docker-compose.tls.yml publishes only loopback (PUBLISHED=2 BOUND=2 IPS=127.0.0.1 ::1 )
+ok:   docker-compose.yml + docker-compose.dev.yml publishes only loopback (PUBLISHED=4 BOUND=4 IPS=127.0.0.1 )
+ok:   docker-compose.yml + docker-compose.observability.yml publishes only loopback (PUBLISHED=2 BOUND=2 IPS=127.0.0.1 )
+```
+
+顺带修掉一个 `set -e` 陷阱：库函数末尾的 `cmd && var=...` 在条件为假时会让整个函数死在调用方的命令替换里（errexit 会传进子 shell），`check-secrets.sh` 因此把"没问题"报成"发现问题"、四个组合同时 FAIL。改成显式 `if` 分支后正常——这条也是"判据自己坏掉时声音像被测对象坏掉"的又一个实例。
+
+## 6. 重跑时撞到的第三个问题：夹具自己的跨午夜 bug（与本轮改动无关）
+
+改完端口与 TLS 后重跑 `--fast`，集成阶段红了 9 条，全部停在同一个夹具调用：
+
+```text
+AdminFlowIT.adminQueriesReservationsAndManuallyChecksIn:29->ReservationTestSupport.batchSlots:192 Status expected:<200> but was:<400>
+... NotificationFlowIT / ReservationExpireIT / ReservationFlowIT / AdminOperationLogIT 同样
+[ERROR] Tests run: 37, Failures: 9, Errors: 0, Skipped: 0
+```
+
+日志里的请求体与响应把原因写得很清楚：
+
+```text
+Body = {"roomId":2,"startDate":"2026-11-08","endDate":"2026-11-08","weekdays":[7],
+        "startTime":"23:40","endTime":"00:10","durationMinutes":30,"capacity":5}
+Body = {"code":30014,"message":"时长、容量或起止时间不合法","data":null}
+```
+
+那一轮跑在 23:30（Asia/Shanghai）。`nearStartTime()` 取 `now + 10 分钟`，守卫写的是
+`if (!start.plusMinutes(30).isBefore(LocalTime.of(23,59))) throw`——`LocalTime` 会回绕，23:40 + 30 = 00:10，
+而 `00:10.isBefore(23:59)` 为真，于是守卫放行，夹具把 `endTime=00:10` 发给服务端，服务端**正确地**拒了。
+报错文案指向产品，真因是时钟；同一份代码在 22:51 那一轮是 37/37 全绿。
+
+修法（按这个仓库已有的"抽成可单测纯函数"路子）：
+
+- 新增 `src/test/java/com/seatflow/reservation/NearStartTime.java`：`from(LocalTime now)`，两个回绕判据都在——
+  `end.isBefore(start)`（23:40 → 00:10）与 `start.isBefore(now)`（23:50 的 now 让 start 自己先绕到 00:00，
+  那种 payload 看着合法但属于明天，而所有调用方传的是今天）。越界抛 `IllegalStateException`，消息里直接写
+  "23:20 之前或 00:10 之后重跑"。
+- `ReservationTestSupport.nearStartTime()` 改为委托 `NearStartTime.from(LocalTime.now(ZONE))`。
+- 新增 `NearStartTimeTest`：11 条，含 23:19（末班合法，end 正好 23:59）、23:20/23:30/23:40/23:50/23:55/23:59
+  六个必须拒绝的时刻、00:05 恢复合法、秒/纳秒归零，以及**全天 1440 分钟逐分钟扫描**断言"被拒的只可能是
+  23:20~23:59"。实测 `tests="11" failures="0"`。
+- 反例自证：把守卫退回 `if (end.isAfter(ROOM_CLOSE))`（即丢掉两个回绕判据）再跑，`Tests run: 11, Failures: 7`，
+  随后 `cp` 恢复并 `grep` 确认第 34 行回到三条件版本。
+- `scripts/test-integration.sh` 在起临时 MySQL/Redis 之前先算一次当前时刻并提前警告。这里又踩一个环境坑：
+  **Git Bash 没有 zoneinfo，`TZ=Asia/Shanghai date +%H%M` 返回的是 UTC**（实测 1300，而宿主本地是 2100），
+  照抄会把警告提前八小时；改成 `date -u -d '+8 hours' +%H%M`，实测 2100 与宿主一致。
+
+顺带记一笔工具自伤：第一次重跑时我在门禁运行期间编辑了 `scripts/check-secrets.sh`，bash 按字节偏移增量读脚本，
+偏移错位后报 `line 224: syntax error near unexpected token 'then'`，静态阶段 FAIL。停跑后 `bash -n` 与单跑都通过，
+所以那一轮作废重跑。**后台任务的 "completed exit 0" 也不代表门禁通过**：我用 `(... > log; echo FINAL_RC=$? >> log)`
+包了一层，最后执行的是 `echo`，任务状态永远是 0，而日志里是 `FINAL_RC=1`。判成败只读日志摘要。
+
+## 7. 收尾这一轮的完整读数（2026-11-09 晚，引擎重启后）
+
+中途 Docker Desktop 完全退出过一次（进程不在、`com.docker.service=Stopped`、命名 pipe 不存在），
+那一刻管理端连不上是**引擎没了**，与证书无关；经用户点头后启动 Docker Desktop，容器按 restart policy
+回来，`bash scripts/up-demo.sh` 一条命令把栈恢复到验收形态（rc=0，含 `gen-tls` 幂等"nothing to do"、
+`check-tls` 全绿、Prometheus 标签自证）。
+
+`PERF_SNAPSHOT=1 bash scripts/verify-release.sh --fast`：
+
+```text
+  static checks (secrets + compose)  PASS  51s
+  unit tests                         PASS  45s [61 tests]      <- 50 + NearStartTimeTest 11
+  integration tests + gate           PASS  160s [37 tests]
+  image build                        PASS  43s
+  deploy + health                    PASS  83s [lane=cold]
+  published ports                    PASS  4s
+  gateway TLS (browser view)         PASS  13s [396 day]
+  container smoke                    PASS  226s
+  backup + restore drill             SKIP  -
+  board sweep statements             PASS  47s
+  perf snapshot (P95 budgets)        PASS  33s [lane=cold]
+  perf artifact set                  FAIL  5s   <- 见下，唯一一条，且它的修法就是本次提交
+```
+
+`perf artifact set` 的 FAIL 是它**设计内的自解释行为**：冷车道在 2026-11-09（新 UTC 天）第一次写历史，
+`docs/test-reports/perf-snapshot-cold-history-2026-11-09.tsv` 还没被 git 跟踪，门禁要求"产物与代码同提交"，
+并明说"这是预期，不是回归；把它和代码一起提交，下一轮就绿"。所以本轮把三个冷车道产物
+（`perf-snapshot-cold.md` / `.tsv` / 新历史文件）与代码放进同一个提交，提交后复跑该门禁确认转绿。
+
+冷车道快照判定 **PASS**（超预算或回退 0 项；新的一天没有合格历史基线，回归比对按规则跳过并写明原因）：
+`/api/users/me` 24.7ms、`/api/rooms/{id}/slots` 45.4ms（157 命中 / 122 回源）、`/api/public/overview`
+26.4ms（3 built / 32 answered）、`/api/notifications/my` 35.6ms，预算均 500ms。
+
+浏览器验收（真浏览器，非忽略证书的巡检实例）：`https://localhost:8081/` 与 `https://127.0.0.1:8081/`
+均落地 `/login`、`window.isSecureContext === true`、登录卡正常渲染（截图见会话）；
+`node scripts/ui-pass.js` 13/13 页面，截图 `D:/_tools/seatflow-shots/tlsfix-2/`。
+
+## 8. 还剩什么
+
+- 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
+- 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。
 - DayAxis 触屏浮层仍在等真机验证，本轮没有动。

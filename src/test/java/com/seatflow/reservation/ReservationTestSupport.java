@@ -236,11 +236,7 @@ public abstract class ReservationTestSupport {
     }
 
     protected LocalTime nearStartTime() {
-        LocalTime start = LocalTime.now(ZONE).plusMinutes(10).withSecond(0).withNano(0);
-        if (!start.plusMinutes(30).isBefore(LocalTime.of(23, 59))) {
-            throw new IllegalStateException("Test is too close to midnight for near-start slot");
-        }
-        return start;
+        return NearStartTime.from(LocalTime.now(ZONE));
     }
 
     protected String remainKey(long slotId) {

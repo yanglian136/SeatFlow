@@ -32,6 +32,20 @@ if [ ! -f "$SCHEMA" ]; then
     exit 1
 fi
 
+# The near-start fixture needs a 30-minute slot that begins ~10 minutes from now and still ends
+# before the room's 23:59 close, so between 23:20 and 23:59 Asia/Shanghai it cannot exist. Say so
+# before two minutes of MySQL/Redis setup, because the failure otherwise arrives as nine
+# `IllegalStateException: now=23:3x ...` lines that look like a product regression.
+# Git Bash has no zoneinfo database: `TZ=Asia/Shanghai date` silently returns UTC (measured 1300
+# while the host said 2100), which would fire this warning eight hours early. Shift UTC by hand.
+NOW_HHMM="$(date -u -d '+8 hours' +%H%M 2>/dev/null || date +%H%M)"
+if [ "$NOW_HHMM" -ge 2320 ] 2>/dev/null && [ "$NOW_HHMM" -le 2359 ] 2>/dev/null; then
+    echo "WARNING: it is $NOW_HHMM in Asia/Shanghai - the near-start fixture cannot fit a 30-minute"
+    echo "         slot before the 23:59 room close, so AdminFlowIT / NotificationFlowIT /"
+    echo "         ReservationFlowIT / ReservationExpireIT / AdminOperationLogIT will refuse to run."
+    echo "         Re-run before 23:20 or after 00:10. This is the clock, not the product."
+fi
+
 # The integration profile repackages target/seatflow-*.jar. A backend still running from that same
 # jar keeps the file open, and Maven then dies with "Unable to rename ...jar to ...jar.original" -
 # a message that points at the build rather than at the process. Probe the lock here, before any

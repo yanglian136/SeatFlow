@@ -140,7 +140,7 @@
 - Swagger UI：`http://localhost:8080/swagger-ui/index.html`；OpenAPI JSON：`/v3/api-docs`。
 - 健康检查：`/actuator/health`；指标端点：`/actuator/metrics`。
 - 自定义指标：`seatflow.slot_remain.cache.hits`、`seatflow.slot_remain.cache.misses`、`seatflow.slot_remain.cache.hit_rate`、`seatflow.perf.redis_fast_reserve`、`seatflow.perf.db_persist`。
-- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081` 且绑定 `127.0.0.1`，MySQL/Redis/应用仅容器内网络可达。
+- Docker Compose：`docker compose up -d --build` 启动 MySQL、Redis、应用与管理端；生产模式只发布管理端 `8081` 且只绑回环（TLS 形态同时发布 `127.0.0.1` 与 `::1`），MySQL/Redis/应用仅容器内网络可达。
 - 凭据通过 Docker secrets 注入：MySQL root/应用密码、JWT 密钥、管理员种子密码；secret 文件由 `scripts/init-secrets.sh` 生成且不入库。
 - 管理端使用 `web-admin/Dockerfile` 多阶段构建，Nginx 托管静态资源并将 `/api` 反向代理到 `app:8080`；已启用 CSP、X-Frame-Options、Referrer-Policy、Permissions-Policy 与 `/api` 20r/s 限流。
 - 可选 TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`，将 8081 改为 HTTPS；本机证书由 `bash scripts/gen-tls.sh` 生成（本地 CA + 带 SAN 的服务证书，397 天），生产把 `secrets/tls/` 换成域名证书即可。
@@ -201,7 +201,7 @@
 ## 生产安全加固
 
 - 凭据：MySQL root/应用口令走 `MYSQL_*_PASSWORD_FILE`，Redis 走 `--requirepass` + secret，JWT 密钥、数据源密码、Redis 密码、管理员种子口令走 `SPRING_CONFIG_IMPORT=optional:configtree:/run/secrets/`；`application.yml` 中敏感项默认值为空串，缺密钥时应用启动失败、缺管理员口令时跳过种子，镜像与仓库内不含可用凭证。
-- 端口：生产 Compose 只发布管理端 `8081` 且绑定 `127.0.0.1`（基础 HTTP 与 TLS 覆盖一致），MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑 `127.0.0.1`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
+- 端口：生产 Compose 只发布管理端 `8081`，且只绑回环——基础 HTTP 形态是 `127.0.0.1:8081->80`，TLS 覆盖是 `127.0.0.1:8081->443` **加** `[::1]:8081->443`（两个族都算回环；只发 IPv4 时，`localhost` 解析到 `::1` 且不做回退的客户端——`curl -6`、Node 在 Windows 上的默认解析顺序——会直接 `connection refused`，看起来跟"服务挂了"一模一样。浏览器看不出来，因为它们会回退，而回退不该当契约）。MySQL/Redis 无宿主映射、应用仅 `expose`；开发直连用 `docker-compose.dev.yml`，同样绑回环。判据不再正则扫 YAML：`scripts/lib-loopback-ports.sh` 直接问 `docker compose config` 每条映射的 `host_ip`，并核对"映射条数 == 有 host_ip 的条数"（**裸写 `:8081:443` 根本没有 `host_ip` 字段**，那是"发布到所有网卡"，只查坏值会漏掉它）。反例见 `scripts/counterfactual-loopback-port.sh`。要从局域网访问请自行改回 `8081:80`，但那意味着同网段可明文看到管理员口令。连接开发 Redis 需带口令：`redis-cli -a "$(cat secrets/redis_password.txt)"`。
 - 回归门禁：`bash scripts/check-secrets.sh` 检查配置文件是否又出现非空默认口令或明文凭证、生产是否只发布 `admin` 端口、生产与 TLS 覆盖是否只绑 loopback、dev 覆盖是否只绑 loopback、`secrets/*.txt` 与 `secrets/tls/` 是否被 git 跟踪或暂存、Compose `secrets:` 引用的文件是否都存在且未被跟踪（管理员那份必须指向 `.container`）、`secrets/tls/` 里那对证书是否**浏览器能用**（SAN 覆盖 `127.0.0.1`+`localhost`、能链到 `ca.pem`、剩余有效期 ≥30 天、私钥与证书匹配），以及 `nginx-tls.conf` 的 HSTS 是否又回到一年（长 pin + 过期证书 = 浏览器连"继续访问"都不给）；`bash scripts/check-tls.sh` 是同一件事的**在线**版本，对真实端口做带验证的握手；`bash scripts/test-schema-migration.sh` 检查 `schema.sql` 里每条具名约束/索引相对基线是否有变化、变化是否同批写进了 `scripts/migrate-db.sh`（`schema.sql` 只在空卷执行，旧卷靠迁移脚本追平）；`bash scripts/check-perf-uris.sh` 检查冒烟探针列表与快照判定列表是不是同一份来源。都挂在验收脚本的静态阶段，每个大类收尾再单独跑一次。
 - 网关：`server_tokens off`、`client_max_body_size 1m`、`/api` 20r/s + burst 40（超限 429）；CSP/`X-Frame-Options`/`nosniff`/`Referrer-Policy`/`Permissions-Policy` 在 `/`、`/api/*`、`/healthz` 全路由生效。
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
@@ -600,7 +600,7 @@ bash scripts/init-secrets.sh
 docker compose up -d --build
 ```
 
-- 生产模式只发布管理端 `8081`，MySQL/Redis/应用只在容器网络内可达。
+- 生产模式只发布管理端 `8081`（HTTP 形态 `127.0.0.1:8081->80`；TLS 形态 `127.0.0.1:8081->443` 与 `[::1]:8081->443`），MySQL/Redis/应用只在容器网络内可达。
 - HTTP 管理端：<http://127.0.0.1:8081>（Nginx 托管，`/api` 反代到 `app:8080`）
 - 可选 TLS 覆盖（本机证书由 `scripts/gen-tls.sh` 用自建 CA 签发，SAN 覆盖 `127.0.0.1` 与 `localhost`）：
 
@@ -611,7 +611,7 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
 bash scripts/check-tls.sh                      # 0=浏览器能信 1=有问题 2=栈没起
 ```
 
-- **管理端打不开时按这三步定位，不要猜**：① `bash scripts/check-tls.sh`——它按浏览器的方式做带验证的握手（链、SAN、剩余天数、磁盘上的证书与容器里那份是否同一份），退出 1 就照它给的命令修；② 端口通不通：`docker ps --filter name=seatflow-admin`，没起就 `bash scripts/up-demo.sh`；③ 地址写法：TLS overlay 下只有 `https://127.0.0.1:8081`，写 `http://` 会拿到 nginx 的 400（明文请求打到 443），`localhost` 在部分网络栈下先解析到 IPv6 `::1` 而端口只绑了 `127.0.0.1`，直接用 IP 最稳。背景：2026-11-08 那次"Vue 端突然打不开"，是证书 11-01 到期且从来没有 SAN，而仓库里每一处探测都关了验证（`wget --no-check-certificate`、`curl -sk`、`--ignore-certificate-errors`），门禁连着绿了一周。
+- **管理端打不开时按这三步定位，不要猜**：① `bash scripts/check-tls.sh`——它按浏览器的方式做带验证的握手（链、SAN、剩余天数、磁盘上的证书与容器里那份是否同一份、两个回环族是否都在听），退出 1 就照它给的命令修；② 端口通不通：`docker ps --filter name=seatflow-admin`，没起就 `bash scripts/up-demo.sh`；③ 地址写法：TLS overlay 下只有 `https://127.0.0.1:8081` 或 `https://localhost:8081`（`8081` 同时发布在 `127.0.0.1` 与 `::1`，所以两种写法都不依赖客户端回退），写 `http://` 会拿到 nginx 的 400（明文请求打到 443 的 TLS 监听）。背景：2026-11-08 那次"Vue 端突然打不开"，是证书 11-01 到期且从来没有 SAN，而仓库里每一处探测都关了验证（`wget --no-check-certificate`、`curl -sk`、`--ignore-certificate-errors`），门禁连着绿了一周；同一轮还查出 `8081` 只发 IPv4，`curl -6`/部分 Node 客户端因此报"连不上"。
 - 生产 TLS：将域名证书放到 `secrets/tls/fullchain.pem`、`secrets/tls/privkey.pem`，并把 `web-admin/nginx-tls.conf` 的 `server_name _` 改为实际域名。
 - **一条命令起齐演示形态**（生产 Compose + TLS + Prometheus overlay，自动跑旧卷迁移并等健康）：`bash scripts/up-demo.sh`；不需要指标就 `NO_OBSERVABILITY=1 bash scripts/up-demo.sh`。它**先跑 `check-secrets.sh` 再碰 Docker**——少一个 `secrets/*.txt` 时脚本直接点名是哪个文件、退出 1，而不是等 compose 抛一句看不懂的 secret 错。碰 Docker 之前还先跑 `gen-tls.sh`：证书缺、无 SAN 或剩不到 30 天就重签，并在重签后 force-recreate `admin`（不然容器还在用创建时那个 inode）；栈起来以后跑 `check-tls.sh` 把验证打开证明"浏览器打得开"，判红就直接退出并给出修法——`TLS_DISABLE=1` 是明确的逃生口。它还会**自己证明第 9 步有数据**：force-recreate Prometheus 之后轮询 `/api/v1/label/scale/values`（标签要等第一次抓取成功才可查询，最多 60s），读不到 `smoke` 就把 `/api/v1/targets` 与 `docker logs seatflow-prometheus` 两条自查命令打出来。所有 compose 调用都受 `COMPOSE_TIMEOUT`（默认 600s）约束，超时后区分"引擎还在、这步太慢"和"引擎已经不该答"，后者直接要求重启 Docker Desktop。
 - 管理端登录：`admin` + `cat secrets/admin_password.container.txt` 中的密码 + 图形验证码。容器栈用这个专属文件，宿主机 IDE 直连的真库仍读 `secrets/admin_password.txt`——冒烟/seed 脚本首登改密后只会轮换前者，两套口令不再互相覆盖（V2.7）。**`up-demo.sh` 起的演示栈会导出 `ADMIN_FORCE_PASSWORD_CHANGE=false`**，种子管理员不需要先改密，`cat` 出来的那行在任何时刻都是当前可用口令；不设这个变量的部署（含直接 `docker compose up`）保持产品默认 `true`，首登必须先改密。
@@ -693,6 +693,8 @@ bash scripts/test-integration.sh
 其中 `ReservationConcurrencyIT` 使用 200 个独立用户并发抢容量 50 的时段，实际结果为成功 50、其余均返回 `30004`、数据库预约数 50、数据库与 Redis 余量均为 0，零超卖。
 
 脚本默认使用本机 `D:/MySQL/MySQL Server 8.0` 与 `D:/Redis`，可通过 `MYSQL_BASE`、`REDIS_SERVER`、`TEST_MYSQL_PORT`、`TEST_REDIS_PORT` 覆盖；不会连接或改动本机 3306 上的现有 MySQL 服务。
+
+**如果集成用例在 23:20~23:59（Asia/Shanghai）之间成片失败**，那不是产品回归：`nearStartTime()` 要造一个"10 分钟后开始、时长 30 分钟"的时段，而自习室 23:59 关门，这个窗口里它根本不存在。旧夹具的守卫写的是 `start.plusMinutes(30).isBefore(23:59)`，`LocalTime` 会回绕，于是 23:40 开始算出 00:10 结束、`00:10 < 23:59` 成立、守卫放行，九个 IT 一起拿到 `400 / 30014 时长、容量或起止时间不合法`——报错指向产品，真因是时钟。现在这段算术抽成纯函数 `NearStartTime.from(now)`（`src/test/java/com/seatflow/reservation/`），两个回绕判据都在（`end < start` 与 `start < now`），越界时抛出带"23:20 之前或 00:10 之后重跑"的明确消息；`NearStartTimeTest` 11 条覆盖边界与全天 1440 分钟扫描，把守卫退回旧写法实测 7 条判红。`scripts/test-integration.sh` 也会在起临时实例之前先按 UTC+8 算一次当前时刻并提前警告（Git Bash 没有 zoneinfo，`TZ=Asia/Shanghai date` 实际返回 UTC，直接用会把警告提前八小时）。
 
 **如果 `integration` 阶段在 `repackage` 挂掉**，报 `Unable to rename 'target\seatflow-0.1.0-SNAPSHOT.jar' to '...jar.original'`，不是代码问题：本机有后端进程正握着那个 jar（`java -jar target/seatflow-…jar` 起的实例，IDEA 的运行或上一轮验证留下的都算）。`scripts/test-integration.sh` 现在会在启动临时实例**之前**先探一次锁并直接点名原因；处理办法是停掉那个 java 进程（先确认它有没有在监听：`Get-NetTCPConnection -OwningProcess <pid>`），或改用 `--smoke-only` 档跳过 JVM 测试。本轮实测就是被一个 14:49 从 Git Bash 起、8080/18080 都不应答的残留实例卡住的。
 
@@ -799,6 +801,8 @@ SeatFlow/
 │   ├── gen-tls.sh                # 自建 CA + 带 SAN 的服务证书（幂等：只在缺失/无 SAN/快到期时重签）
 │   ├── check-tls.sh              # 按浏览器的方式验证 8081：链、SAN、剩余天数、容器里那份=磁盘那份
 │   ├── counterfactual-tls.sh     # 反例：过期无 SAN / 只剩 3 天 / 密钥不匹配三种证书，门禁必须逐个拒（opt-in）
+│   ├── lib-loopback-ports.sh     # 共用库：问 `docker compose config` 每条映射的 host_ip，裸写(无 host_ip)也算越界
+│   ├── counterfactual-loopback-port.sh # 反例：0.0.0.0 与裸 `:8081:443` 两种发布方式必须被拒，回环对必须过（opt-in）
 │   ├── jmeter_tokens.py          # 离线 JWT 生成
 │   └── jmeter_summarize.py       # JTL 汇总
 ├── web-admin/                 # Vue 3 管理端

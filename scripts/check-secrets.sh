@@ -52,15 +52,41 @@ for compose in docker-compose.yml docker-compose.dev.yml docker-compose.tls.yml 
     fi
 done
 
-# 3. Production Compose must publish only the admin port, bound to loopback.
-for prod in docker-compose.yml docker-compose.tls.yml; do
-    [ -f "$prod" ] || continue
-    PROD_NONLOOPBACK="$(grep -nE '"[0-9]{2,5}:[0-9]{2,5}' "$prod" | grep -v '127\.0\.0\.1:' || true)"
-    if [ -n "$PROD_NONLOOPBACK" ]; then
-        fail "$prod binds ports beyond loopback:"
-        echo "$PROD_NONLOOPBACK"
+# 3. Production Compose must publish only the admin port, and only on loopback (127.0.0.1 or ::1).
+#    Asked of Compose itself rather than by reading YAML: the overlays mix block style with flow
+#    style + `!override`, and a text scan that understands one silently stops seeing the other.
+# shellcheck source=scripts/lib-loopback-ports.sh
+. scripts/lib-loopback-ports.sh
+for combo in "docker-compose.yml" "docker-compose.yml|docker-compose.tls.yml" \
+             "docker-compose.yml|docker-compose.dev.yml" "docker-compose.yml|docker-compose.observability.yml"; do
+    IFS='|' read -ra COMBO_FILES <<< "$combo"
+    ARGS=()
+    PRESENT=()
+    for f in "${COMBO_FILES[@]}"; do
+        [ -f "$f" ] || continue
+        ARGS+=(-f "$f")
+        PRESENT+=("$f")
+    done
+    [ "${#ARGS[@]}" -gt 0 ] || continue
+    label="$(printf '%s + ' "${PRESENT[@]}" | sed 's/ + $//')"
+    if command -v docker >/dev/null 2>&1; then
+        if REPORT="$(published_port_report "${ARGS[@]}" 2>/dev/null)"; then
+            pass "$label publishes only loopback ($REPORT)"
+        else
+            fail "$label publishes beyond loopback:"
+            printf '%s\n' "$REPORT" | sed -n '/NONLOOPBACK/,$p' | tail -n +2 | sed 's/^/        /'
+            echo "       prefix each mapping with 127.0.0.1: or [::1]: (a bare \":8081:443\" means every interface)"
+        fi
     else
-        pass "$prod binds published ports to 127.0.0.1 only"
+        # No Docker to ask. Fall back to the coarse text net and say so, instead of pretending the
+        # stronger check ran.
+        TEXT="$(grep -nE '^[[:space:]]*-[[:space:]]*"?:[0-9]+:[0-9]+|0\.0\.0\.0:[0-9]+:[0-9]+' "${ARGS[@]}" 2>/dev/null || true)"
+        if [ -n "$TEXT" ]; then
+            fail "$label has a mapping that reads as non-loopback (text fallback, docker CLI missing):"
+            echo "$TEXT"
+        else
+            pass "$label looks loopback-bound (text fallback: docker CLI is not installed)"
+        fi
     fi
 done
 if [ -f docker-compose.yml ]; then

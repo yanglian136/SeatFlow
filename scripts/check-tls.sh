@@ -27,6 +27,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 TLS_HOST="${TLS_HOST:-127.0.0.1}"
+TLS_V6="${TLS_V6:-::1}"
 TLS_PORT="${TLS_PORT:-8081}"
 TLS_DNS="${TLS_DNS:-localhost}"
 CA_PEM="${CA_PEM:-secrets/tls/ca.pem}"
@@ -124,7 +125,22 @@ else
     fail "GET /healthz over verified TLS did not return 200 ok (got: $(printf '%s' "$RESP" | head -1))"
 fi
 
-# 7. Whether a human typing the address gets a padlock or a warning page. The leaf verifying against
+# 7. Both loopback families answer. Some clients try ::1 first for `localhost` and do not fall back
+#    (curl -6, Node's verbatim lookup order on Windows); with only 127.0.0.1 published they report
+#    "connection refused", which reads exactly like a dead deployment. Browsers hide that because
+#    they do fall back, so the fallback must not become the contract.
+V6_SERVED="$(printf 'GET /healthz HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$TLS_DNS" |
+    timeout "$CONNECT_TIMEOUT" openssl s_client -connect "[$TLS_V6]:$TLS_PORT" -servername "$TLS_DNS" \
+    -CAfile "$CA_PEM" -verify_return_error -quiet 2>/dev/null | tr -d '\r')"
+if printf '%s' "$V6_SERVED" | grep -q "HTTP/1.1 200"; then
+    ok "[$TLS_V6]:$TLS_PORT answers over the same verified chain, so https://localhost:$TLS_PORT needs no fallback"
+else
+    fail "[$TLS_V6]:$TLS_PORT is not published - a client that resolves localhost to $TLS_V6 gets 'connection refused'"
+    echo "           either publish it in docker-compose.tls.yml (\"[::1]:$TLS_PORT:443\") or document that"
+    echo "           the address has to be written as an IP; do not rely on the browser falling back"
+fi
+
+# 8. Whether a human typing the address gets a padlock or a warning page. The leaf verifying against
 #    our CA is necessary but not sufficient: the root has to be in the Windows user store, which is a
 #    per-machine decision this script can read but never make.
 if command -v certutil >/dev/null 2>&1; then

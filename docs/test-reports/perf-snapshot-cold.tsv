@@ -1,8 +1,8 @@
 uri	p95_ms	budget_ms	status	samples	note
-/api/users/me	21.8	500	PASS	32	budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today)
-/api/rooms/{id}/slots	48.2	500	PASS	37	budget 500ms, 37 samples, no comparable baseline (0 eligible history row(s) today), slot-remain cache 157 hits / 118 back-to-source in window
-/api/reservations/my	32.2	500	PASS	7	budget 500ms, 7 samples, regression check skipped (< 20 samples)
-/api/notifications/my	29.8	500	PASS	35	budget 500ms, 35 samples, no comparable baseline (0 eligible history row(s) today)
-/api/public/overview	21.1	500	PASS	32	budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 2 built / 31 answered from it in window
-/api/reservations	89.0	500	PASS	9	budget 500ms, 9 samples, regression check skipped (< 20 samples)
+/api/users/me	24.7	500	PASS	34	budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today)
+/api/rooms/{id}/slots	45.4	500	PASS	35	budget 500ms, 35 samples, no comparable baseline (0 eligible history row(s) today), slot-remain cache 157 hits / 122 back-to-source in window
+/api/reservations/my	32.2	500	SKIP	0	no samples in 5m
+/api/notifications/my	35.6	500	PASS	33	budget 500ms, 33 samples, no comparable baseline (0 eligible history row(s) today)
+/api/public/overview	26.4	500	PASS	38	budget 500ms, 38 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 3 built / 32 answered from it in window
+/api/reservations	130.2	500	PASS	8	budget 500ms, 8 samples, regression check skipped (< 20 samples)
 /api/auth/login	242.7	500	SKIP	0	no samples in 5m

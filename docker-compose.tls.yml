@@ -1,6 +1,9 @@
 services:
   admin:
-    ports: !override ["127.0.0.1:8081:443"]
+    # Both loopback families, still loopback only. Clients that resolve `localhost` to ::1 first and
+    # do not fall back (curl -6, some Node lookups) otherwise see "connection refused" and it reads
+    # exactly like a broken deployment. The leaf's SAN already carries ::1.
+    ports: !override ["127.0.0.1:8081:443", "[::1]:8081:443"]
     volumes:
       - ./secrets/tls/fullchain.pem:/etc/nginx/certs/fullchain.pem:ro
       - ./secrets/tls/privkey.pem:/etc/nginx/certs/privkey.pem:ro
