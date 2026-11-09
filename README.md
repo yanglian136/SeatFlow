@@ -207,7 +207,8 @@
 - 网关上游解析：Nginx 对 `proxy_pass` 里的静态主机名只解析一次，应用容器重建换 IP 会导致 `/api` 长期 502；已改为 `resolver 127.0.0.11` + 变量 upstream，应用重启无需重启网关。
 - TLS：`docker-compose.tls.yml` + `web-admin/nginx-tls.conf`（仅 TLSv1.2/1.3、HSTS `max-age=2592000`）。证书不再手工 `openssl req -x509` 拍一份：`bash scripts/gen-tls.sh` 生成本地 CA（`secrets/tls/ca.pem`，730 天）+ 带 SAN 的服务证书（397 天，链到该 CA），幂等——只在缺失、无 SAN、链不上或剩余不足 30 天时重签，`--force` 立刻重签，`--check` 只判不写。`bash scripts/up-demo.sh` 在 compose 之前跑它，并在重签后 force-recreate `admin`（单文件 bind mount 记住的是创建时的 inode，只换文件不重建容器等于没换）。
 - 浏览器告警只由"根不受信"引起，与证书本身无关：一次性信任本地 CA 就变成正常小锁图标 `certutil -user -addstore -f secrets/tls/ca.pem`（只写当前用户存储，不需要管理员权限；撤销：`certutil -user -delstore ROOT "SeatFlow Local CA"`）。
-- 已知限制：TLS 走的是本机自建 CA（不是公网信任链）；`up-demo.sh` / `check-tls.sh` 已把验证打开，但 compose 健康检查、`smoke-container.sh`、`seed-demo.sh` 与 `ui-pass.js` 的浏览器侧仍按 `-k`/`--ignore-certificate-errors` 跑，功能验收不受根存储状态影响；TLS overlay 下 80→301 需另开 80 端口；Redis ACL 分级用户与镜像/依赖漏洞扫描未做；详见验收记录。
+- 已知限制：TLS 走的是本机自建 CA（不是公网信任链）；`up-demo.sh` / `check-tls.sh` / **TLS overlay 的容器健康检查**都已把验证打开（健康检查用镜像里的 openssl 做带 `-verify_return_error` 的握手，过期证书会让容器自己变 unhealthy，反例实测过），但 `smoke-container.sh`、`seed-demo.sh` 与 `ui-pass.js` 的浏览器侧仍按 `-k`/`--ignore-certificate-errors` 跑，功能验收不受根存储状态影响；TLS overlay 下 80→301 需另开 80 端口；Redis ACL 分级用户与镜像/依赖漏洞扫描未做；详见验收记录。
+- 网关镜像里的 openssl 不是免费午餐：包自身 installed size 769 KiB，但 base `nginx:1.27-alpine` 带的 libcrypto3/libssl3 是 3.3.3-r0，`apk add openssl` 会连带把它们升到 3.3.7-r2，**实测新增镜像层 6.76MB**（libcrypto 4.3M + libssl 0.78M + openssl 0.77M），镜像 75.9→85.4MB（另含浮动 tag 的基础层漂移）。嫌大就把 `web-admin/Dockerfile` 里那行 `RUN apk add --no-cache openssl` 删掉并退回旧健康检查，一条 revert 的事。
 
 实测证据与遗留项见 [security-hardening-2026-10-31.md](docs/test-reports/security-hardening-2026-10-31.md)。
 

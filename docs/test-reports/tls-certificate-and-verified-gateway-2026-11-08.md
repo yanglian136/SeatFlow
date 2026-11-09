@@ -288,11 +288,32 @@ MySQL `created_at/updated_at` 的 `CURRENT_TIMESTAMP`（审计列，无业务比
 所以"23:20–23:59 不能跑集成"这件事对套件不再存在。`NearStartTime` 纯函数与它的 11 条单测保留
 （守卫退回旧写法仍 7 条判红），`test-integration.sh` 开头改为打印本轮用的注入钟与反例设法。
 
-## 9. 延后那条的体积测量（只量，不改交付镜像）
+## 9. 第四轮：openssl 进网关镜像，健康检查自己拒绝坏证书（含一次报数纠正）
 
-在现网关镜像里临时 `apk add --no-cache openssl` 实测：`openssl-3.3.7-r2 installed size: 769 KiB`
-（镜像本体 75.9MB，libssl/libcrypto 本就已在）。即"健康检查自己也拒绝坏证书"的代价是 **<1MB**，
-比原先估的"几 MB"小一个量级；是否把它进交付镜像等你拍板，本轮未改 `web-admin/Dockerfile`。
+`web-admin/Dockerfile` 加 `RUN apk add --no-cache openssl`；`docker-compose.tls.yml` 的健康检查从
+`wget --no-check-certificate` 换成带 `-verify_return_error` 的 openssl 握手 + `GET /healthz`，
+信任锚优先用挂载的 `ca.pem`（演示形态），没挂时退回镜像系统信任库（公网证书的正确锚）——
+两条路都**做验证**，overlay 里不再有任何免检路径。
+
+**报数纠正**：上一轮我说代价 769 KiB，那是 `apk info -s openssl` 的包自身 installed size，而且是在
+同一次 `apk add` 已经把库升级完之后量的——量错了对象。真实账：base `nginx:1.27-alpine` 带
+libcrypto3/libssl3 **3.3.3-r0**，`apk add openssl`（3.3.7-r2）连带把两个库升到 3.3.7-r2，
+`docker history` 实测新增层 **6.76MB**（libcrypto 4.3M + libssl 0.78M + openssl 0.77M），
+镜像 75.9→85.4MB（另含浮动 tag 的基础层漂移）。README 已写明这笔账与一条 revert 的退路。
+
+**接线时踩的坑**：健康检查第一版恒红且输出为空。原因是 Compose 会对 compose 文件做变量插值，
+`$CA` 被当成未定义变量替换成空串，`-CAfile` 参数凭空消失，openssl 转而用系统信任库验本地 CA，
+必然失败。改成 `$$CA` 转义后存储的命令里才真的留有 `$CA`。判据：`docker inspect` 看
+`Config.Healthcheck.Test` 的原文，而不是只看容器状态。
+
+反例（真栈，换证书再换回）：
+
+| 状态 | 容器健康 | check-tls |
+| --- | --- | --- |
+| 换上 archive 里那张过期无 SAN 的证书 | `unhealthy` | rc=1 |
+| 换回有效证书 | `healthy` | rc=0 |
+
+即"证书坏了"现在不需要任何人打开浏览器就会变成容器级红灯。
 
 ## 10. DayAxis 真机验收：路径已备好，行为未动
 
