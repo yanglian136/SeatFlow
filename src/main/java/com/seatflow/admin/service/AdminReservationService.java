@@ -28,6 +28,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -44,7 +45,7 @@ import java.util.function.Function;
 @RequiredArgsConstructor
 public class AdminReservationService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private static final int STATUS_PENDING = 0;
     private static final int STATUS_CHECKED_IN = 1;
     private static final int STATUS_CANCELLED = 2;
@@ -151,7 +152,7 @@ public class AdminReservationService {
         if (slot == null) {
             throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
         }
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime slotStart = LocalDateTime.of(slot.getSlotDate(), slot.getStartTime());
         LocalDateTime slotEnd = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime());
         LocalDateTime windowStart = slotStart.minusMinutes(properties.getCheckinBeforeMinutes());

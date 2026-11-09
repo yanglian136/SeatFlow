@@ -11,6 +11,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class SlotRemainCache {
 
     public static final String KEY_PREFIX = "seatflow:slot:remain:";
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
 
     private final StringRedisTemplate redisTemplate;
     private final TimeSlotMapper timeSlotMapper;
@@ -34,9 +35,11 @@ public class SlotRemainCache {
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
 
-    public SlotRemainCache(StringRedisTemplate redisTemplate, TimeSlotMapper timeSlotMapper, MeterRegistry meterRegistry) {
+    public SlotRemainCache(StringRedisTemplate redisTemplate, TimeSlotMapper timeSlotMapper, MeterRegistry meterRegistry,
+                           Clock clock) {
         this.redisTemplate = redisTemplate;
         this.timeSlotMapper = timeSlotMapper;
+        this.clock = clock;
         this.hitMetric = meterRegistry.counter("seatflow.slot_remain.cache.hits");
         this.missMetric = meterRegistry.counter("seatflow.slot_remain.cache.misses");
         Gauge.builder("seatflow.slot_remain.cache.hit_rate", this, SlotRemainCache::getHitRate)
@@ -133,7 +136,7 @@ public class SlotRemainCache {
 
     private Duration ttlFor(TimeSlot slot) {
         LocalDateTime slotEnd = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime()).plusHours(1);
-        Duration ttl = Duration.between(LocalDateTime.now(ZONE), slotEnd);
+        Duration ttl = Duration.between(LocalDateTime.now(clock), slotEnd);
         return ttl.isNegative() || ttl.isZero() ? Duration.ofMinutes(5) : ttl;
     }
 }

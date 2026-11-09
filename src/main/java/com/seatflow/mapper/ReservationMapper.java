@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 public interface ReservationMapper extends BaseMapper<Reservation> {
@@ -32,16 +33,16 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     @Update("""
             UPDATE reservation
             SET status = 2, cancelled_at = NOW(), updated_at = NOW()
-            WHERE id = #{id} AND user_id = #{userId} AND status = 0 AND expire_at > NOW()
+            WHERE id = #{id} AND user_id = #{userId} AND status = 0 AND expire_at > #{now}
             """)
-    int cancel(@Param("id") Long id, @Param("userId") Long userId);
+    int cancel(@Param("id") Long id, @Param("userId") Long userId, @Param("now") LocalDateTime now);
 
     @Update("""
             UPDATE reservation
             SET status = 1, updated_at = NOW()
-            WHERE id = #{id} AND user_id = #{userId} AND status = 0 AND expire_at >= NOW()
+            WHERE id = #{id} AND user_id = #{userId} AND status = 0 AND expire_at >= #{now}
             """)
-    int checkIn(@Param("id") Long id, @Param("userId") Long userId);
+    int checkIn(@Param("id") Long id, @Param("userId") Long userId, @Param("now") LocalDateTime now);
 
     @Update("UPDATE reservation SET status = 1, updated_at = NOW() WHERE id = #{id} AND status = 0")
     int adminCheckIn(@Param("id") Long id);
@@ -49,15 +50,15 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     @Update("""
             UPDATE reservation
             SET status = 3, updated_at = NOW()
-            WHERE id = #{id} AND status = 0 AND expire_at < NOW()
+            WHERE id = #{id} AND status = 0 AND expire_at < #{now}
             """)
-    int timeout(@Param("id") Long id);
+    int timeout(@Param("id") Long id, @Param("now") LocalDateTime now);
 
     @Select("""
             SELECT id FROM reservation
-            WHERE status = 0 AND expire_at < NOW()
+            WHERE status = 0 AND expire_at < #{now}
             ORDER BY expire_at
             LIMIT #{limit}
             """)
-    List<Long> selectExpiredIds(@Param("limit") int limit);
+    List<Long> selectExpiredIds(@Param("limit") int limit, @Param("now") LocalDateTime now);
 }

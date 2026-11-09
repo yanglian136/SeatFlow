@@ -22,10 +22,10 @@ class ReservationExpireIT extends ReservationTestSupport {
         long reservationId = fixture.reservationId();
         long userId = userId(fixture.studentToken());
 
-        jdbcTemplate.update("UPDATE reservation SET expire_at = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE id = ?",
-                reservationId);
+        jdbcTemplate.update("UPDATE reservation SET expire_at = ? WHERE id = ?",
+                java.time.LocalDateTime.now(clock).minusSeconds(1), reservationId);
         redisTemplate.opsForZSet().add(ReservationRedisService.EXPIRE_QUEUE,
-                String.valueOf(reservationId), System.currentTimeMillis() - 1000);
+                String.valueOf(reservationId), clock.millis() - 1000);
 
         expireService.pollDelayQueue();
 
@@ -38,8 +38,8 @@ class ReservationExpireIT extends ReservationTestSupport {
         long reservationId = fixture.reservationId();
         long userId = userId(fixture.studentToken());
 
-        jdbcTemplate.update("UPDATE reservation SET expire_at = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE id = ?",
-                reservationId);
+        jdbcTemplate.update("UPDATE reservation SET expire_at = ? WHERE id = ?",
+                java.time.LocalDateTime.now(clock).minusSeconds(1), reservationId);
         redisTemplate.opsForZSet().remove(ReservationRedisService.EXPIRE_QUEUE, String.valueOf(reservationId));
 
         for (int i = 0; i < 40; i++) {

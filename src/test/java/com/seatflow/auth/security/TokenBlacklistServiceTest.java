@@ -31,7 +31,7 @@ class TokenBlacklistServiceTest {
     private ValueOperations<String, String> valueOperations;
 
     private TokenBlacklistService service() {
-        return new TokenBlacklistService(redisTemplate);
+        return new TokenBlacklistService(redisTemplate, java.time.Clock.systemUTC());
     }
 
     @Test

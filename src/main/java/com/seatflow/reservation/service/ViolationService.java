@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 
@@ -17,7 +18,7 @@ import java.time.ZoneId;
 @RequiredArgsConstructor
 public class ViolationService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
 
     private final UserMapper userMapper;
     private final ViolationMapper violationMapper;
@@ -42,7 +43,7 @@ public class ViolationService {
         if (count >= properties.getViolationThreshold()) {
             count = 0;
             banned = true;
-            banUntil = LocalDateTime.now(ZONE).plusDays(properties.getBanDays());
+            banUntil = LocalDateTime.now(clock).plusDays(properties.getBanDays());
         }
 
         User update = new User();

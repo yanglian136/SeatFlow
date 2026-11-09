@@ -1,5 +1,6 @@
 package com.seatflow.common.cache;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,16 +28,18 @@ import java.util.function.Supplier;
 public final class TimedSnapshot<T> {
 
     private final long windowSeconds;
+    private final Clock clock;
     private final AtomicReference<Entry<T>> current = new AtomicReference<>();
     private final AtomicLong loads = new AtomicLong();
     private final AtomicLong hits = new AtomicLong();
 
-    public TimedSnapshot(long windowSeconds) {
+    public TimedSnapshot(long windowSeconds, Clock clock) {
         this.windowSeconds = windowSeconds;
+        this.clock = clock;
     }
 
     public T get(Supplier<T> loader) {
-        return get(loader, Instant.now());
+        return get(loader, clock.instant());
     }
 
     T get(Supplier<T> loader, Instant now) {

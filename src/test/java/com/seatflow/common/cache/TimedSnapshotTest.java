@@ -17,7 +17,7 @@ class TimedSnapshotTest {
 
     @Test
     void aWindowOfZeroSharesNothing() {
-        TimedSnapshot<String> snapshot = new TimedSnapshot<>(0);
+        TimedSnapshot<String> snapshot = new TimedSnapshot<>(0, java.time.Clock.systemUTC());
 
         assertThat(snapshot.get(loader, T0)).isEqualTo("build-1");
         assertThat(snapshot.get(loader, T0)).isEqualTo("build-2");
@@ -28,7 +28,7 @@ class TimedSnapshotTest {
 
     @Test
     void requestsInsideTheWindowAreAnsweredByOneBuild() {
-        TimedSnapshot<String> snapshot = new TimedSnapshot<>(5);
+        TimedSnapshot<String> snapshot = new TimedSnapshot<>(5, java.time.Clock.systemUTC());
 
         assertThat(snapshot.get(loader, T0)).isEqualTo("build-1");
         assertThat(snapshot.get(loader, T0.plusSeconds(1))).isEqualTo("build-1");
@@ -40,7 +40,7 @@ class TimedSnapshotTest {
 
     @Test
     void theFirstRequestAfterTheWindowPaysForTheSweepAgain() {
-        TimedSnapshot<String> snapshot = new TimedSnapshot<>(5);
+        TimedSnapshot<String> snapshot = new TimedSnapshot<>(5, java.time.Clock.systemUTC());
 
         assertThat(snapshot.get(loader, T0)).isEqualTo("build-1");
         assertThat(snapshot.get(loader, T0.plusSeconds(6))).isEqualTo("build-2");
@@ -62,7 +62,7 @@ class TimedSnapshotTest {
     }
 
     private int pollBuilds(long windowSeconds) {
-        TimedSnapshot<String> snapshot = new TimedSnapshot<>(windowSeconds);
+        TimedSnapshot<String> snapshot = new TimedSnapshot<>(windowSeconds, java.time.Clock.systemUTC());
         for (int poll = 0; poll < 7; poll++) {
             snapshot.get(loader, T0.plusSeconds(30L * poll));
         }

@@ -260,7 +260,49 @@ Body = {"code":30014,"message":"时长、容量或起止时间不合法","data":
 均落地 `/login`、`window.isSecureContext === true`、登录卡正常渲染（截图见会话）；
 `node scripts/ui-pass.js` 13/13 页面，截图 `D:/_tools/seatflow-shots/tlsfix-2/`。
 
-## 8. 还剩什么
+## 8. 第三轮（2026-11-09）：注入 Clock，跨午夜窗口从"警告"变成"不存在"
+
+设计：主代码所有业务时间读点改走注入的 `java.time.Clock`（`config/ClockConfig` 默认
+`Clock.system(Asia/Shanghai)`）；`ReservationMapper` 中**参与比较**的四处 `NOW()`（cancel / checkIn /
+timeout / selectExpiredIds）改成绑定 `#{now}`，审计列的 `NOW()` 保留；JWT 签发与校验同钟
+（jjwt 解析器默认用自己的系统钟，第一版漏了校验侧，偏移钟签出的令牌在真实时间里"已过期"，
+29 条集成用例当场 10003——这是接线过程中抓到的第一个真坑）。集成 profile 由
+`src/test/java/com/seatflow/config/TestClockConfig` 提供 `@Primary` 的**偏移**钟：把真实时间平移到
+当天 `TEST_CLOCK_LOCAL_TIME`（默认 10:00），只挪小时、不冻结，所以睡眠、TTL 时长、延迟队列的
+经过时间语义都不变。刻意不接注入钟的两处：限流桶（真实经过时间，且集成 profile 关限流）与
+MySQL `created_at/updated_at` 的 `CURRENT_TIMESTAMP`（审计列，无业务比较）。
+
+接线时抓到的另外两个坑都在**测试侧还在读真实钟**：`ReservationExpireIT` 用
+`DATE_SUB(NOW(), …)` 和 `System.currentTimeMillis()` 造"已到期"，`AuthFlowIT` 用 `Instant.now()`
+算令牌剩余秒数——偏移钟下它们分别变成"未来才到期"和负数。改成绑定 `LocalDateTime.now(clock)` /
+`clock.millis()` / `clock.instant()` 后一致。
+
+实测：
+
+| 注入钟 | 结果 |
+| --- | --- |
+| 10:00（默认） | 单测 61/61；集成 `Tests run: 37, Failures: 0, Errors: 0` |
+| 23:35（反例） | 集成 `Tests run: 37, Failures: 0, Errors: 9`，九条全是 `IllegalStateException: now=23:35:… a 30-minute slot starting at 23:45 would end at 00:15, past the room's 23:59 close` |
+
+第二行就是证明：失败现在**只取决于注入钟**，与宿主墙钟无关；而默认配置把那个窗口移走了，
+所以"23:20–23:59 不能跑集成"这件事对套件不再存在。`NearStartTime` 纯函数与它的 11 条单测保留
+（守卫退回旧写法仍 7 条判红），`test-integration.sh` 开头改为打印本轮用的注入钟与反例设法。
+
+## 9. 延后那条的体积测量（只量，不改交付镜像）
+
+在现网关镜像里临时 `apk add --no-cache openssl` 实测：`openssl-3.3.7-r2 installed size: 769 KiB`
+（镜像本体 75.9MB，libssl/libcrypto 本就已在）。即"健康检查自己也拒绝坏证书"的代价是 **<1MB**，
+比原先估的"几 MB"小一个量级；是否把它进交付镜像等你拍板，本轮未改 `web-admin/Dockerfile`。
+
+## 10. DayAxis 真机验收：路径已备好，行为未动
+
+容器栈只绑回环，手机够不着；起了一条不碰容器的 dev 代理：
+`NODE_EXTRA_CA_CERTS=<repo>/secrets/tls/ca.pem VITE_PROXY_TARGET=https://127.0.0.1:8081 npm run dev`
+（Node 不读 Windows 证书存储，所以要显式给 CA）。实测 WLAN `10.140.102.43:5173` 的 `/m/login`
+与经代理的 `/api/public/overview` 均 200。真机步骤与观察清单写进 README（点日期轴看浮层是否随
+tap 打开/跟手/点空白收起/横竖屏切换后是否还在）。**拿到真机现象之前不改 `DayAxis.vue`。**
+
+## 11. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。

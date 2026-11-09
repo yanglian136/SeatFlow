@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -38,7 +39,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class SlotService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private static final int BOOKING_DAYS = 7;
 
     private static final String STATUS_BOOKABLE = "BOOKABLE";
@@ -68,7 +69,7 @@ public class SlotService {
         if (room == null || (!admin && !Integer.valueOf(1).equals(room.getStatus()))) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
-        LocalDate today = LocalDate.now(ZONE);
+        LocalDate today = LocalDate.now(clock);
         if (!admin && (date.isBefore(today) || date.isAfter(today.plusDays(BOOKING_DAYS - 1)))) {
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "仅可查询今天起 7 天内的时段");
         }
@@ -78,7 +79,7 @@ public class SlotService {
                 .eq(TimeSlot::getSlotDate, date)
                 .orderByAsc(TimeSlot::getStartTime));
         Map<Long, Integer> remaining = useRemainCache ? slotRemainCache.getRemaining(slots) : Map.of();
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         List<SlotResponse> responses = slots.stream()
                 .map(slot -> toResponse(room, slot, remaining.getOrDefault(slot.getId(), slot.getRemaining()), now))
                 .toList();
@@ -112,7 +113,7 @@ public class SlotService {
                 .eq(TimeSlot::getSlotDate, date)
                 .orderByAsc(TimeSlot::getRoomId)
                 .orderByAsc(TimeSlot::getStartTime));
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         Map<Long, List<SlotResponse>> byRoom = new LinkedHashMap<>();
         for (TimeSlot slot : slots) {
             byRoom.computeIfAbsent(slot.getRoomId(), k -> new ArrayList<>())
@@ -216,7 +217,7 @@ public class SlotService {
         if (room == null) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
-        return toResponse(room, slot, newRemaining, LocalDateTime.now(ZONE));
+        return toResponse(room, slot, newRemaining, LocalDateTime.now(clock));
     }
 
     private void evictSlotAfterCommit(Long slotId) {

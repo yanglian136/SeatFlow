@@ -10,6 +10,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -20,7 +21,7 @@ import java.util.Map;
 @Service
 public class PublicOverviewService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
 
     private final RoomService roomService;
     private final SlotService slotService;
@@ -29,10 +30,12 @@ public class PublicOverviewService {
     public PublicOverviewService(RoomService roomService,
                                  SlotService slotService,
                                  MeterRegistry meterRegistry,
+                                 Clock clock,
                                  @Value("${seatflow.overview.snapshot-seconds:35}") long snapshotSeconds) {
         this.roomService = roomService;
         this.slotService = slotService;
-        this.snapshot = new TimedSnapshot<>(snapshotSeconds);
+        this.clock = clock;
+        this.snapshot = new TimedSnapshot<>(snapshotSeconds, clock);
         // FunctionCounter, not Gauge: these are monotonic counts and the snapshot script reads them
         // with increase(). A Gauge that resets to zero on restart is not a counter series: Prometheus
         // applies counter-reset correction and extrapolation to it anyway, so the window's "increase"
@@ -60,7 +63,7 @@ public class PublicOverviewService {
     }
 
     private PublicOverviewResponse build() {
-        LocalDate today = LocalDate.now(ZONE);
+        LocalDate today = LocalDate.now(clock);
         List<RoomResponse> enabledRooms = roomService.list(false, null);
         // One sweep, not one query pair per room: see SlotService.queryForBoard.
         Map<Long, List<SlotResponse>> slotsByRoom = slotService.queryForBoard(enabledRooms, today);
@@ -81,7 +84,7 @@ public class PublicOverviewService {
                 }
             }
         }
-        return new PublicOverviewResponse(LocalDateTime.now(ZONE), today,
+        return new PublicOverviewResponse(LocalDateTime.now(clock), today,
                 bookableSlots, totalSlots, bookableSeats, rooms);
     }
 }

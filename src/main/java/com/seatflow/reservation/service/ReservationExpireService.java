@@ -33,6 +33,7 @@ public class ReservationExpireService {
     private final ReservationRedisService redisService;
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher eventPublisher;
+    private final java.time.Clock clock;
 
     @Scheduled(fixedDelayString = "${seatflow.reservation.expire-poll-interval-ms:30000}")
     public void pollDelayQueue() {
@@ -48,7 +49,7 @@ public class ReservationExpireService {
 
     @Scheduled(fixedDelayString = "${seatflow.reservation.expire-scan-interval-ms:60000}")
     public void scanExpiredReservations() {
-        List<Long> ids = reservationMapper.selectExpiredIds(BATCH_SIZE);
+        List<Long> ids = reservationMapper.selectExpiredIds(BATCH_SIZE, java.time.LocalDateTime.now(clock));
         if (ids.isEmpty()) {
             return;
         }
@@ -78,7 +79,7 @@ public class ReservationExpireService {
                             reservationId, reservation.getUserId());
                     return null;
                 }
-                int updated = reservationMapper.timeout(reservationId);
+                int updated = reservationMapper.timeout(reservationId, java.time.LocalDateTime.now(clock));
                 if (updated != 1) {
                     return null;
                 }

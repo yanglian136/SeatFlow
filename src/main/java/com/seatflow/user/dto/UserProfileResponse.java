@@ -16,9 +16,9 @@ public record UserProfileResponse(
         boolean passwordChangeRequired
 ) {
 
-    public static UserProfileResponse from(User user) {
+    public static UserProfileResponse from(User user, LocalDateTime now) {
         LocalDateTime banUntil = user.getBanUntil();
-        boolean banned = banUntil != null && banUntil.isAfter(LocalDateTime.now());
+        boolean banned = banUntil != null && banUntil.isAfter(now);
         return new UserProfileResponse(
                 user.getId(),
                 user.getStudentNo(),

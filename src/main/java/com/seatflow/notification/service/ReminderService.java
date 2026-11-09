@@ -10,6 +10,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -20,7 +21,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ReminderService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private static final int TYPE_START_REMINDER = 1;
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm");
 
@@ -28,7 +29,7 @@ public class ReminderService {
     private final ReminderProperties properties;
 
     public int dispatchDueReminders() {
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime deadline = now.plusMinutes(properties.getBeforeMinutes());
         List<ReminderCandidate> candidates = notificationMapper.selectDueReminders(
                 now, deadline, properties.getBatchSize());

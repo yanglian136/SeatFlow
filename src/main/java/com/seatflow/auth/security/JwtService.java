@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
@@ -26,9 +27,11 @@ public class JwtService {
 
     private final JwtProperties properties;
     private final SecretKey secretKey;
+    private final Clock clock;
 
-    public JwtService(JwtProperties properties) {
+    public JwtService(JwtProperties properties, Clock clock) {
         this.properties = properties;
+        this.clock = clock;
         String secret = properties.getSecret();
         byte[] keyBytes = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < MIN_SECRET_BYTES) {
@@ -43,7 +46,7 @@ public class JwtService {
         if (user.getId() == null || user.getStudentNo() == null || user.getRole() == null) {
             throw new IllegalArgumentException("user id, studentNo and role are required");
         }
-        Instant issuedAt = Instant.now();
+        Instant issuedAt = clock.instant();
         Instant expiresAt = issuedAt.plus(properties.getExpireHours(), ChronoUnit.HOURS);
         boolean passwordChangeRequired = Integer.valueOf(1).equals(user.getPasswordChangeRequired());
         int tokenVersion = user.getTokenVersion() == null ? 0 : user.getTokenVersion();
@@ -70,6 +73,9 @@ public class JwtService {
             claims = Jwts.parser()
                     .verifyWith(secretKey)
                     .requireIssuer(properties.getIssuer())
+                    // jjwt validates exp/nbf against its own system clock by default; with an
+                    // injected (offset) issuance clock that would expire every token immediately.
+                    .clock(() -> java.util.Date.from(clock.instant()))
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();

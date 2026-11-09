@@ -26,6 +26,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final CaptchaService captchaService;
+    private final java.time.Clock clock;
 
     @Transactional
     public UserProfileResponse register(RegisterRequest request) {
@@ -50,7 +51,7 @@ public class AuthService {
         } catch (DuplicateKeyException exception) {
             throw new BusinessException(ErrorCode.STUDENT_NO_EXISTS);
         }
-        return UserProfileResponse.from(user);
+        return UserProfileResponse.from(user, java.time.LocalDateTime.now(clock));
     }
 
     @Transactional(readOnly = true)
@@ -86,7 +87,7 @@ public class AuthService {
     private LoginResponse issueToken(User user) {
         String token = jwtService.generateToken(user);
         return new LoginResponse(token, "Bearer", jwtService.getExpiresInSeconds(),
-                UserProfileResponse.from(user));
+                UserProfileResponse.from(user, java.time.LocalDateTime.now(clock)));
     }
 
     private String defaultNickname(String nickname, String studentNo) {

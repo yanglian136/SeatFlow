@@ -12,6 +12,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -32,6 +33,8 @@ public class ReservationRedisService {
     private static final String DAILY_PREFIX = "seatflow:user:daily:";
     private static final String PENDING_PREFIX = "seatflow:user:pending:";
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final Clock clock;
 
     private static final DefaultRedisScript<Long> FAST_RESERVE_SCRIPT = new DefaultRedisScript<>("""
             if redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
@@ -246,7 +249,7 @@ public class ReservationRedisService {
     public List<Long> pollExpiredIds(int limit) {
         try {
             Set<String> members = redisTemplate.opsForZSet().rangeByScore(
-                    EXPIRE_QUEUE, 0, System.currentTimeMillis(), 0, limit);
+                    EXPIRE_QUEUE, 0, clock.millis(), 0, limit);
             if (members == null || members.isEmpty()) {
                 return List.of();
             }
@@ -290,7 +293,7 @@ public class ReservationRedisService {
     }
 
     private Duration dailyTtl(LocalDate slotDate) {
-        return positive(Duration.between(LocalDateTime.now(ZONE),
+        return positive(Duration.between(LocalDateTime.now(clock),
                 slotDate.plusDays(1).atStartOfDay(ZONE).plusMinutes(10)));
     }
 
@@ -300,7 +303,7 @@ public class ReservationRedisService {
 
     private Duration slotTtl(TimeSlot slot) {
         LocalDateTime boundary = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime()).plusHours(1);
-        return positive(Duration.between(LocalDateTime.now(ZONE), boundary));
+        return positive(Duration.between(LocalDateTime.now(clock), boundary));
     }
 
     private Duration positive(Duration duration) {

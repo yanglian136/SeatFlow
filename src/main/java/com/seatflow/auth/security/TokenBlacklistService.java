@@ -8,6 +8,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -32,9 +33,10 @@ public class TokenBlacklistService {
     private static final Duration MIN_TTL = Duration.ofMinutes(5);
 
     private final StringRedisTemplate redisTemplate;
+    private final Clock clock;
 
     public void revoke(String jti, Long userId, Instant expiresAt) {
-        Duration ttl = Duration.between(Instant.now(), expiresAt);
+        Duration ttl = Duration.between(clock.instant(), expiresAt);
         if (ttl.compareTo(MIN_TTL) < 0) {
             ttl = MIN_TTL;
         }

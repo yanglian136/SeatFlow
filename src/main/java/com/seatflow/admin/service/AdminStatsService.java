@@ -6,6 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -16,13 +17,13 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AdminStatsService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
 
     private final JdbcTemplate jdbcTemplate;
 
     @Transactional(readOnly = true)
     public AdminStatsResponse stats(LocalDate date, Long roomId) {
-        LocalDate targetDate = date == null ? LocalDate.now(ZONE) : date;
+        LocalDate targetDate = date == null ? LocalDate.now(clock) : date;
         List<Object> args = new ArrayList<>();
         args.add(targetDate);
         StringBuilder where = new StringBuilder(" WHERE s.slot_date = ?");

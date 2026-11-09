@@ -34,6 +34,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -50,7 +51,7 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class ReservationService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private static final char[] CODE_ALPHABET =
             "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
 
@@ -73,7 +74,7 @@ public class ReservationService {
     private final SecureRandom secureRandom = new SecureRandom();
 
     public ReservationResponse create(Long userId, CreateReservationRequest request) {
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
 
         long fastResult;
         try {
@@ -263,7 +264,7 @@ public class ReservationService {
         if (slot == null) {
             throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
         }
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         if (!now.isBefore(reservation.getExpireAt())) {
             throw new BusinessException(ErrorCode.CANCEL_TIME_EXPIRED);
         }
@@ -278,7 +279,7 @@ public class ReservationService {
                 if (locked == null) {
                     throw new BusinessException(ErrorCode.USER_NOT_FOUND);
                 }
-                int updated = reservationMapper.cancel(reservationId, userId);
+                int updated = reservationMapper.cancel(reservationId, userId, LocalDateTime.now(clock));
                 if (updated != 1) {
                     throw new BusinessException(ErrorCode.RESERVATION_STATE_INVALID);
                 }
@@ -330,7 +331,7 @@ public class ReservationService {
         if (slot == null) {
             throw new BusinessException(ErrorCode.SLOT_NOT_FOUND);
         }
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime windowStart = LocalDateTime.of(slot.getSlotDate(), slot.getStartTime())
                 .minusMinutes(properties.getCheckinBeforeMinutes());
         if (now.isBefore(windowStart) || now.isAfter(reservation.getExpireAt())) {
@@ -340,7 +341,7 @@ public class ReservationService {
         LocalDateTime checkinTime;
         try {
             checkinTime = transactionTemplate.execute(status -> {
-                int updated = reservationMapper.checkIn(reservationId, userId);
+                int updated = reservationMapper.checkIn(reservationId, userId, LocalDateTime.now(clock));
                 if (updated != 1) {
                     Reservation current = reservationMapper.selectById(reservationId);
                     if (current != null && Integer.valueOf(STATUS_CHECKED_IN).equals(current.getStatus())) {
@@ -398,10 +399,10 @@ public class ReservationService {
         if (locked == null) {
             throw new BusinessException(ErrorCode.USER_NOT_FOUND);
         }
-        if (locked.getBanUntil() != null && locked.getBanUntil().isAfter(LocalDateTime.now(ZONE))) {
+        if (locked.getBanUntil() != null && locked.getBanUntil().isAfter(LocalDateTime.now(clock))) {
             throw new BusinessException(ErrorCode.USER_BANNED);
         }
-        if (!LocalDateTime.now(ZONE).isBefore(slotStart)) {
+        if (!LocalDateTime.now(clock).isBefore(slotStart)) {
             throw new BusinessException(ErrorCode.SLOT_NOT_BOOKABLE, "时段已开始");
         }
         if (reservationMapper.countDailyBySlotDate(userId, slot.getSlotDate()) >= properties.getDailyLimit()) {

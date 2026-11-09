@@ -29,6 +29,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -47,6 +48,8 @@ import java.util.stream.Collectors;
 public class WaitlistService {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final Clock clock;
     private static final int STATUS_WAITING = 0;
     private static final int STATUS_NOTIFIED = 1;
     private static final int STATUS_CONFIRMED = 2;
@@ -74,7 +77,7 @@ public class WaitlistService {
         if (room == null || !Integer.valueOf(1).equals(room.getStatus())) {
             throw new BusinessException(ErrorCode.ROOM_NOT_FOUND);
         }
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         LocalDate today = now.toLocalDate();
         if (slot.getSlotDate().isBefore(today)
                 || slot.getSlotDate().isAfter(today.plusDays(reservationProperties.getAheadDays() - 1L))) {
@@ -186,7 +189,7 @@ public class WaitlistService {
 
     public ReservationResponse confirm(Long userId, Long waitlistId) {
         Waitlist waitlist = requireOwned(userId, waitlistId);
-        LocalDateTime now = LocalDateTime.now(ZONE);
+        LocalDateTime now = LocalDateTime.now(clock);
         if (Integer.valueOf(STATUS_CONFIRMED).equals(waitlist.getStatus())) {
             throw new BusinessException(ErrorCode.WAITLIST_CONFLICT, "候补已确认");
         }
@@ -253,7 +256,7 @@ public class WaitlistService {
     public void expireNotified() {
         List<Waitlist> expired = waitlistMapper.selectList(new LambdaQueryWrapper<Waitlist>()
                 .eq(Waitlist::getStatus, STATUS_NOTIFIED)
-                .lt(Waitlist::getNotifyExpireAt, LocalDateTime.now(ZONE))
+                .lt(Waitlist::getNotifyExpireAt, LocalDateTime.now(clock))
                 .last("LIMIT 100"));
         for (Waitlist waitlist : expired) {
             int updated = waitlistMapper.update(null, new LambdaUpdateWrapper<Waitlist>()
@@ -285,7 +288,7 @@ public class WaitlistService {
             if (head == null) {
                 return;
             }
-            LocalDateTime now = LocalDateTime.now(ZONE);
+            LocalDateTime now = LocalDateTime.now(clock);
             int updated = waitlistMapper.update(null, new LambdaUpdateWrapper<Waitlist>()
                     .eq(Waitlist::getId, head.getId())
                     .eq(Waitlist::getStatus, STATUS_WAITING)

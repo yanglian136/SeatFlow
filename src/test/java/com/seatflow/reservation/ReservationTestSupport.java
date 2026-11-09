@@ -58,6 +58,9 @@ public abstract class ReservationTestSupport {
     @Autowired
     protected JwtService jwtService;
 
+    @Autowired
+    protected java.time.Clock clock;
+
     @Value("${seatflow.admin.student-no}")
     protected String adminStudentNo;
 
@@ -236,7 +239,7 @@ public abstract class ReservationTestSupport {
     }
 
     protected LocalTime nearStartTime() {
-        return NearStartTime.from(LocalTime.now(ZONE));
+        return NearStartTime.from(LocalTime.now(clock));
     }
 
     protected String remainKey(long slotId) {

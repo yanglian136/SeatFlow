@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -21,7 +22,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class CacheReconciliationService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private static final int BATCH_SIZE = 1000;
 
     private final TimeSlotMapper timeSlotMapper;
@@ -30,7 +31,7 @@ public class CacheReconciliationService {
     @Scheduled(fixedDelayString = "${seatflow.cache.reconcile-interval-ms:300000}")
     public void reconcile() {
         List<TimeSlot> slots = timeSlotMapper.selectList(new LambdaQueryWrapper<TimeSlot>()
-                .ge(TimeSlot::getSlotDate, LocalDate.now(ZONE))
+                .ge(TimeSlot::getSlotDate, LocalDate.now(clock))
                 .orderByAsc(TimeSlot::getSlotDate)
                 .orderByAsc(TimeSlot::getStartTime)
                 .last("LIMIT " + BATCH_SIZE));
@@ -67,7 +68,7 @@ public class CacheReconciliationService {
 
     private Duration ttlFor(TimeSlot slot) {
         LocalDateTime boundary = LocalDateTime.of(slot.getSlotDate(), slot.getEndTime()).plusHours(1);
-        Duration ttl = Duration.between(LocalDateTime.now(ZONE), boundary);
+        Duration ttl = Duration.between(LocalDateTime.now(clock), boundary);
         return ttl.isNegative() || ttl.isZero() ? Duration.ofMinutes(5) : ttl;
     }
 }

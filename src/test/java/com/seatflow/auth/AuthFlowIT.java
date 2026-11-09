@@ -18,7 +18,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
+import java.time.Clock;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -49,6 +49,9 @@ class AuthFlowIT {
 
     @Autowired
     private StringRedisTemplate redisTemplate;
+
+    @Autowired
+    private Clock clock;
 
     @Value("${seatflow.admin.student-no}")
     private String adminStudentNo;
@@ -160,7 +163,7 @@ class AuthFlowIT {
                 "SELECT id FROM `user` WHERE student_no = ?", Long.class, studentNo);
         assertThat(redisTemplate.opsForValue().get(denyKey)).isEqualTo(String.valueOf(userId));
 
-        long remainingSeconds = claims.path("exp").asLong() - Instant.now().getEpochSecond();
+        long remainingSeconds = claims.path("exp").asLong() - clock.instant().getEpochSecond();
         Long ttl = redisTemplate.getExpire(denyKey, TimeUnit.SECONDS);
         assertThat(ttl).isNotNull().isGreaterThan(remainingSeconds - 60).isLessThanOrEqualTo(remainingSeconds + 1);
 

@@ -16,9 +16,9 @@ public record AdminUserResponse(
         LocalDateTime createdAt
 ) {
 
-    public static AdminUserResponse from(User user) {
+    public static AdminUserResponse from(User user, LocalDateTime now) {
         LocalDateTime banUntil = user.getBanUntil();
-        boolean banned = banUntil != null && banUntil.isAfter(LocalDateTime.now());
+        boolean banned = banUntil != null && banUntil.isAfter(now);
         return new AdminUserResponse(
                 user.getId(),
                 user.getStudentNo(),

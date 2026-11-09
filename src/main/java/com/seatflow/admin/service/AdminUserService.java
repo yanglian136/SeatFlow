@@ -22,6 +22,7 @@ public class AdminUserService {
 
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
+    private final java.time.Clock clock;
 
     @Transactional(readOnly = true)
     public PageResult<AdminUserResponse> query(String keyword, long page, long size) {
@@ -35,8 +36,9 @@ public class AdminUserService {
         }
         query.orderByAsc(User::getId);
         Page<User> result = userMapper.selectPage(new Page<>(page, size), query);
+        java.time.LocalDateTime now = java.time.LocalDateTime.now(clock);
         List<AdminUserResponse> records = result.getRecords().stream()
-                .map(AdminUserResponse::from)
+                .map(user -> AdminUserResponse.from(user, now))
                 .toList();
         return PageResult.of(records, result.getTotal(), result.getCurrent(), result.getSize());
     }
@@ -49,7 +51,7 @@ public class AdminUserService {
         }
         userMapper.clearBanAndViolation(userId);
         User updated = userMapper.selectById(userId);
-        return AdminUserResponse.from(updated);
+        return AdminUserResponse.from(updated, java.time.LocalDateTime.now(clock));
     }
 
     @Transactional

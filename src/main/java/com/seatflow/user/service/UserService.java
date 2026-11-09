@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -30,10 +31,11 @@ public class UserService {
     private final UserMapper userMapper;
     private final ViolationMapper violationMapper;
     private final PasswordEncoder passwordEncoder;
+    private final Clock clock;
 
     @Transactional(readOnly = true)
     public UserProfileResponse getProfile(Long userId) {
-        return UserProfileResponse.from(requireUser(userId));
+        return UserProfileResponse.from(requireUser(userId), LocalDateTime.now(clock));
     }
 
     @Transactional
@@ -53,7 +55,7 @@ public class UserService {
         if (changed) {
             userMapper.updateById(update);
         }
-        return UserProfileResponse.from(requireUser(userId));
+        return UserProfileResponse.from(requireUser(userId), LocalDateTime.now(clock));
     }
 
     @Transactional(readOnly = true)
@@ -68,7 +70,7 @@ public class UserService {
                 .map(ViolationRecordResponse::from)
                 .toList();
         LocalDateTime banUntil = user.getBanUntil();
-        boolean banned = banUntil != null && banUntil.isAfter(LocalDateTime.now());
+        boolean banned = banUntil != null && banUntil.isAfter(LocalDateTime.now(clock));
         return new ViolationSummaryResponse(
                 user.getViolationCount() == null ? 0 : user.getViolationCount(),
                 banUntil,

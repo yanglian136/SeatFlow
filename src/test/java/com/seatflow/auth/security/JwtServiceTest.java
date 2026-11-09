@@ -17,7 +17,7 @@ class JwtServiceTest {
         properties.setSecret(SECRET);
         properties.setIssuer("seatflow-test");
         properties.setExpireHours(expireHours);
-        return new JwtService(properties);
+        return new JwtService(properties, java.time.Clock.systemUTC());
     }
 
     private User user() {
@@ -92,7 +92,7 @@ class JwtServiceTest {
         JwtProperties properties = new JwtProperties();
         properties.setSecret("too-short");
 
-        assertThatThrownBy(() -> new JwtService(properties))
+        assertThatThrownBy(() -> new JwtService(properties, java.time.Clock.systemUTC()))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -101,7 +101,7 @@ class JwtServiceTest {
         JwtProperties properties = new JwtProperties();
         properties.setSecret("");
 
-        assertThatThrownBy(() -> new JwtService(properties))
+        assertThatThrownBy(() -> new JwtService(properties, java.time.Clock.systemUTC()))
                 .isInstanceOf(IllegalStateException.class);
     }
 }
