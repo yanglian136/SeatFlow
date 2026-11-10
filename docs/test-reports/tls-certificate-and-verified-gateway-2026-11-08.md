@@ -394,6 +394,12 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
   桩 docker 验过两条分支：默认打印提示并 exit 1 不救；`AUTO_RESCUE=1` 打印
   `trying scripts/ensure-engine.sh once` → `brought the engine back; continuing` 后越过预检。
 - 仍未做、等拍板：`wsl --update`（需 UAC，改善 WSL 自身对恢复的处理）。看门狗是兜底，不是根治。
+  **2026-11-10 复核**：`wsl --version` = 3.0.5.0（内核 6.18.58.1-1），`wsl --update` 回"已安装最新版本"，
+  即该项为 no-op，无需重装。看门狗的解锁触发**尚未经历真实唤醒**：安装后系统日志里唯一一条
+  `Kernel-Power 507` 在 12:37:12，早于任务注册（~14:47）；任务 LastRunTime 14:47:26 是手动
+  `Start-ScheduledTask` 的那次（LastResult 0）。所以"解锁是否真的 fired"待下次真实睡眠/唤醒后核对
+  `%TEMP%\seatflow-engine-watchdog.log` 与任务 LastRunTime；若届时有 507 而无对应运行记录，再补
+  基于 `Kernel-Power 507` 的事件触发器（条件未满足，本轮未加）。
 
 ## 14. 还剩什么
 
