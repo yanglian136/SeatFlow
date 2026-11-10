@@ -339,7 +339,17 @@ flaky 来源**而不是固定开销），frozen 模式 1.6s。所以这一轮的
 时机、能断言"未到期→推进→到期"），不是可观的提速；别把它宣传成性能优化。
 
 实测：`TEST_CLOCK_MODE=frozen` 集成 `Tests run: 37, Failures: 0, Errors: 0`，单测 64/64
-（61 + MutableClockTest 3）；默认 offset 模式的完整快档见本轮提交说明。
+（61 + MutableClockTest 3）。
+
+**先确认再切默认**：随后跑了一轮**完整档**（`TEST_CLOCK_MODE=frozen PERF_SNAPSHOT=1 UI_PASS=1`）：
+静态 72s / 64 单测 / 37 集成 160s / 镜像 / deploy+health / 端口 / TLS 在线 / 冒烟 241s /
+**备份恢复演练 48s** / 看板语句 88s（3 次扫描）/ P95 快照 33s 全 PASS——确认没有用例依赖真实
+经过时间。唯一 FAIL 仍是 `perf artifact set`：新 UTC 天（2026-11-10）的 smoke 车道历史文件要与
+代码同提交，属设计内行为，随提交带上。该轮停在产物门禁，ui-pass 没跑到，提交后补跑 13/13。
+
+确认之后把 `TestClockConfig` 默认从 offset 改成 **frozen**（`TEST_CLOCK_MODE=offset` 仍可退回），
+再跑默认配置快档 PASS 618s（日志里 `integration clock: mode=frozen target=10:00` 证明默认生效）
++ ui-pass 13/13。至此 CI 的集成阶段与宿主墙钟、真实经过时间都无关。
 
 ## 12. Docker Desktop 两次"自退"的根因（只读调查，2026-11-10）
 
