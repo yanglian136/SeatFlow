@@ -433,7 +433,16 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
 `LastRunTime` 仍是 14:47（手动那次），`NextRunTime` 为空（触发式任务本就不排期）——**安装后尚未
 发生真实睡眠/唤醒**，"解锁是否 fired"继续待观察，事件触发器仍未加（条件未满足）。
 
-## 16. 还剩什么
+## 16. 真机巡检清单已交付（2026-11-10）
+
+`docs/真机巡检清单.md`：DayAxis 浮层六条（tap 打开 / 跟手滚动 / 点空白收起 / 旋转 / 连点）+
+选时段下单 / 我的预约取消 / 候补 / 通知未读 / 签到 / 稳定性，逐项 ✅/❌ 与录屏命名约定；README
+的真机路径段已链接过去。**DayAxis 的期望行为那一列故意留空**——先拿真机现象再定，不靠猜。
+
+同轮 18:22 复核：仍无新的 `Kernel-Power 507`（唯一一条 12:37 早于任务注册），看门狗日志里
+18:05 那次带时间戳运行是手动触发的；"解锁是否 fired"继续待观察，事件触发器未加。
+
+## 17. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。
