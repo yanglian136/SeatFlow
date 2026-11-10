@@ -12,16 +12,20 @@ import java.time.LocalTime;
 import java.time.ZonedDateTime;
 
 /**
- * Integration-only clock: real time shifted so that "now" always lands on a safe hour of the
- * current date (default 10:00 Asia/Shanghai, override with TEST_CLOCK_LOCAL_TIME=HH:mm).
+ * Integration-only clock. Two modes, both anchored to a safe hour of the current date
+ * (TEST_CLOCK_LOCAL_TIME, default 10:00 Asia/Shanghai) so the historical 23:20-23:59 window in
+ * which a near-start slot cannot fit before the room's 23:59 close simply does not exist:
  *
- * An OFFSET clock, not a frozen one: it keeps ticking, so sleeps, TTL durations and the expire
- * queue still behave like real elapsed time. Only the wall-clock hour moves, which is exactly the
- * variable that used to make nine integration tests fail between 23:20 and 23:59.
+ *   offset (default) - real time shifted to the target hour; keeps ticking, so sleeps, TTL
+ *                      durations and the expire queue still see real elapsed time.
+ *   frozen           - a fixed instant at the target hour; nothing moves until a test calls
+ *                      MutableClock.advance(...). Expiry/reminder cases use this to assert cause
+ *                      and effect with no Thread.sleep at all.
  *
- * Setting TEST_CLOCK_LOCAL_TIME=23:35 reproduces the old failure on purpose - it is the
- * counterfactual that proves the suite's outcome now depends on this bean and not on the host
- * clock. Durations are unaffected by the shift, so Redis/MySQL TTL semantics stay real.
+ * The bean's runtime type is MutableClock in both modes, so a test can autowire MutableClock and
+ * advance it; the same body then runs unchanged under either mode. Setting
+ * TEST_CLOCK_LOCAL_TIME=23:35 reproduces the old near-midnight failure on purpose - the
+ * counterfactual that proves the suite's outcome depends on this bean, not on the host clock.
  */
 @Configuration
 @Profile("integration")
@@ -29,11 +33,17 @@ public class TestClockConfig {
 
     @Bean
     @Primary
-    public Clock testClock() {
+    public MutableClock testClock() {
         String wanted = System.getenv().getOrDefault("TEST_CLOCK_LOCAL_TIME", "10:00");
+        boolean frozen = "frozen".equalsIgnoreCase(System.getenv().getOrDefault("TEST_CLOCK_MODE", "offset"));
         LocalTime target = LocalTime.parse(wanted);
         ZonedDateTime real = ZonedDateTime.now(ClockConfig.ZONE);
         ZonedDateTime shifted = LocalDate.now(ClockConfig.ZONE).atTime(target).atZone(ClockConfig.ZONE);
-        return Clock.offset(Clock.system(ClockConfig.ZONE), Duration.between(real, shifted));
+        MutableClock clock = frozen
+                ? MutableClock.frozenAt(shifted.toInstant(), ClockConfig.ZONE)
+                : MutableClock.ticking(Clock.offset(Clock.system(ClockConfig.ZONE), Duration.between(real, shifted)));
+        System.out.println("integration clock: mode=" + (frozen ? "frozen" : "offset")
+                + " target=" + wanted + " Asia/Shanghai (TEST_CLOCK_MODE / TEST_CLOCK_LOCAL_TIME)");
+        return clock;
     }
 }

@@ -27,6 +27,7 @@ class ReservationExpireIT extends ReservationTestSupport {
         redisTemplate.opsForZSet().add(ReservationRedisService.EXPIRE_QUEUE,
                 String.valueOf(reservationId), clock.millis() - 1000);
 
+        // Drive the same method the scheduler calls instead of sleeping until it notices.
         expireService.pollDelayQueue();
 
         assertExpired(fixture, userId, reservationId);
@@ -39,17 +40,16 @@ class ReservationExpireIT extends ReservationTestSupport {
         long userId = userId(fixture.studentToken());
 
         jdbcTemplate.update("UPDATE reservation SET expire_at = ? WHERE id = ?",
-                java.time.LocalDateTime.now(clock).minusSeconds(1), reservationId);
+                java.time.LocalDateTime.now(clock).plusMinutes(1), reservationId);
         redisTemplate.opsForZSet().remove(ReservationRedisService.EXPIRE_QUEUE, String.valueOf(reservationId));
 
-        for (int i = 0; i < 40; i++) {
-            Integer status = jdbcTemplate.queryForObject(
-                    "SELECT status FROM reservation WHERE id = ?", Integer.class, reservationId);
-            if (Integer.valueOf(3).equals(status)) {
-                break;
-            }
-            Thread.sleep(250);
-        }
+        expireService.scanExpiredReservations();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM reservation WHERE id = ?", Integer.class, reservationId)).isZero();
+
+        // Push the injected clock past the deadline, then scan again: cause and effect, no sleep.
+        testClock.advance(java.time.Duration.ofMinutes(2));
+        expireService.scanExpiredReservations();
 
         assertExpired(fixture, userId, reservationId);
     }
@@ -66,18 +66,12 @@ class ReservationExpireIT extends ReservationTestSupport {
         return new ExpiryFixture(student, slotId, created.path("reservationId").asLong());
     }
 
-    private void assertExpired(ExpiryFixture fixture, long userId, long reservationId) throws InterruptedException {
-        Integer status = null;
-        String cachedRemaining = null;
-        for (int i = 0; i < 40; i++) {
-            status = jdbcTemplate.queryForObject(
-                    "SELECT status FROM reservation WHERE id = ?", Integer.class, reservationId);
-            cachedRemaining = redisTemplate.opsForValue().get(remainKey(fixture.slotId()));
-            if (Integer.valueOf(3).equals(status) && "5".equals(cachedRemaining)) {
-                break;
-            }
-            Thread.sleep(250);
-        }
+    private void assertExpired(ExpiryFixture fixture, long userId, long reservationId) {
+        // The expiry path under test is synchronous (pollDelayQueue / scanExpiredReservations), so
+        // one read is enough; the old 40x250ms loop only existed to wait for the real-time scheduler.
+        Integer status = jdbcTemplate.queryForObject(
+                "SELECT status FROM reservation WHERE id = ?", Integer.class, reservationId);
+        String cachedRemaining = redisTemplate.opsForValue().get(remainKey(fixture.slotId()));
         assertThat(status).isEqualTo(3);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT remaining FROM time_slot WHERE id = ?", Integer.class, fixture.slotId())).isEqualTo(5);

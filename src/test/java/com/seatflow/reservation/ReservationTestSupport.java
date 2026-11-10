@@ -61,6 +61,9 @@ public abstract class ReservationTestSupport {
     @Autowired
     protected java.time.Clock clock;
 
+    @Autowired
+    protected com.seatflow.config.MutableClock testClock;
+
     @Value("${seatflow.admin.student-no}")
     protected String adminStudentNo;
 

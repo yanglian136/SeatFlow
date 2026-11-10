@@ -323,7 +323,25 @@ libcrypto3/libssl3 **3.3.3-r0**，`apk add openssl`（3.3.7-r2）连带把两个
 与经代理的 `/api/public/overview` 均 200。真机步骤与观察清单写进 README（点日期轴看浮层是否随
 tap 打开/跟手/点空白收起/横竖屏切换后是否还在）。**拿到真机现象之前不改 `DayAxis.vue`。**
 
-## 11. 还剩什么
+## 11. 第五轮：冻结 + 手动推进的测试钟（TEST_CLOCK_MODE=frozen）
+
+`TestClockConfig` 现在返回 `MutableClock`（`src/test/java/com/seatflow/config/MutableClock.java`）：
+`offset`（默认）= 真实时间平移到目标小时、继续走字；`frozen` = 固定在目标时刻，**只有
+`advance(Duration)` 才前进**。bean 的运行类型在两种模式下都是 `MutableClock`，所以同一份用例
+body 两边都能跑；`MutableClockTest` 3 条单测守住"冻结不走字 / 推进精确叠加 / withZone 保持瞬间与偏移"。
+
+`ReservationExpireIT` 的两处 `Thread.sleep(250)` 轮询（等真实调度器轮到它）删掉，改成直接调用
+调度器调的那个方法（`pollDelayQueue()` / `scanExpiredReservations()`）；第二条用例还先断言
+"expire_at 在未来时扫描不动它"，再 `advance(2min)` 后断言到期——把因果写成断言而不是等运气。
+
+诚实的读数：这条用例类在 offset 模式下原本就只花 ~1.9s（轮询往往第一轮就命中，sleep 是**潜在的
+flaky 来源**而不是固定开销），frozen 模式 1.6s。所以这一轮的收益是**确定性**（不再依赖调度器
+时机、能断言"未到期→推进→到期"），不是可观的提速；别把它宣传成性能优化。
+
+实测：`TEST_CLOCK_MODE=frozen` 集成 `Tests run: 37, Failures: 0, Errors: 0`，单测 64/64
+（61 + MutableClockTest 3）；默认 offset 模式的完整快档见本轮提交说明。
+
+## 12. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。
