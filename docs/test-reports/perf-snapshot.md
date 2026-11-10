@@ -1,20 +1,20 @@
 # 性能快照（Prometheus P95）
 
-- 生成时间：2026-11-08 22:19:24 +0800
+- 生成时间：2026-11-10 13:17:59 +0800
 - 数据源：`http://127.0.0.1:9091`，`rate()` 窗口 `5m`，回归阈值 `20%`，回归最少样本 `20`，绝对死区 `50ms`
-- 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history-2026-11-08.tsv`）
+- 流量尺度：`scale=smoke`，车道 `smoke`（基线 `docs/test-reports/perf-snapshot.tsv`，历史 `docs/test-reports/perf-snapshot-history-2026-11-10.tsv`）
 - 回归基线：本车道历史里**同日、同尺度、状态合格、样本 >= 20** 的最近 5 行的**中位数**（不再是"上一轮那一个数"）
 
 - 判定：**PASS**（超预算或回退 0 项，无样本 2 项，样本过少未做回归比对 0 项）
 
 | uri | P95 (ms) | 预算 (ms) | 结果 | 样本 | 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `/api/users/me` | 13.7 | 500 | PASS | 34 | budget 500ms, 34 samples, median 18.4ms of 2 run(s) (-25.5%) |
-| `/api/rooms/{id}/slots` | 28.8 | 500 | PASS | 36 | budget 500ms, 36 samples, median 37.8ms of 2 run(s) (-23.8%), slot-remain cache 153 hits / 101 back-to-source in window |
-| `/api/reservations/my` | 36.4 | 500 | PASS | 32 | budget 500ms, 32 samples, median 25.9ms of 1 run(s) (+40.5%), within 50ms dead band (+10.5ms) |
-| `/api/notifications/my` | 25.2 | 500 | PASS | 32 | budget 500ms, 32 samples, median 25.6ms of 2 run(s) (-1.6%) |
-| `/api/public/overview` | 25.7 | 500 | PASS | 38 | budget 500ms, 38 samples, median 22.1ms of 2 run(s) (+16.3%), board snapshot 5 built / 32 answered from it in window |
-| `/api/reservations` | 86.1 | 500 | SKIP | 0 | no samples in 5m |
+| `/api/users/me` | 17.9 | 500 | PASS | 34 | budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today) |
+| `/api/rooms/{id}/slots` | 37.2 | 500 | PASS | 36 | budget 500ms, 36 samples, no comparable baseline (0 eligible history row(s) today), slot-remain cache 151 hits / 101 back-to-source in window |
+| `/api/reservations/my` | 26.3 | 500 | PASS | 32 | budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today) |
+| `/api/notifications/my` | 32.2 | 500 | PASS | 32 | budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today) |
+| `/api/public/overview` | 22.9 | 500 | PASS | 38 | budget 500ms, 38 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 4 built / 32 answered from it in window |
+| `/api/reservations` | 86.1 | 500 | SKIP | 0 | p95 read 86.1ms but the window counted 0 requests; untrustworthy, value carried forward |
 | `/api/auth/login` | 222.6 | 500 | SKIP | 0 | no samples in 5m |
 
 未匹配路径：`uri=UNKNOWN` 计数 无。

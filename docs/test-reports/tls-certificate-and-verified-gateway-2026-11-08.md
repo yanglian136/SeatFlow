@@ -341,7 +341,27 @@ flaky 来源**而不是固定开销），frozen 模式 1.6s。所以这一轮的
 实测：`TEST_CLOCK_MODE=frozen` 集成 `Tests run: 37, Failures: 0, Errors: 0`，单测 64/64
 （61 + MutableClockTest 3）；默认 offset 模式的完整快档见本轮提交说明。
 
-## 12. 还剩什么
+## 12. Docker Desktop 两次"自退"的根因（只读调查，2026-11-10）
+
+不是崩溃，也不是 SeatFlow 的问题：**两次都是 Windows 新型待机（modern standby）把 WSL2 VM 拆了**。
+
+| 事件 | 证据（System 事件日志） |
+| --- | --- |
+| 死亡 A：11-09 21:01 发现引擎不在 | 11-09 20:51:42 `Kernel-Power 506/507`（进入/退出新型待机）+ `Kernel-Boot 27/18`、`Kernel-General 1`（系统时间从 11-08T15:34Z 跳变）= 机器休眠/关机后恢复；20:52:09 `Service Control Manager 7011`"等待 WSLService 响应超时 30000ms"；21:08 `7034` MySQL80 服务意外停止（第 8 次） |
+| 死亡 B：11-10 12:46 发现引擎不在 | 11-10 12:37:12 `Kernel-Power 506/507` 同一秒进入又退出待机；12:37:13 `VfpExt` 过滤器 restart、12:37:35 `Hyper-V-VmSwitch 69` 删除 WSL 交换机端口 + `7011` WSLService 超时 = WSL VM 被 teardown |
+
+Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里反复出现
+`backend process exited: exit status 0x40010004`（外部终止码，非应用异常），且多发生在待机/恢复时刻；
+恢复后 Docker Desktop **不会自己重新拉起**，于是命名 pipe 消失、`docker version` 报"找不到文件"。
+
+结论与可选处置（都动的是这台机器的设置，等拍板，本轮未改）：
+1. 电源计划接交流电时不待机（`powercfg /change standby-timeout-ac 0`），或工作时合盖不休眠——最直接。
+2. Docker Desktop 设置里开"登录时启动"，至少覆盖重启场景（覆盖不了待机恢复）。
+3. `wsl --update` 升级 WSL，新版对恢复的处理更好；如果仍复现再考虑 McAfee 对 WSL vhdx 的扫描排除。
+4. 仓库侧已有兜底：`verify-release.sh` 开头探引擎、掉线时打印恢复命令；可以再加一个 opt-in 的
+   `scripts/ensure-engine.sh`（pipe 不在就拉起 Docker Desktop 并等就绪），把"救引擎"变成一条命令。
+
+## 13. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。

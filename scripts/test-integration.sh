@@ -32,10 +32,11 @@ if [ ! -f "$SCHEMA" ]; then
     exit 1
 fi
 
-# The suite no longer reads the host wall clock: TestClockConfig offsets "now" to 10:00
-# Asia/Shanghai (TEST_CLOCK_LOCAL_TIME overrides). Say which clock this run will use, and how to
+# The suite no longer reads the host wall clock: TestClockConfig freezes "now" at 10:00
+# Asia/Shanghai by default (TEST_CLOCK_MODE=offset opts back into a ticking shifted clock,
+# TEST_CLOCK_LOCAL_TIME moves the target hour). Say which clock this run will use, and how to
 # reproduce the historical 23:20-23:59 failure on purpose, instead of warning about the host hour.
-echo "note: integration clock = TEST_CLOCK_LOCAL_TIME=${TEST_CLOCK_LOCAL_TIME:-10:00} (offset, not frozen);"
+echo "note: integration clock = mode=${TEST_CLOCK_MODE:-frozen} target=${TEST_CLOCK_LOCAL_TIME:-10:00} Asia/Shanghai;"
 echo "      set TEST_CLOCK_LOCAL_TIME=23:35 to reproduce the old near-midnight fixture failure."
 
 # The integration profile repackages target/seatflow-*.jar. A backend still running from that same

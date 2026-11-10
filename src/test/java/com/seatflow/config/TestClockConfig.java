@@ -16,11 +16,12 @@ import java.time.ZonedDateTime;
  * (TEST_CLOCK_LOCAL_TIME, default 10:00 Asia/Shanghai) so the historical 23:20-23:59 window in
  * which a near-start slot cannot fit before the room's 23:59 close simply does not exist:
  *
- *   offset (default) - real time shifted to the target hour; keeps ticking, so sleeps, TTL
- *                      durations and the expire queue still see real elapsed time.
- *   frozen           - a fixed instant at the target hour; nothing moves until a test calls
+ *   frozen (default) - a fixed instant at the target hour; nothing moves until a test calls
  *                      MutableClock.advance(...). Expiry/reminder cases use this to assert cause
- *                      and effect with no Thread.sleep at all.
+ *                      and effect with no Thread.sleep at all, and the whole suite becomes
+ *                      independent of real elapsed time (confirmed by a full-tier run).
+ *   offset           - real time shifted to the target hour; keeps ticking, for the rare case that
+ *                      wants wall-clock-like behaviour (TEST_CLOCK_MODE=offset).
  *
  * The bean's runtime type is MutableClock in both modes, so a test can autowire MutableClock and
  * advance it; the same body then runs unchanged under either mode. Setting
@@ -35,7 +36,7 @@ public class TestClockConfig {
     @Primary
     public MutableClock testClock() {
         String wanted = System.getenv().getOrDefault("TEST_CLOCK_LOCAL_TIME", "10:00");
-        boolean frozen = "frozen".equalsIgnoreCase(System.getenv().getOrDefault("TEST_CLOCK_MODE", "offset"));
+        boolean frozen = !"offset".equalsIgnoreCase(System.getenv().getOrDefault("TEST_CLOCK_MODE", "frozen"));
         LocalTime target = LocalTime.parse(wanted);
         ZonedDateTime real = ZonedDateTime.now(ClockConfig.ZONE);
         ZonedDateTime shifted = LocalDate.now(ClockConfig.ZONE).atTime(target).atZone(ClockConfig.ZONE);

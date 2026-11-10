@@ -1,8 +1,8 @@
 uri	p95_ms	budget_ms	status	samples	note
-/api/users/me	13.7	500	PASS	34	budget 500ms, 34 samples, median 18.4ms of 2 run(s) (-25.5%)
-/api/rooms/{id}/slots	28.8	500	PASS	36	budget 500ms, 36 samples, median 37.8ms of 2 run(s) (-23.8%), slot-remain cache 153 hits / 101 back-to-source in window
-/api/reservations/my	36.4	500	PASS	32	budget 500ms, 32 samples, median 25.9ms of 1 run(s) (+40.5%), within 50ms dead band (+10.5ms)
-/api/notifications/my	25.2	500	PASS	32	budget 500ms, 32 samples, median 25.6ms of 2 run(s) (-1.6%)
-/api/public/overview	25.7	500	PASS	38	budget 500ms, 38 samples, median 22.1ms of 2 run(s) (+16.3%), board snapshot 5 built / 32 answered from it in window
-/api/reservations	86.1	500	SKIP	0	no samples in 5m
+/api/users/me	17.9	500	PASS	34	budget 500ms, 34 samples, no comparable baseline (0 eligible history row(s) today)
+/api/rooms/{id}/slots	37.2	500	PASS	36	budget 500ms, 36 samples, no comparable baseline (0 eligible history row(s) today), slot-remain cache 151 hits / 101 back-to-source in window
+/api/reservations/my	26.3	500	PASS	32	budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today)
+/api/notifications/my	32.2	500	PASS	32	budget 500ms, 32 samples, no comparable baseline (0 eligible history row(s) today)
+/api/public/overview	22.9	500	PASS	38	budget 500ms, 38 samples, no comparable baseline (0 eligible history row(s) today), board snapshot 4 built / 32 answered from it in window
+/api/reservations	86.1	500	SKIP	0	p95 read 86.1ms but the window counted 0 requests; untrustworthy, value carried forward
 /api/auth/login	222.6	500	SKIP	0	no samples in 5m
