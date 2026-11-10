@@ -401,7 +401,24 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
   `%TEMP%\seatflow-engine-watchdog.log` 与任务 LastRunTime；若届时有 507 而无对应运行记录，再补
   基于 `Kernel-Power 507` 的事件触发器（条件未满足，本轮未加）。
 
-## 14. 还剩什么
+## 14. 第七轮：ensure-engine 只重建坏转发的服务（2026-11-10）
+
+整栈 force-recreate 的冷启动代价（空缓存、冷 JIT）没必要付给那些转发本来就好好的服务。现在
+`ensure-engine.sh` 救活引擎后逐个 published 映射做**协议级**探针（443 探 TLS `/healthz`、
+80/8080/9090 探 HTTP `/`、其余探 TCP；裸 TCP connect 会把"accept 后 EOF"的旧转发误判为活），
+只 recreate 被判 stale 的服务；全健康则一个都不重建。`--probe-only` 单独诊断、不改任何东西。
+
+实测与抓到的两个自伤：
+- **真故障被探针抓到**：prometheus 容器 `Up (healthy)` 但宿主 9091 空响应（curl rc 52）——定向
+  recreate prometheus 后 `/-/ready` 200、`--probe-only` 转"all published forwards healthy"。
+- 自伤 1：探针给 IPv4 也加了方括号（`https://[127.0.0.1]:8081` 是非法 URL，curl rc 3），导致健康栈
+  被全判 stale；改为仅 IPv6 加括号。
+- 自伤 2：反例脚本的桩 docker heredoc 里写 `\${*\}`，转义的右花括号让参数展开永不闭合，桩直接
+  语法错误、inspect 无输出，case 4/5 变成空转；改 `\$*` 后五条用例全过。
+- 桩反例扩到五条：救活 / 已在世不重启 / 救不活判 1 / 死端口判 stale(admin) / 活端口判健康。
+  活端口用例起一个本地 node HTTP listener 当"好转发"，避免空断言。
+
+## 15. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。
