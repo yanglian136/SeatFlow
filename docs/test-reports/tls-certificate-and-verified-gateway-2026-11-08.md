@@ -380,7 +380,22 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
 3. 仍可选、等拍板的机器级选项：`wsl --update`（改善 WSL 对恢复的处理，需 UAC）；或一个"工作站
    解锁时触发"的计划任务去跑 ensure-engine（覆盖恢复场景，但属于新增系统任务，未做）。
 
-## 13. 还剩什么
+## 13. 第六轮：解锁触发的看门狗 + 门禁 opt-in 自动救援（2026-11-10）
+
+- `scripts/install-engine-watchdog.ps1`：注册当前用户、交互式、Limited 的计划任务
+  `SeatFlow engine watchdog`，触发器 = 登录 + **工作站解锁（SessionStateChange=8，延迟 30s）**，
+  动作 = Git Bash 跑 `scripts/ensure-engine.sh`（日志落 `%TEMP%\seatflow-engine-watchdog.log`）。
+  解锁触发才是覆盖"恢复"场景的那一个；登录触发覆盖冷启动。根任务库写入需要一次 UAC
+  （非提权 Register-ScheduledTask 报 0x80070005），已提权注册成功；`-Remove` 一条命令删除。
+  实测：触发器 CIM 类为 `MSFT_TaskLogonTrigger` + `MSFT_TaskSessionStateChangeTrigger state=8 delay=PT30S`，
+  手动 `Start-ScheduledTask` 后 `LastTaskResult=0`，日志为 `engine already answers; nothing to do`。
+- `verify-release.sh` 预检加 `AUTO_RESCUE=1`：失败时自动跑一次 ensure-engine 再复探，救活就继续、
+  救不活退出 1；**默认仍只提示命令**（门禁不该悄悄重启机器的 Docker 掩盖真故障）。
+  桩 docker 验过两条分支：默认打印提示并 exit 1 不救；`AUTO_RESCUE=1` 打印
+  `trying scripts/ensure-engine.sh once` → `brought the engine back; continuing` 后越过预检。
+- 仍未做、等拍板：`wsl --update`（需 UAC，改善 WSL 自身对恢复的处理）。看门狗是兜底，不是根治。
+
+## 14. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。

@@ -416,12 +416,25 @@ fi
 # discovered after ~3 minutes of JVM tests, which is the part the operator then has to redo.
 # The check is one `docker version`; when the engine is fine it costs about a second.
 if ! docker_alive; then
-    echo "the Docker engine is not answering (docker version timed out) - nothing has run yet." >&2
-    echo "  one-command rescue (launches Docker Desktop and waits): bash scripts/ensure-engine.sh" >&2
-    echo "  then the short tier covers the engine-side stages:" >&2
-    echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
-    echo "  only the JVM suites need no engine: bash scripts/test-integration.sh" >&2
-    exit 1
+    if [ "${AUTO_RESCUE:-0}" = 1 ]; then
+        # Opt-in: try the one-command rescue once, then re-probe. Default stays "tell the operator",
+        # because a gate that silently restarts the machine's Docker can mask a real outage.
+        echo "the Docker engine is not answering; AUTO_RESCUE=1 -> trying scripts/ensure-engine.sh once." >&2
+        if bash scripts/ensure-engine.sh && docker_alive; then
+            echo "ensure-engine brought the engine back; continuing." >&2
+        else
+            echo "AUTO_RESCUE could not bring the engine back; nothing has run yet." >&2
+            exit 1
+        fi
+    else
+        echo "the Docker engine is not answering (docker version timed out) - nothing has run yet." >&2
+        echo "  one-command rescue (launches Docker Desktop and waits): bash scripts/ensure-engine.sh" >&2
+        echo "  or re-run with AUTO_RESCUE=1 to attempt it automatically." >&2
+        echo "  then the short tier covers the engine-side stages:" >&2
+        echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
+        echo "  only the JVM suites need no engine: bash scripts/test-integration.sh" >&2
+        exit 1
+    fi
 fi
 
 # Same reason as above, for the database instead of the daemon: a mysqld in crash recovery accepts
