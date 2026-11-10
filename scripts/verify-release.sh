@@ -417,7 +417,8 @@ fi
 # The check is one `docker version`; when the engine is fine it costs about a second.
 if ! docker_alive; then
     echo "the Docker engine is not answering (docker version timed out) - nothing has run yet." >&2
-    echo "  restart Docker Desktop, then the short tier covers the engine-side stages:" >&2
+    echo "  one-command rescue (launches Docker Desktop and waits): bash scripts/ensure-engine.sh" >&2
+    echo "  then the short tier covers the engine-side stages:" >&2
     echo "    PERF_SNAPSHOT=1 bash scripts/verify-release.sh --smoke-only" >&2
     echo "  only the JVM suites need no engine: bash scripts/test-integration.sh" >&2
     exit 1

@@ -364,12 +364,21 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
 `backend process exited: exit status 0x40010004`（外部终止码，非应用异常），且多发生在待机/恢复时刻；
 恢复后 Docker Desktop **不会自己重新拉起**，于是命名 pipe 消失、`docker version` 报"找不到文件"。
 
-结论与可选处置（都动的是这台机器的设置，等拍板，本轮未改）：
-1. 电源计划接交流电时不待机（`powercfg /change standby-timeout-ac 0`），或工作时合盖不休眠——最直接。
-2. Docker Desktop 设置里开"登录时启动"，至少覆盖重启场景（覆盖不了待机恢复）。
-3. `wsl --update` 升级 WSL，新版对恢复的处理更好；如果仍复现再考虑 McAfee 对 WSL vhdx 的扫描排除。
-4. 仓库侧已有兜底：`verify-release.sh` 开头探引擎、掉线时打印恢复命令；可以再加一个 opt-in 的
-   `scripts/ensure-engine.sh`（pipe 不在就拉起 Docker Desktop 并等就绪），把"救引擎"变成一条命令。
+结论与处置（2026-11-10 复核后修正）：
+1. **先纠正我自己上一版的建议**：实测 `powercfg /query` 交流电 idle 待机索引本来就是 0、合盖动作
+   交流电也是"不采取任何操作"，HKCU Run 里也本来就有 `Docker Desktop` 自启项——所以"改电源计划"
+   和"加登录自启"两条都是 no-op，收回。真正的原因链是：**恢复（resume）不走登录流程，Run 自启
+   不触发**；`Docker Desktop.exe.log` 里 20:51 / 12:37 两个恢复点没有任何 launching 记录，
+   仅有的两条 launching（21:05 / 12:47）都是人工拉起。`Kernel-Boot 27` 引导类型 0x1 = 从休眠恢复。
+2. 已落地的兜底：`scripts/ensure-engine.sh`（opt-in）——pipe 不在就拉起 Docker Desktop 并轮询到
+   应答，已在世直接返回、不重启活引擎；**救活后 force-recreate 栈**，因为恢复会留下旧的宿主端口
+   转发：实测容器内 nginx 健康、`wget https://127.0.0.1/healthz` 在容器里 200，但宿主 8081 accept
+   后立刻 EOF、`[::1]:8081` 不监听，`check-tls` 全红；`up -d` 不重建（服务定义没变），
+   `up -d --force-recreate --no-deps admin` 之后立刻全绿。这一步已写进脚本。
+   `verify-release.sh` 预检失败时第一行提示它。桩反例 `counterfactual-ensure-engine.sh` 三条路全过；
+   写它的当天还赶上一次真掉线，脚本 ~50s 自己救回（容器按 restart policy 回来）。
+3. 仍可选、等拍板的机器级选项：`wsl --update`（改善 WSL 对恢复的处理，需 UAC）；或一个"工作站
+   解锁时触发"的计划任务去跑 ensure-engine（覆盖恢复场景，但属于新增系统任务，未做）。
 
 ## 13. 还剩什么
 
