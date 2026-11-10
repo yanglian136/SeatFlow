@@ -38,7 +38,9 @@ if (-not $bash) { throw 'Git Bash not found' }
 $log = Join-Path $env:TEMP 'seatflow-engine-watchdog.log'
 $logFwd = $log -replace '\\', '/'
 
-$cmd = "cd '$repoFwd' && bash scripts/ensure-engine.sh >> '$logFwd' 2>&1"
+# The wrapper owns the log: it writes a timestamped header/footer so a later reader can tell WHICH
+# run fired after a resume, and rotates past 1MB. The task itself therefore redirects nothing.
+$cmd = "cd '$repoFwd' && bash scripts/engine-watchdog-run.sh"
 $action = New-ScheduledTaskAction -Execute $bash -Argument ('-c "' + $cmd + '"') -WorkingDirectory $repo
 
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME

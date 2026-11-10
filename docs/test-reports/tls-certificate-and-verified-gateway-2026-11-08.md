@@ -418,7 +418,22 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
 - 桩反例扩到五条：救活 / 已在世不重启 / 救不活判 1 / 死端口判 stale(admin) / 活端口判健康。
   活端口用例起一个本地 node HTTP listener 当"好转发"，避免空断言。
 
-## 15. 还剩什么
+## 15. 第八轮：看门狗日志加时间戳与轮转（2026-11-10）
+
+原来看门狗直接把 ensure-engine 的输出追加进 `%TEMP%\seatflow-engine-watchdog.log`，每行没有时刻——
+事后无法回答"18:03 那次是自动触发还是我手动跑的"，而这正是装看门狗要回答的问题。新增
+`scripts/engine-watchdog-run.sh`：每次运行写
+`=== yyyy-mm-dd HH:mm:ss +0800 watchdog run (ensure-engine) ===` 头、`=== exit=N <时间> ===` 尾，
+日志超过 `ENGINE_WATCHDOG_MAX_BYTES`（默认 1MB）先轮转为 `.1`（保留上一份、更老的丢弃）；
+退出码透传 ensure-engine 的，任务历史照旧能看到失败。计划任务的动作改为调用这个 wrapper（重新
+注册一次，UAC 一次）。实测：手动跑两次日志成对时间戳正确；把阈值调到 500 字节并灌到 2KB 后，
+轮转出 `.1`、新日志只剩本次内容；任务 `Start-ScheduledTask` → `LastTaskResult=0`。
+
+同日 18:04 复核第 2 条：系统日志仍只有 12:37:12 那条 `Kernel-Power 507`（早于任务注册 ~14:47），
+`LastRunTime` 仍是 14:47（手动那次），`NextRunTime` 为空（触发式任务本就不排期）——**安装后尚未
+发生真实睡眠/唤醒**，"解锁是否 fired"继续待观察，事件触发器仍未加（条件未满足）。
+
+## 16. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。
