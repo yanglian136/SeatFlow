@@ -442,7 +442,31 @@ Docker 侧佐证：`%LOCALAPPDATA%/Docker/log/host/Docker Desktop.exe.log` 里�
 同轮 18:22 复核：仍无新的 `Kernel-Power 507`（唯一一条 12:37 早于任务注册），看门狗日志里
 18:05 那次带时间戳运行是手动触发的；"解锁是否 fired"继续待观察，事件触发器未加。
 
-## 17. 还剩什么
+## 17. 看门狗真的 fired 了一次，但被中途杀死——修成分离式启动（2026-11-11）
+
+11-11 07:56:00 真实唤醒（`Kernel-Power 507`），**解锁触发确实 fired**：日志有
+`=== 2026-11-11 07:56:18 +0800 watchdog run ===` 且发现 pipe  gone 开始拉 Docker。但
+`LastTaskResult=3221225786 (0xC000013A，控制台被关闭)`，日志停在 "launching…waiting" 没有收尾行；
+07:57:02 还有第二个实例又拉了一次 Docker。Win11 默认不开 TaskScheduler/Operational 日志，拿不到
+kill 事件，故不纠结精确死因，直接让任务免疫两类问题：
+- 任务动作改为 `powershell -File scripts/engine-watchdog-task.ps1`：它只 `Start-Process -WindowStyle
+  Hidden` 分离启动真正的 worker 然后立即 exit 0——任务自身的控制台/寿命再也切不断救援；
+  **日志（带时间戳）才是事实来源，不是 LastTaskResult**。
+- `engine-watchdog-run.sh` 加 mkdir 互斥锁：持锁时第二次运行写一行 `skipped: another watchdog run
+  holds the lock (Ns old)` 并退出；锁超过 10 分钟视为被杀残留、回收。实测持锁→skip、20 分钟旧锁→回收后正常跑。
+- 重新注册任务（UAC 一次），手动 `Start-ScheduledTask` → rc 0、日志成对时间戳。
+结论：不需要补 `Kernel-Power 507` 事件触发器——解锁触发已经证明会 fired；要修的是" fired 之后被杀"。
+
+## 18. 写操作纳入 opt-in 巡检：UI_PASS_WRITE=1（2026-11-11）
+
+`ui-pass.js` 追加 opt-in 写段（默认仍只读，门禁 `ui pass` 阶段不变）：桌面学生壳真点按钮走
+预约→取消（含确认框）、满员加入候补→释放→确认转正、未读点击→角标减一；夹具为两个临时
+`UI-WRITE-*` 房间（admin API 建、用完 DELETE 停用），所有自建预约跑完成销。实测五条全 ok
+（`write-book/cancel/waitlist-join/waitlist-confirm/mark-read`，mark-read before=1→after=0），
+收尾 SQL 核对：启用中的 UI-WRITE 房间 0、演示账号待签到预约 0。截图在
+`D:/_tools/seatflow-shots/writepass/`。
+
+## 19. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。

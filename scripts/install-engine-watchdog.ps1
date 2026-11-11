@@ -31,17 +31,18 @@ if ($Remove) {
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
-$repoFwd = $repo -replace '\\', '/'
 $bash = 'D:\Program Files\Git\bin\bash.exe'
 if (-not (Test-Path $bash)) { $bash = (Get-Command bash -ErrorAction SilentlyContinue).Source }
 if (-not $bash) { throw 'Git Bash not found' }
 $log = Join-Path $env:TEMP 'seatflow-engine-watchdog.log'
-$logFwd = $log -replace '\\', '/'
 
-# The wrapper owns the log: it writes a timestamped header/footer so a later reader can tell WHICH
-# run fired after a resume, and rotates past 1MB. The task itself therefore redirects nothing.
-$cmd = "cd '$repoFwd' && bash scripts/engine-watchdog-run.sh"
-$action = New-ScheduledTaskAction -Execute $bash -Argument ('-c "' + $cmd + '"') -WorkingDirectory $repo
+# The task action only SPAWNS the worker detached (engine-watchdog-task.ps1) and exits 0, so a
+# console teardown or the task's own lifetime cannot cut a rescue short (2026-11-11: the unlock
+# trigger fired but the in-task process died with 0xC000013A mid-rescue). The timestamped log is
+# the source of truth, not LastTaskResult.
+$taskScript = Join-Path $repo 'scripts\engine-watchdog-task.ps1'
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+    -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $taskScript + '"') -WorkingDirectory $repo
 
 $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 # SessionUnlock = 8 in TASK_SESSION_STATE_CHANGE_TYPE; PowerShell has no -AtUnlock switch, so the
@@ -59,6 +60,6 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger @($logon, $unloc
 
 Write-Output "registered scheduled task: $name"
 Write-Output "  triggers: logon($env:USERNAME) + session unlock (+30s)"
-Write-Output "  action:   $bash -c `"$cmd`""
+Write-Output "  action:   powershell -File scripts\engine-watchdog-task.ps1 (spawns detached worker, exits 0)"
 Write-Output "  log:      $log"
 Write-Output "  remove:   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-engine-watchdog.ps1 -Remove"

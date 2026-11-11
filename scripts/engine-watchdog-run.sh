@@ -25,6 +25,23 @@ default_log() {
 LOG="${ENGINE_WATCHDOG_LOG:-$(default_log)}"
 mkdir -p "$(dirname "$LOG")" 2>/dev/null
 
+# One rescue at a time. On 2026-11-11 a resume fired two triggers ~44s apart and both runs tried to
+# launch Docker Desktop; a mkdir lock is the cheapest mutex that works on Git Bash (no flock).
+# A lock older than 10 minutes is considered stale (a killed run) and reclaimed.
+LOCK="$LOG.lock"
+if [ -d "$LOCK" ]; then
+    age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0) ))
+    if [ "$age" -lt 600 ]; then
+        echo "=== $(date '+%Y-%m-%d %H:%M:%S %z') skipped: another watchdog run holds the lock (${age}s old) ===" >> "$LOG"
+        exit 0
+    fi
+    rmdir "$LOCK" 2>/dev/null
+fi
+if ! mkdir "$LOCK" 2>/dev/null; then
+    exit 0
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
 if [ -f "$LOG" ] && [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt "$MAX_BYTES" ]; then
     mv -f "$LOG" "$LOG.1" 2>/dev/null && echo "rotated: $(basename "$LOG") -> $(basename "$LOG").1 (previous kept, older dropped)"
 fi

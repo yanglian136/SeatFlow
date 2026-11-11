@@ -197,6 +197,112 @@ async function loginWithRetry(url, body) {
 
   let bad = 0;
   for (const [sess, route, name, sels, w, h, interact] of pages) if (!await visit(sess, route, name, sels, w, h, interact)) bad++;
+
+  // Opt-in write pass (UI_PASS_WRITE=1): the read-only sweep above proves pages render; this proves
+  // the desktop student shell actually WIRES the write buttons. It creates two throwaway rooms
+  // (UI-WRITE-*), exercises book->cancel, waitlist join->promote->confirm and unread->read through
+  // real clicks + ElMessageBox confirms, then cancels/disables everything it created.
+  if (process.env.UI_PASS_WRITE === '1') {
+    const api = (p, token, method = 'GET', body) => fetch(`${ORIGIN}${p}`, {
+      method,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined
+    }).then((r) => r.json());
+    const open = async (sess, route) => {
+      const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
+      const { sessionId: sid } = await c.send('Target.attachToTarget', { targetId, flatten: true });
+      await c.send('Page.enable', {}, sid);
+      await c.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sid);
+      await c.send('Page.navigate', { url: `${ORIGIN}/login` }, sid);
+      await sleep(2000);
+      await ev(sid, `sessionStorage.setItem('${sess.key}', ${JSON.stringify(sess.token)}); sessionStorage.setItem('${sess.userKey}', ${JSON.stringify(JSON.stringify(sess.user))}); 'ok'`);
+      await c.send('Page.navigate', { url: `${ORIGIN}${route}` }, sid);
+      await sleep(3000);
+      return { sid, close: () => c.send('Target.closeTarget', { targetId }) };
+    };
+    const clickText = (sid, sel, re) => ev(sid, `(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => ${re}.test(e.textContent)); if (!el) return false; el.click(); return true; })()`);
+    const waitMsg = async (sid, re) => {
+      for (let i = 0; i < 24; i++) {
+        const t = await ev(sid, `(() => { const m = document.querySelector('.el-message'); return m ? m.textContent : ''; })()`);
+        if (re.test(t || '')) return true;
+        await sleep(250);
+      }
+      return false;
+    };
+    const confirmBox = (sid, text) => clickText(sid, '.el-message-box__btns button', new RegExp(text));
+    const shot = async (sid, name) => {
+      const s = await c.send('Page.captureScreenshot', { format: 'png' }, sid);
+      fs.writeFileSync(path.join(OUT, `${name}.png`), Buffer.from(s.data, 'base64'));
+    };
+    const report = (ok, name, detail) => { console.log(`${ok ? 'ok  ' : 'FAIL'} write-${name} ${detail || ''}`); if (!ok) bad++; };
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const mkRoom = async (cap) => {
+      const r = await api('/api/admin/rooms', admin.token, 'POST', { name: `UI-WRITE-${Date.now()}-${cap}`, location: 'UI 写巡检', openTime: '00:00', closeTime: '23:59' });
+      const id = r.data.id;
+      await api('/api/admin/slots/batch', admin.token, 'POST', { roomId: id, startDate: tomorrow, endDate: tomorrow, weekdays: [new Date(`${tomorrow}T00:00:00+08:00`).getDay() || 7], startTime: '10:00', endTime: '11:00', durationMinutes: 60, capacity: cap });
+      const s = await api(`/api/rooms/${id}/slots?date=${tomorrow}`, student.token);
+      return { id, slotId: s.data.slots[0].slotId };
+    };
+    const student2 = await loginWithRetry(`${ORIGIN}/api/auth/login`, { studentNo: 'demo0002', password: STUDENT_PW });
+    const S2 = { key: 'seatflow_student_token', userKey: 'seatflow_student_user', token: student2.token, user: student2.user };
+
+    // W1: book through the slot card, then cancel through 我的预约 (both with confirm dialogs).
+    const r1 = await mkRoom(2);
+    let p = await open(S, `/m/rooms/${r1.id}?date=${tomorrow}`);
+    let clicked = await clickText(p.sid, '.m-slot button', /预约/);
+    let msg = clicked && await waitMsg(p.sid, /已预约/);
+    await shot(p.sid, 'write-book');
+    let mine = await api('/api/reservations/my?page=1&size=20', student.token);
+    const booked = (mine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
+    report(clicked && msg && booked, 'book', `clicked=${clicked} msg=${msg} inList=${booked}`);
+    await p.close();
+    p = await open(S, '/m/reservations');
+    clicked = await clickText(p.sid, '.m-acts button', /^取消$/);
+    const confirmed = clicked && await confirmBox(p.sid, '确认取消');
+    msg = confirmed && await waitMsg(p.sid, /已取消/);
+    await shot(p.sid, 'write-cancel');
+    mine = await api('/api/reservations/my?page=1&size=20', student.token);
+    const gone = !(mine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
+    report(clicked && confirmed && msg && gone, 'cancel', `clicked=${clicked} confirm=${confirmed} msg=${msg} gone=${gone}`);
+    await p.close();
+    await api(`/api/admin/rooms/${r1.id}`, admin.token, 'DELETE');
+
+    // W3: A holds the only seat, B joins the waitlist from the FULL card, A releases, B confirms.
+    const r2 = await mkRoom(1);
+    await api('/api/reservations', student.token, 'POST', { slotId: r2.slotId });
+    p = await open(S2, `/m/rooms/${r2.id}?date=${tomorrow}`);
+    clicked = await clickText(p.sid, '.m-slot button', /候补/);
+    const joined = clicked && await confirmBox(p.sid, '加入候补') && await waitMsg(p.sid, /已进入候补队列/);
+    await shot(p.sid, 'write-waitlist-join');
+    report(clicked && joined, 'waitlist-join', `clicked=${clicked} joined=${joined}`);
+    await p.close();
+    const aMine = await api('/api/reservations/my?page=1&size=20', student.token);
+    const aRes = (aMine.data.records || []).find((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
+    if (aRes) await api(`/api/reservations/${aRes.reservationId}/cancel`, student.token, 'POST');
+    await sleep(1500);
+    p = await open(S2, '/m/waitlist');
+    clicked = await clickText(p.sid, '.m-acts button', /确认转正/);
+    msg = clicked && await waitMsg(p.sid, /已转正/);
+    await shot(p.sid, 'write-waitlist-confirm');
+    const bMine = await api('/api/reservations/my?page=1&size=20', student2.token);
+    const promoted = (bMine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
+    report(clicked && msg && promoted, 'waitlist-confirm', `clicked=${clicked} msg=${msg} promoted=${promoted}`);
+    await p.close();
+
+    // W2: the promotion left B an unread note; clicking it must decrement the unread count.
+    const before = (await api('/api/notifications/unread-count', student2.token)).data;
+    p = await open(S2, '/m/notifications');
+    clicked = await clickText(p.sid, '.m-note-item.is-unread', /./);
+    await sleep(1200);
+    const after = (await api('/api/notifications/unread-count', student2.token)).data;
+    await shot(p.sid, 'write-mark-read');
+    report(before > 0 && clicked && after === before - 1, 'mark-read', `before=${before} clicked=${clicked} after=${after}`);
+    await p.close();
+    const bRes = (bMine.data.records || []).find((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
+    if (bRes) await api(`/api/reservations/${bRes.reservationId}/cancel`, student2.token, 'POST');
+    await api(`/api/admin/rooms/${r2.id}`, admin.token, 'DELETE');
+  }
+
   ws.close();
   console.log(`screenshots: ${OUT}`);
   console.log(bad === 0 ? `UI PASS: ${pages.length}/${pages.length} pages` : `UI FAIL: ${bad}/${pages.length} page(s)`);
