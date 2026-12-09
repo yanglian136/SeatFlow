@@ -289,8 +289,10 @@ async function loginWithRetry(url, body) {
       return s;
     };
     // Fixture reset / cleanup, same shape as the smoke's: delete everything the write pass ever
-    // created, in FK order, then drop the Redis counters so the quota starts from zero.
-    const resetWriteFixtures = (accounts) => {
+    // created, in FK order, then drop the Redis counters so the quota starts from zero. There is no
+    // admin API that deletes reservations (room DELETE only disables), so this needs the container's
+    // mysql; if the stack ever runs outside containers this has to move behind an API.
+    const resetWriteFixtures = (accounts, strict) => {
       const ids = accounts.map((a) => a.user.id).join(',');
       const sql = [
         `DELETE FROM notification WHERE user_id IN (${ids})`,
@@ -305,7 +307,11 @@ async function loginWithRetry(url, body) {
         execFileSync('docker', ['exec', '-i', 'seatflow-mysql', 'sh', '-c',
           `mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" seatflow -e "${sql}"`], { stdio: 'pipe' });
       } catch (e) {
-        console.log(`     (fixture SQL cleanup failed: ${String(e.message).split('\n')[0]})`);
+        const first = String(e.message).split('\n')[0];
+        // Before the scenarios a failed reset means the quota may still be spent, which would show up
+        // later as a confusing 30006 - fail here, where the cause is visible.
+        if (strict) throw new Error(`fixture reset failed before the write scenarios: ${first}`);
+        console.log(`     (fixture SQL cleanup failed at the end: ${first})`);
       }
       for (const a of accounts) {
         for (const k of [`seatflow:user:daily:${a.user.id}:${tomorrow}`, `seatflow:user:pending:${a.user.id}`]) {
@@ -315,7 +321,7 @@ async function loginWithRetry(url, body) {
     };
     const wA = await mkStudent('A');
     const wB = await mkStudent('B');
-    resetWriteFixtures([wA, wB]);
+    resetWriteFixtures([wA, wB], true);
 
     try {
     // W1: book through the slot card, then cancel through 我的预约 (both with confirm dialogs).
@@ -380,7 +386,7 @@ async function loginWithRetry(url, body) {
       for (const id of createdRooms) {
         try { await api(`/api/admin/rooms/${id}`, admin.token, 'DELETE'); } catch { }
       }
-      resetWriteFixtures([wA, wB]);
+      resetWriteFixtures([wA, wB], false);
     }
   }
 

@@ -12,6 +12,11 @@ import java.util.List;
 
 public interface ReservationMapper extends BaseMapper<Reservation> {
 
+    /**
+     * Daily quota counts every reservation ever created for that slot date, cancelled ones included -
+     * deliberate, see 需求分析文档 §5.3 R2 ("创建成功即计数，之后取消、超时、违约均不返还次数") and FR-13.
+     * Do NOT add a status filter here: that would silently change the product rule.
+     */
     @Select("""
             SELECT COUNT(*)
             FROM reservation r

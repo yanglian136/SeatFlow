@@ -484,6 +484,16 @@ kill 事件，故不纠结精确死因，直接让任务免疫两类问题：
 实测：连跑两次 5/5；收尾 SQL 核对 `UI-WRITE` 房间 0、一次性账号预约 0、通知 0、demo 待签到 0；
 完整档 `UI_PASS=1 UI_PASS_WRITE=1` **PASS 835s**，`ui pass (read-only + write)` 132s 五条全过。
 
+**更正一处我自己的说法**：上一轮我说这条口径"只在代码注释与验收记录里"——不对，需求分析文档
+**早就写了**：§5.3 R2「创建成功即计数，之后取消、超时、违约均不返还次数」、FR-13「取消/超时不返还
+额度」、参数表「创建即计数」。真正缺的是**代码里没标"这是有意的"**，后人很可能给
+`countDailyBySlotDate` 加个 `status = 0` 当 bug 修掉。已补两处注释并指向 §5.3/FR-13：
+`ReservationMapper.countDailyBySlotDate` 与 `ReservationRedisService` 的 `RELEASE_SCRIPT`
+（取消只回退 pending、刻意不回退 daily；只有"创建失败"的 COMPENSATE 才归还 daily）。
+另：写巡检的夹具复位在**开头**失败现在直接抛错（否则额度没清干净，后面会冒出与原因无关的
+30006），结尾失败只告警；复位走容器内 mysql 是因为**没有任何删除预约的管理 API**（`DELETE
+/api/admin/rooms/{id}` 只是停用），若将来栈不在容器里跑，这段必须先有 API 才能改。
+
 ## 20. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。

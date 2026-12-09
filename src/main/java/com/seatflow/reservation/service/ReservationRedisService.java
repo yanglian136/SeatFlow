@@ -102,6 +102,10 @@ public class ReservationRedisService {
             return 1
             """, Long.class);
 
+    // Cancelling releases `pending` but deliberately NOT the daily counter: 需求分析文档 §5.3 R2 says a
+    // created reservation keeps counting for its slot date even after cancel/timeout/violation. Only
+    // COMPENSATE_SCRIPT (a failed create) gives the daily slot back, because that request never
+    // became a reservation. Adding a DECR of the daily key here would change the product rule.
     private static final DefaultRedisScript<Long> RELEASE_SCRIPT = new DefaultRedisScript<>("""
             local remain = redis.call('GET', KEYS[1])
             if remain and tonumber(remain) < tonumber(ARGV[1]) then redis.call('INCR', KEYS[1]) end
