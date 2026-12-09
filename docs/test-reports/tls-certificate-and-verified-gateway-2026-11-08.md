@@ -494,6 +494,13 @@ kill 事件，故不纠结精确死因，直接让任务免疫两类问题：
 30006），结尾失败只告警；复位走容器内 mysql 是因为**没有任何删除预约的管理 API**（`DELETE
 /api/admin/rooms/{id}` 只是停用），若将来栈不在容器里跑，这段必须先有 API 才能改。
 
+**把口径锁进测试（2026-12-09）**：新增 `ReservationQuotaSemanticsIT` 两条——① 三次"预约→取消"后
+`countDailyBySlotDate` 仍是 3，删掉 Redis 日计数让下一次预约**从数据库回源**后第 4 次必须 `30006`；
+② 被拒绝的重复预约（`30005`）不占额度，所以三次成功创建后第 4 次才 `30006`。之所以要直连 mapper
+并删 Redis 键：取消从不回退 Redis 日计数，只断言接口的话，SQL 被加 `status = 0` 也照样绿。
+反例自证：把 mapper 临时改成 `AND r.status = 0` 再跑集成 → 两条都红（`expected: 3L but was: 0L / 2L`），
+恢复后 `git diff` 为空、集成 39/39 全绿（37 + 新增 2）。
+
 ## 20. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
