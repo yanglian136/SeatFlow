@@ -77,6 +77,10 @@ class ReservationQuotaSemanticsIT extends ReservationTestSupport {
 
         // The rule itself: three cancelled reservations still count for that slot date.
         assertThat(reservationMapper.countDailyBySlotDate(userId, f.date())).isEqualTo(3);
+        // The asymmetry is deliberate: cancelling releases the PENDING slot (RELEASE_SCRIPT decrements
+        // pending) but never the DAILY one (需求分析文档 §5.3 R2 / FR-13). Do not "align" the two -
+        // making cancel give the daily count back would turn the quota into "concurrent bookings",
+        // which is what the pending limit already covers.
         assertThat(redisTemplate.opsForValue().get(ReservationRedisService.dailyKey(userId, f.date()))).isEqualTo("3");
         assertThat(redisTemplate.opsForValue().get(ReservationRedisService.pendingKey(userId))).isEqualTo("0");
 
