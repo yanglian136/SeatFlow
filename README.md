@@ -862,4 +862,4 @@ SeatFlow/
 
 ## 仓库
 
-<https://gitee.com/YL_studying/SeatFlow>
+<https://github.com/yanglian136/SeatFlow>（远端已从 Gitee 切到 GitHub；Gitee 旧地址保留为 `gitee` 远端）
