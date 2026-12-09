@@ -352,10 +352,27 @@ board_sql_stage() {
     bash scripts/check-board-sql.sh
 }
 
+ui_stage_label() {
+    if [ "${UI_PASS_WRITE:-0}" = 1 ]; then
+        echo "ui pass (read-only + write)"
+    else
+        echo "ui pass (read-only)"
+    fi
+}
+
 ui_pass_stage() {
     # Opt-in UI layer: read-only page sweep (admin 4 + student desktop 5 + student phone 4). Needs node
     # and headless Edge on the gate host, which is why it is off by default - the rest of the chain
     # must stay runnable on a box without a browser.
+    # UI_PASS_WRITE=1 additionally drives the write buttons (book -> cancel, waitlist join ->
+    # promote -> confirm, unread -> read) against throwaway UI-WRITE-* rooms it cleans up. It is a
+    # separate switch on purpose: the read-only sweep is safe to run any time, the write one
+    # mutates the demo stack.
+    if [ "${UI_PASS_WRITE:-0}" = 1 ]; then
+        echo "ui pass: read-only sweep + write scenarios (UI_PASS_WRITE=1)"
+    else
+        echo "ui pass: read-only sweep (UI_PASS_WRITE=1 adds the write scenarios)"
+    fi
     node scripts/ui-pass.js
 }
 
@@ -479,9 +496,9 @@ else
     add_result "perf snapshot (P95 budgets)" "SKIP" "set PERF_SNAPSHOT=1"
 fi
 if [ "$MODE" = "full" ] && [ "${UI_PASS:-0}" = "1" ]; then
-    run_step "ui pass (read-only)" ui_pass_stage
+    run_step "$(ui_stage_label)" ui_pass_stage
 else
-    add_result "ui pass (read-only)" "SKIP" "full tier with UI_PASS=1 (needs node + headless Edge)"
+    add_result "$(ui_stage_label)" "SKIP" "full tier with UI_PASS=1 (UI_PASS_WRITE=1 adds the write scenarios)"
 fi
 
 echo "mode: $MODE"

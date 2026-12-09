@@ -466,7 +466,25 @@ kill 事件，故不纠结精确死因，直接让任务免疫两类问题：
 收尾 SQL 核对：启用中的 UI-WRITE 房间 0、演示账号待签到预约 0。截图在
 `D:/_tools/seatflow-shots/writepass/`。
 
-## 19. 还剩什么
+## 19. 写巡检的两次假红与"可重复"改造（2026-12-09）
+
+把 `UI_PASS_WRITE=1` 挂进完整档后第一次跑就红了一半（waitlist 链 `clicked=false`、mark-read
+`before=0`），单独跑却全绿。两次都是**我的巡检自己**的问题，不是产品回归，但都值得记：
+
+1. **每日额度被自己的历史吃掉**：`countDailyBySlotDate` **不按状态过滤**（含已取消），而取消只回退
+   `pending`（RELEASE 脚本不碰 daily），所以"每日预约次数"= 当日**发起**次数；`dailyLimit=3`。
+   反复"预约→取消"同一日期，第三次就 `30006 超出每日预约次数`，我原先没检查 `code`，把它误读成
+   "页面上没有满员时段"，于是三条链连环假红。**先让失败可解释**：所有写接口统一走 `apiWrite`，
+   限流重试（10005 等 20s×3），任何非 0 code 直接抛 `POST /api/... failed: {...}`。
+2. **注册额度被冒烟吃掉**：现注册受 3 次/小时·IP 限制，门禁里冒烟已注册 3 个夹具账号，巡检再注册
+   两个必然 10005。改为**账号缓存**（`secrets/.ui-write-accounts.txt`，存在就登录、不存在才注册）。
+3. **可重复**靠"开头+结尾都复位夹具"：按 `UI-WRITE-%` 前缀、FK 顺序删
+   通知/候补/签到/违约/预约/时段/房间，再清两个账号的 `seatflow:user:daily|pending` 计数器。
+
+实测：连跑两次 5/5；收尾 SQL 核对 `UI-WRITE` 房间 0、一次性账号预约 0、通知 0、demo 待签到 0；
+完整档 `UI_PASS=1 UI_PASS_WRITE=1` **PASS 835s**，`ui pass (read-only + write)` 132s 五条全过。
+
+## 20. 还剩什么
 
 - 网关镜像里做不了带验证的握手：`nginx:alpine` 没有 `openssl` CLI，busybox `wget` 只认 `--no-check-certificate`（给 `--ca-certificate` 直接打 usage）。在线验证留在宿主机侧的 `check-tls.sh`；把 `openssl` 装进网关镜像是几 MB 换"健康检查自己也会拒绝坏证书"，暂缓，等它真出过一次事再决定。
 - 旧证书对（到期、无 SAN）留在 `secrets/tls/archive/expired-2026-11-08/`，`counterfactual-tls.sh` 拿它当用例 1 的输入，不删。

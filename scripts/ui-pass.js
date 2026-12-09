@@ -208,6 +208,23 @@ async function loginWithRetry(url, body) {
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     }).then((r) => r.json());
+    // Admin writes are limited to 30/min/user and the smoke that runs earlier in the gate eats part
+    // of that bucket, so a room/slot create can come back 10005. Retry like the logins do; and never
+    // let a failure masquerade as "no FULL slot exists" - that turned a rate-limit hit into three
+    // confusing FAILs on 2026-12-09.
+    const apiWrite = async (p, token, method, body) => {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const r = await api(p, token, method, body);
+        if (r && r.code === 10005 && attempt < 4) {
+          console.log(`     (rate limited on ${p}, waiting 20s, attempt ${attempt})`);
+          await sleep(20000);
+          continue;
+        }
+        if (!r || r.code !== 0) throw new Error(`${method || 'GET'} ${p} failed: ${JSON.stringify(r).slice(0, 200)}`);
+        return r;
+      }
+      throw new Error(`${method || 'GET'} ${p} kept returning 10005`);
+    };
     const open = async (sess, route) => {
       const { targetId } = await c.send('Target.createTarget', { url: 'about:blank' });
       const { sessionId: sid } = await c.send('Target.attachToTarget', { targetId, flatten: true });
@@ -236,71 +253,135 @@ async function loginWithRetry(url, body) {
     };
     const report = (ok, name, detail) => { console.log(`${ok ? 'ok  ' : 'FAIL'} write-${name} ${detail || ''}`); if (!ok) bad++; };
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const createdRooms = [];
     const mkRoom = async (cap) => {
-      const r = await api('/api/admin/rooms', admin.token, 'POST', { name: `UI-WRITE-${Date.now()}-${cap}`, location: 'UI 写巡检', openTime: '00:00', closeTime: '23:59' });
+      const r = await apiWrite('/api/admin/rooms', admin.token, 'POST', { name: `UI-WRITE-${Date.now()}-${cap}`, location: 'UI 写巡检', openTime: '00:00', closeTime: '23:59' });
       const id = r.data.id;
-      await api('/api/admin/slots/batch', admin.token, 'POST', { roomId: id, startDate: tomorrow, endDate: tomorrow, weekdays: [new Date(`${tomorrow}T00:00:00+08:00`).getDay() || 7], startTime: '10:00', endTime: '11:00', durationMinutes: 60, capacity: cap });
-      const s = await api(`/api/rooms/${id}/slots?date=${tomorrow}`, student.token);
-      return { id, slotId: s.data.slots[0].slotId };
+      createdRooms.push(id);
+      await apiWrite('/api/admin/slots/batch', admin.token, 'POST', { roomId: id, startDate: tomorrow, endDate: tomorrow, weekdays: [new Date(`${tomorrow}T00:00:00+08:00`).getDay() || 7], startTime: '10:00', endTime: '11:00', durationMinutes: 60, capacity: cap });
+      const s = await api(`/api/rooms/${id}/slots?date=${tomorrow}`, wA.token);
+      const slotId = s.data && s.data.slots && s.data.slots[0] && s.data.slots[0].slotId;
+      if (!slotId) throw new Error(`room ${id} has no slot on ${tomorrow}: ${JSON.stringify(s).slice(0, 200)}`);
+      return { id, slotId };
     };
-    const student2 = await loginWithRetry(`${ORIGIN}/api/auth/login`, { studentNo: 'demo0002', password: STUDENT_PW });
-    const S2 = { key: 'seatflow_student_token', userKey: 'seatflow_student_user', token: student2.token, user: student2.user };
+    // Throwaway students, cached across runs. The daily quota counts every booking attempt for a
+    // date INCLUDING cancelled ones (countDailyBySlotDate has no status filter, and cancel only
+    // releases `pending`), so reusing demo0001/demo0002 made a second run fail with 30006; and
+    // registering fresh accounts is capped at 3/hour/IP, which the smoke that runs earlier in the
+    // gate already consumes. Cached accounts + a fixture reset at the start solve both.
+    const ACCOUNTS_FILE = path.join(ROOT, 'secrets', '.ui-write-accounts.txt');
+    const loadAccounts = () => { try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8')); } catch { return {}; } };
+    const saveAccounts = (a) => { try { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(a, null, 2)); } catch { } };
+    const loginAs = async (studentNo) => {
+      const t = await loginWithRetry(`${ORIGIN}/api/auth/login`, { studentNo, password: STUDENT_PW });
+      return { no: studentNo, token: t.token, user: t.user, sess: { key: 'seatflow_student_token', userKey: 'seatflow_student_user', token: t.token, user: t.user } };
+    };
+    const mkStudent = async (tag) => {
+      const cache = loadAccounts();
+      if (cache[tag]) {
+        try { return await loginAs(cache[tag]); } catch { /* gone or password changed: re-register below */ }
+      }
+      const studentNo = `UIW${tag}${Date.now().toString().slice(-7)}`;
+      await apiWrite('/api/auth/register', null, 'POST', { studentNo, password: STUDENT_PW, nickname: `写巡检${tag}` });
+      const s = await loginAs(studentNo);
+      cache[tag] = studentNo;
+      saveAccounts(cache);
+      return s;
+    };
+    // Fixture reset / cleanup, same shape as the smoke's: delete everything the write pass ever
+    // created, in FK order, then drop the Redis counters so the quota starts from zero.
+    const resetWriteFixtures = (accounts) => {
+      const ids = accounts.map((a) => a.user.id).join(',');
+      const sql = [
+        `DELETE FROM notification WHERE user_id IN (${ids})`,
+        "DELETE w FROM waitlist w JOIN time_slot t ON w.slot_id = t.id JOIN room rm ON rm.id = t.room_id WHERE rm.name LIKE 'UI-WRITE-%'",
+        "DELETE c FROM check_in c JOIN reservation r ON c.reservation_id = r.id JOIN time_slot t ON t.id = r.slot_id JOIN room rm ON rm.id = t.room_id WHERE rm.name LIKE 'UI-WRITE-%'",
+        "DELETE v FROM violation v JOIN reservation r ON v.reservation_id = r.id JOIN time_slot t ON t.id = r.slot_id JOIN room rm ON rm.id = t.room_id WHERE rm.name LIKE 'UI-WRITE-%'",
+        "DELETE r FROM reservation r JOIN time_slot t ON t.id = r.slot_id JOIN room rm ON rm.id = t.room_id WHERE rm.name LIKE 'UI-WRITE-%'",
+        "DELETE s FROM time_slot s JOIN room rm ON rm.id = s.room_id WHERE rm.name LIKE 'UI-WRITE-%'",
+        "DELETE FROM room WHERE name LIKE 'UI-WRITE-%'"
+      ].join('; ');
+      try {
+        execFileSync('docker', ['exec', '-i', 'seatflow-mysql', 'sh', '-c',
+          `mysql -uroot -p"$(cat /run/secrets/mysql_root_password)" seatflow -e "${sql}"`], { stdio: 'pipe' });
+      } catch (e) {
+        console.log(`     (fixture SQL cleanup failed: ${String(e.message).split('\n')[0]})`);
+      }
+      for (const a of accounts) {
+        for (const k of [`seatflow:user:daily:${a.user.id}:${tomorrow}`, `seatflow:user:pending:${a.user.id}`]) {
+          try { redis(`del "${k}"`); } catch { }
+        }
+      }
+    };
+    const wA = await mkStudent('A');
+    const wB = await mkStudent('B');
+    resetWriteFixtures([wA, wB]);
 
+    try {
     // W1: book through the slot card, then cancel through 我的预约 (both with confirm dialogs).
     const r1 = await mkRoom(2);
-    let p = await open(S, `/m/rooms/${r1.id}?date=${tomorrow}`);
+    let p = await open(wA.sess, `/m/rooms/${r1.id}?date=${tomorrow}`);
     let clicked = await clickText(p.sid, '.m-slot button', /预约/);
     let msg = clicked && await waitMsg(p.sid, /已预约/);
     await shot(p.sid, 'write-book');
-    let mine = await api('/api/reservations/my?page=1&size=20', student.token);
+    let mine = await api('/api/reservations/my?page=1&size=20', wA.token);
     const booked = (mine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
     report(clicked && msg && booked, 'book', `clicked=${clicked} msg=${msg} inList=${booked}`);
     await p.close();
-    p = await open(S, '/m/reservations');
+    p = await open(wA.sess, '/m/reservations');
     clicked = await clickText(p.sid, '.m-acts button', /^取消$/);
     const confirmed = clicked && await confirmBox(p.sid, '确认取消');
     msg = confirmed && await waitMsg(p.sid, /已取消/);
     await shot(p.sid, 'write-cancel');
-    mine = await api('/api/reservations/my?page=1&size=20', student.token);
+    mine = await api('/api/reservations/my?page=1&size=20', wA.token);
     const gone = !(mine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
     report(clicked && confirmed && msg && gone, 'cancel', `clicked=${clicked} confirm=${confirmed} msg=${msg} gone=${gone}`);
     await p.close();
-    await api(`/api/admin/rooms/${r1.id}`, admin.token, 'DELETE');
+    await apiWrite(`/api/admin/rooms/${r1.id}`, admin.token, 'DELETE');
 
     // W3: A holds the only seat, B joins the waitlist from the FULL card, A releases, B confirms.
     const r2 = await mkRoom(1);
-    await api('/api/reservations', student.token, 'POST', { slotId: r2.slotId });
-    p = await open(S2, `/m/rooms/${r2.id}?date=${tomorrow}`);
+    await apiWrite('/api/reservations', wA.token, 'POST', { slotId: r2.slotId });
+    p = await open(wB.sess, `/m/rooms/${r2.id}?date=${tomorrow}`);
     clicked = await clickText(p.sid, '.m-slot button', /候补/);
     const joined = clicked && await confirmBox(p.sid, '加入候补') && await waitMsg(p.sid, /已进入候补队列/);
     await shot(p.sid, 'write-waitlist-join');
     report(clicked && joined, 'waitlist-join', `clicked=${clicked} joined=${joined}`);
     await p.close();
-    const aMine = await api('/api/reservations/my?page=1&size=20', student.token);
+    const aMine = await api('/api/reservations/my?page=1&size=20', wA.token);
     const aRes = (aMine.data.records || []).find((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
-    if (aRes) await api(`/api/reservations/${aRes.reservationId}/cancel`, student.token, 'POST');
+    if (aRes) await apiWrite(`/api/reservations/${aRes.reservationId}/cancel`, wA.token, 'POST');
     await sleep(1500);
-    p = await open(S2, '/m/waitlist');
+    p = await open(wB.sess, '/m/waitlist');
     clicked = await clickText(p.sid, '.m-acts button', /确认转正/);
     msg = clicked && await waitMsg(p.sid, /已转正/);
     await shot(p.sid, 'write-waitlist-confirm');
-    const bMine = await api('/api/reservations/my?page=1&size=20', student2.token);
+    const bMine = await api('/api/reservations/my?page=1&size=20', wB.token);
     const promoted = (bMine.data.records || []).some((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
     report(clicked && msg && promoted, 'waitlist-confirm', `clicked=${clicked} msg=${msg} promoted=${promoted}`);
     await p.close();
 
     // W2: the promotion left B an unread note; clicking it must decrement the unread count.
-    const before = (await api('/api/notifications/unread-count', student2.token)).data;
-    p = await open(S2, '/m/notifications');
+    const before = (await api('/api/notifications/unread-count', wB.token)).data;
+    p = await open(wB.sess, '/m/notifications');
     clicked = await clickText(p.sid, '.m-note-item.is-unread', /./);
     await sleep(1200);
-    const after = (await api('/api/notifications/unread-count', student2.token)).data;
+    const after = (await api('/api/notifications/unread-count', wB.token)).data;
     await shot(p.sid, 'write-mark-read');
     report(before > 0 && clicked && after === before - 1, 'mark-read', `before=${before} clicked=${clicked} after=${after}`);
     await p.close();
     const bRes = (bMine.data.records || []).find((x) => x.roomName && x.roomName.startsWith('UI-WRITE-') && x.status === 0);
-    if (bRes) await api(`/api/reservations/${bRes.reservationId}/cancel`, student2.token, 'POST');
-    await api(`/api/admin/rooms/${r2.id}`, admin.token, 'DELETE');
+    if (bRes) await apiWrite(`/api/reservations/${bRes.reservationId}/cancel`, wB.token, 'POST');
+    await apiWrite(`/api/admin/rooms/${r2.id}`, admin.token, 'DELETE');
+    } finally {
+      // Whatever went wrong, leave nothing behind: no enabled UI-WRITE-* room (a rate-limited or
+      // throwing step used to abort before cleanup, which is how leftover verification rooms
+      // polluted the public board in earlier rounds) and no quota spent by this run.
+      for (const id of createdRooms) {
+        try { await api(`/api/admin/rooms/${id}`, admin.token, 'DELETE'); } catch { }
+      }
+      resetWriteFixtures([wA, wB]);
+    }
   }
 
   ws.close();
