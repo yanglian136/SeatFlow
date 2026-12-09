@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Every script under scripts/ must appear in the README directory listing.
+# Every automation file under scripts/ must appear in the README directory listing: shell, the
+# PowerShell installers, and the node-based passes. The .ps1/.js ones were added after the gate
+# shipped and it silently only looked at *.sh - which is how scripts/engine-watchdog-task.ps1 ended
+# up undocumented while every gate stayed green.
 #
 # Why a check instead of care: the listing is hand-written, and it had already fallen behind twice
 # this week (lib-perf-uris.sh, check-perf-uris.sh, lib-test-counts.sh arrived in three commits and
@@ -27,7 +30,7 @@ while IFS= read -r script; do
         echo "FAIL: scripts/$name is not mentioned in $README"
         missing=$((missing + 1))
     fi
-done < <(find scripts -maxdepth 1 -name '*.sh' -type f | sort)
+done < <(find scripts -maxdepth 1 \( -name '*.sh' -o -name '*.ps1' -o -name '*.js' \) -type f | sort)
 
 if [ "$missing" -gt 0 ]; then
     echo
@@ -48,7 +51,7 @@ while IFS= read -r name; do
     [ -f "scripts/$name" ] && continue
     echo "FAIL: $README lists scripts/$name, but the file is gone"
     stale=$((stale + 1))
-done < <(grep -oE '\[?[a-z0-9-]+\.sh' "$README" | sed 's/^\[//' | sort -u)
+done < <(grep -oE '\[?[a-z0-9-]+\.(sh|ps1|js)\b' "$README" | sed 's/^\[//' | sort -u)
 
 if [ "$stale" -gt 0 ]; then
     echo "Doc coverage FAILED: $stale stale entries in $README"

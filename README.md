@@ -796,7 +796,8 @@ SeatFlow/
 │   ├── lib-local-endpoints.sh    # 共用库：读写 local-env.properties 里的"IDE 连哪台"受管块
 │   ├── up-demo.sh                # 一条命令起齐演示形态（生产 + TLS + Prometheus）并迁移旧卷
 │   ├── ensure-engine.sh          # opt-in 救引擎：pipe 不在就拉起 Docker Desktop 并等就绪（只重建坏转发的服务）
-│   ├── engine-watchdog-run.sh    # 看门狗 wrapper：日志加时间戳头尾 + 超 1MB 轮转，再跑 ensure-engine
+│   ├── engine-watchdog-run.sh    # 看门狗 wrapper：日志加时间戳头尾 + 超 1MB 轮转 + 互斥锁，再跑 ensure-engine
+│   ├── engine-watchdog-task.ps1  # 计划任务动作：只分离启动上面的 wrapper 后立即 exit 0（防任务被中途杀）
 │   ├── install-engine-watchdog.ps1 # 注册/删除"登录+解锁"触发看门狗任务（根任务库需一次 UAC）
 │   ├── counterfactual-ensure-engine.sh # 反例：桩 docker 验"救活 / 已在世不重启 / 救不活判 1 / 死端口与活端口判定"五条路（opt-in）
 │   ├── perf-snapshot.sh          # P95 预算与回归红绿灯（读 Prometheus，写 perf-snapshot.md/tsv）
