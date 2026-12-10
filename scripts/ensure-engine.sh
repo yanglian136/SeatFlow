@@ -24,12 +24,41 @@ set -uo pipefail
 WAIT="${ENSURE_ENGINE_WAIT:-180}"
 MODE=rescue
 [ "${1:-}" = "--probe-only" ] && MODE=probe
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # The services that publish host ports in the demo / observability form.
 SERVICES=(admin prometheus)
 
 probe() {
     timeout 10 docker version --format '{{.Server.Version}}' >/dev/null 2>&1
+}
+
+# Optional (ENSURE_ENGINE_VITE=1): keep the phone/dev path alive across a resume. The Vite dev proxy
+# is not a service, so nothing restarts it after sleep/hibernate - which is exactly how the phone
+# checklist URL died once. Off by default because a dev server is not something to start behind the
+# user's back on every unlock.
+start_vite_if_missing() {
+    [ "${ENSURE_ENGINE_VITE:-0}" = 1 ] || return 0
+    if timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/5173" 2>/dev/null; then
+        echo "ensure-engine: vite dev proxy already listening on 5173"
+        return 0
+    fi
+    echo "ensure-engine: starting the vite dev proxy on 5173"
+    ( cd "$ROOT/web-admin" && NODE_EXTRA_CA_CERTS="$ROOT/secrets/tls/ca.pem" \
+        VITE_PROXY_TARGET="${ENSURE_ENGINE_VITE_TARGET:-https://127.0.0.1:8081}" \
+        nohup npm run dev > /tmp/seatflow-vite.log 2>&1 & )
+    local i
+    for i in $(seq 1 12); do
+        sleep 5
+        if timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/5173" 2>/dev/null; then
+            echo "ensure-engine: vite dev proxy is up after ~$((i * 5))s"
+            # The WLAN IPv4 changes between sessions, so print what Vite is actually serving rather
+            # than trusting an address copied from an earlier run.
+            sed 's/\x1b\[[0-9;]*m//g' /tmp/seatflow-vite.log 2>/dev/null | grep -a "Network:" | tail -2 | sed 's/^/ensure-engine:   /'
+            return 0
+        fi
+    done
+    echo "ensure-engine: WARNING - vite did not start; see /tmp/seatflow-vite.log" >&2
 }
 
 # Is one published mapping actually serving? A stale Docker forward accepts TCP then EOFs (TLS) or
@@ -89,6 +118,7 @@ fi
 
 if probe; then
     echo "ensure-engine: engine already answers; nothing to do"
+    start_vite_if_missing
     exit 0
 fi
 
@@ -126,6 +156,7 @@ while [ "$elapsed" -lt "$WAIT" ]; do
             echo "ensure-engine: published forwards are healthy; no recreate (warm state kept)"
         fi
         echo "ensure-engine: done; verify with: bash scripts/check-tls.sh"
+        start_vite_if_missing
         exit 0
     fi
     sleep 5
